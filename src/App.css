@@ -186,6 +186,13 @@ h1 {
 .heading-actions button { min-height: 32px; padding: 4px 8px; font-size: 13px; }
 .heading-actions [aria-disabled="true"] { opacity: 0.6; cursor: default; }
 .heading-empty { margin-block: 8px 0; color: var(--secondary); font-size: 14px; }
+.task-row .task-title { user-select: none; }
+.workspace[data-task-dragging] { cursor: grabbing; }
+.workspace[data-task-dragging] [data-move-target]:hover { outline: 2px solid var(--focus); outline-offset: -2px; }
+.workspace[data-task-dragging] .sidebar [data-move-target]:hover { outline-color: #b5dfbe; }
+.drag-destinations { margin-block-start: 16px; min-width: 0; }
+.drag-destinations h2 { margin: 0 10px 4px; font-size: 13px; }
+.drag-destinations .nav-item { overflow-wrap: anywhere; }
 .area-name-form { display: grid; gap: 10px; margin-block-start: 16px; }
 .area-name-form .error { margin: 0; }
 

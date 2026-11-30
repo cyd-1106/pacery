@@ -13,6 +13,7 @@ use crate::projects::{self, Project};
 use crate::task_history::{
     Direction, HistoryState, Replayed, SelectionContext, TaskHistory, WriteResult,
 };
+use crate::task_move::{self, Destination, MoveSource};
 
 pub(crate) struct InboxStore(Arc<Mutex<Store>>);
 
@@ -283,7 +284,7 @@ pub(crate) fn read_active_tasks(
                  EXISTS (SELECT 1 FROM areas WHERE areas.id = tasks.area_id AND areas.archived_at IS NULL)
                  OR EXISTS (SELECT 1 FROM active_projects WHERE id = tasks.project_id)
              ))
-         ) ORDER BY rowid DESC",
+         ) ORDER BY coalesce(position, rowid) DESC, rowid DESC",
     )?;
     statement.query_map([inbox_only], Task::read)?.collect()
 }
@@ -606,6 +607,48 @@ impl TaskProjection {
 }
 
 #[derive(Serialize)]
+pub(crate) struct MoveResult {
+    moved: usize,
+    projection: TaskProjection,
+}
+
+fn apply_move(
+    store: &mut Store,
+    mut sources: Vec<MoveSource>,
+    destination: &Destination,
+    selection: Option<SelectionContext>,
+) -> rusqlite::Result<WriteResult<MoveResult>> {
+    let mut seen = HashSet::with_capacity(sources.len());
+    sources.retain(|source| seen.insert(source.id.clone()));
+    let ids: Vec<_> = sources.iter().map(|source| source.id.clone()).collect();
+    store
+        .history
+        .record(&mut store.connection, &ids, selection, |connection| {
+            let moved = task_move::apply(connection, &sources, destination)?;
+            Ok(MoveResult {
+                moved,
+                projection: TaskProjection::read(connection, None)?,
+            })
+        })
+}
+
+#[tauri::command]
+pub(crate) async fn move_tasks(
+    store: State<'_, InboxStore>,
+    sources: Vec<MoveSource>,
+    destination: Destination,
+    selection: Option<SelectionContext>,
+) -> Result<WriteResult<MoveResult>, String> {
+    with_store(store, move |store| {
+        apply_move(store, sources, &destination, selection)
+    })
+    .await
+    .map_err(|_| {
+        "Couldn’t move the tasks. Check the selection and destination, then try again.".into()
+    })
+}
+
+#[derive(Serialize)]
 #[serde(tag = "status", rename_all = "camelCase")]
 pub(crate) enum ProjectEndResult {
     Applied { projection: TaskProjection },
@@ -840,6 +883,153 @@ mod tests {
 
     fn capture(connection: &Connection, id: &str, title: &str) -> rusqlite::Result<Task> {
         capture_in_area(connection, id, title, None)
+    }
+
+    #[test]
+    fn batch_move_appends_in_order_and_rolls_back_and_replays_the_entire_batch() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("pacery.sqlite3");
+        let mut store = session(&path);
+        store.connection.execute_batch(
+            "INSERT INTO areas (id,name,position) VALUES ('area','Area',0);
+             INSERT INTO projects (id,title,position) VALUES ('project','Project',0),('other','Other',1);
+             INSERT INTO headings (id,project_id,title,position) VALUES ('first','project','First',0),('second','project','Second',1);
+             INSERT INTO tasks (rowid,id,title) VALUES (10,'one','One'),(20,'two','Two');
+             INSERT INTO tasks (rowid,id,title,project_id,heading_id) VALUES (30,'existing','Existing','project','first');",
+        ).unwrap();
+        let batch = || {
+            ["two", "one", "two"]
+                .into_iter()
+                .map(|id| MoveSource {
+                    id: id.into(),
+                    from: Destination::Inbox,
+                })
+                .collect()
+        };
+        let destination = Destination::Project {
+            id: "project".into(),
+            heading_id: Some("first".into()),
+        };
+        assert!(
+            apply_move(
+                &mut store,
+                batch(),
+                &Destination::Project {
+                    id: "other".into(),
+                    heading_id: Some("first".into())
+                },
+                None
+            )
+            .is_err()
+        );
+        store.connection.execute_batch(
+            "CREATE TRIGGER fail_second_move BEFORE UPDATE OF heading_id ON tasks WHEN old.id='one'
+             BEGIN SELECT RAISE(ABORT, 'second write failed'); END;",
+        ).unwrap();
+        assert!(apply_move(&mut store, batch(), &destination, None).is_err());
+        assert_eq!(
+            read_tasks(&store.connection)
+                .unwrap()
+                .iter()
+                .map(|task| task.id.as_str())
+                .collect::<Vec<_>>(),
+            ["two", "one"]
+        );
+        assert!(!store.history.state().can_undo);
+        store
+            .connection
+            .execute_batch("DROP TRIGGER fail_second_move;")
+            .unwrap();
+        let result = apply_move(&mut store, batch(), &destination, None).unwrap();
+        assert_eq!(result.value.moved, 2);
+        let existing_order = |connection: &Connection| -> Vec<String> {
+            read_active_tasks(connection, false)
+                .unwrap()
+                .into_iter()
+                .filter(|task| task.heading_id.as_deref() == Some("first"))
+                .map(|task| task.id)
+                .collect()
+        };
+        assert_eq!(
+            existing_order(&store.connection),
+            ["existing", "two", "one"]
+        );
+        let retry = apply_move(&mut store, batch(), &destination, None).unwrap();
+        assert_eq!(retry.value.moved, 0);
+        assert_eq!(retry.history.revision, result.history.revision);
+        assert!(
+            apply_move(
+                &mut store,
+                batch(),
+                &Destination::Area { id: "area".into() },
+                None
+            )
+            .is_err()
+        );
+        let undone = store
+            .history
+            .replay(
+                &mut store.connection,
+                Direction::Undo,
+                result.history.revision,
+                |_| Ok(()),
+            )
+            .unwrap();
+        assert_eq!(
+            read_tasks(&store.connection)
+                .unwrap()
+                .iter()
+                .map(|task| task.id.as_str())
+                .collect::<Vec<_>>(),
+            ["two", "one"]
+        );
+        store
+            .history
+            .replay(
+                &mut store.connection,
+                Direction::Redo,
+                undone.history.revision,
+                |_| Ok(()),
+            )
+            .unwrap();
+        assert_eq!(
+            existing_order(&store.connection),
+            ["existing", "two", "one"]
+        );
+
+        let one = || {
+            vec![MoveSource {
+                id: "one".into(),
+                from: destination.clone(),
+            }]
+        };
+        let in_project = Destination::Project {
+            id: "project".into(),
+            heading_id: Some("second".into()),
+        };
+        apply_move(&mut store, one(), &in_project, None).unwrap();
+        apply_move(
+            &mut store,
+            vec![MoveSource {
+                id: "one".into(),
+                from: in_project,
+            }],
+            &Destination::Area { id: "area".into() },
+            None,
+        )
+        .unwrap();
+        drop(store);
+        let store = session(&path);
+        assert_eq!(existing_order(&store.connection), ["existing", "two"]);
+        let row: (i64, String, Option<String>, Option<String>) = store
+            .connection
+            .query_row(
+                "SELECT rowid,area_id,project_id,heading_id FROM tasks WHERE id='one'",
+                [],
+                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
+            )
+            .unwrap();
+        assert_eq!(row, (10, "area".into(), None, None));
     }
 
     #[test]

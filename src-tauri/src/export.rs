@@ -29,6 +29,7 @@ struct ExportTask {
     #[serde(flatten)]
     task: Task,
     created_at: String,
+    position: Option<i64>,
 }
 
 impl Snapshot {
@@ -39,14 +40,15 @@ impl Snapshot {
         let headings = headings::read(&transaction, true)?;
         let tasks = {
             let mut statement = transaction.prepare(
-                "SELECT id, title, notes, status, ended_at, trashed_at, checklist, area_id, project_id, heading_id, created_at
-                 FROM tasks ORDER BY rowid DESC",
+                "SELECT id, title, notes, status, ended_at, trashed_at, checklist, area_id, project_id, heading_id, created_at, position
+                 FROM tasks ORDER BY coalesce(position, rowid) DESC, rowid DESC",
             )?;
             statement
                 .query_map([], |row| {
                     Ok(ExportTask {
                         task: Task::read(row)?,
                         created_at: row.get(10)?,
+                        position: row.get(11)?,
                     })
                 })?
                 .collect::<rusqlite::Result<_>>()?
@@ -54,7 +56,7 @@ impl Snapshot {
         transaction.commit()?;
         Ok(Self {
             format: "pacery-export",
-            format_version: 6,
+            format_version: 7,
             areas,
             projects,
             headings,
@@ -141,7 +143,7 @@ mod tests {
             serde_json::from_reader(std::fs::File::open(&destination).unwrap()).unwrap();
         assert_eq!(
             empty,
-            json!({ "format": "pacery-export", "formatVersion": 6, "areas": [], "projects": [], "headings": [], "tasks": [] })
+            json!({ "format": "pacery-export", "formatVersion": 7, "areas": [], "projects": [], "headings": [], "tasks": [] })
         );
 
         connection.execute_batch(
@@ -154,6 +156,7 @@ mod tests {
                 ('second', '计划', '2026-11-30T10:00:00.000Z'),
                 ('third', '历史', '2026-11-30T09:00:00.000Z');
                INSERT INTO purged_task_ids VALUES ('deleted');
+               UPDATE tasks SET position = -10 WHERE id = 'first';
                UPDATE tasks SET status = 'completed', ended_at = '2026-11-30T12:00:00.000Z',
                  trashed_at = '2026-11-30T13:00:00.000Z',
                  notes = '第一行' || char(10) || 'Second line', area_id = 'work',
@@ -213,6 +216,7 @@ mod tests {
                 "areaId": "work",
                 "projectId": null,
                 "headingId": null,
+                "position": null,
                 "endedAt": "2026-11-30T12:00:00.000Z",
                 "trashedAt": "2026-11-30T13:00:00.000Z",
                 "checklist": [
@@ -222,6 +226,7 @@ mod tests {
             })
         );
         assert_eq!(tasks[2]["status"], "pending");
+        assert_eq!(tasks[2]["position"], -10);
     }
 
     #[test]
@@ -229,7 +234,7 @@ mod tests {
         let directory = tempfile::tempdir().unwrap();
         let snapshot = Snapshot {
             format: "pacery-export",
-            format_version: 6,
+            format_version: 7,
             areas: Vec::new(),
             projects: Vec::new(),
             headings: Vec::new(),

@@ -37,7 +37,7 @@ pub(crate) fn impact(connection: &Connection, id: &str) -> rusqlite::Result<Proj
     )?;
     let mut statement = connection.prepare(
         "SELECT id, title FROM tasks WHERE project_id = ?1 AND status = 'pending' AND trashed_at IS NULL
-         ORDER BY rowid DESC",
+         ORDER BY coalesce(position, rowid) DESC, rowid DESC",
     )?;
     let tasks = statement
         .query_map([id], |row| {

@@ -8,7 +8,8 @@ pub(crate) const PROJECT_SCHEMA_VERSION: i32 = 9;
 pub(crate) const PROJECT_PAUSE_SCHEMA_VERSION: i32 = 10;
 pub(crate) const PROJECT_LIFECYCLE_SCHEMA_VERSION: i32 = 11;
 pub(crate) const HEADING_SCHEMA_VERSION: i32 = 12;
-pub(crate) const SCHEMA_VERSION: i32 = HEADING_SCHEMA_VERSION;
+pub(crate) const TASK_POSITION_SCHEMA_VERSION: i32 = 13;
+pub(crate) const SCHEMA_VERSION: i32 = TASK_POSITION_SCHEMA_VERSION;
 
 pub(crate) fn open(path: &Path) -> Result<Connection, Box<dyn std::error::Error>> {
     let mut connection = Connection::open(path)?;
@@ -151,6 +152,9 @@ pub(crate) fn open(path: &Path) -> Result<Connection, Box<dyn std::error::Error>
              CREATE TRIGGER project_delete_headings BEFORE DELETE ON projects
              BEGIN UPDATE tasks SET heading_id = NULL WHERE project_id = OLD.id AND heading_id IS NOT NULL; END;",
         )?;
+    }
+    if version < TASK_POSITION_SCHEMA_VERSION {
+        migration.execute_batch("ALTER TABLE tasks ADD COLUMN position INTEGER;")?;
     }
     if version < SCHEMA_VERSION {
         migration.pragma_update(None, "user_version", SCHEMA_VERSION)?;

@@ -14,6 +14,7 @@ use crate::headings;
 use crate::inbox::{self, InboxStore, Task};
 use crate::persistence::{
     AREA_SCHEMA_VERSION, HEADING_SCHEMA_VERSION, PROJECT_SCHEMA_VERSION, SCHEMA_VERSION,
+    TASK_POSITION_SCHEMA_VERSION,
 };
 use crate::projects;
 
@@ -281,15 +282,20 @@ pub(crate) fn replace_tasks(
     } else {
         "NULL"
     };
+    let position_column = if version >= TASK_POSITION_SCHEMA_VERSION {
+        "position"
+    } else {
+        "NULL"
+    };
     {
         let mut read = staged.connection.prepare(&format!(
-            "SELECT rowid, id, title, created_at, notes, status, ended_at, trashed_at, checklist, {area_column}, {project_column}, {heading_column}
+            "SELECT rowid, id, title, created_at, notes, status, ended_at, trashed_at, checklist, {area_column}, {project_column}, {heading_column}, {position_column}
              FROM tasks ORDER BY rowid",
         ))?;
         let mut rows = read.query([])?;
         let mut insert = transaction.prepare(
-            "INSERT INTO tasks (rowid, id, title, created_at, notes, status, ended_at, trashed_at, checklist, area_id, project_id, heading_id)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)",
+            "INSERT INTO tasks (rowid, id, title, created_at, notes, status, ended_at, trashed_at, checklist, area_id, project_id, heading_id, position)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)",
         )?;
         while let Some(row) = rows.next()? {
             insert.execute(params![
@@ -305,6 +311,7 @@ pub(crate) fn replace_tasks(
                 row.get::<_, Option<String>>(9)?,
                 row.get::<_, Option<String>>(10)?,
                 row.get::<_, Option<String>>(11)?,
+                row.get::<_, Option<i64>>(12)?,
             ])?;
         }
     }
@@ -411,6 +418,7 @@ mod tests {
              DROP TRIGGER task_heading_update;
              DROP INDEX tasks_heading_id;
              ALTER TABLE tasks DROP COLUMN heading_id;
+             ALTER TABLE tasks DROP COLUMN position;
              DROP TABLE headings;",
             )
             .unwrap();
@@ -433,7 +441,7 @@ mod tests {
                 UPDATE tasks SET status = 'canceled', ended_at = created_at WHERE id = 'c';
                 UPDATE tasks SET trashed_at = created_at WHERE id = 'd';
                 UPDATE tasks SET area_id = 'work' WHERE id = 'a';
-                UPDATE tasks SET project_id = 'project', heading_id = 'heading' WHERE id = 'b';
+                UPDATE tasks SET project_id = 'project', heading_id = 'heading', position = -12 WHERE id = 'b';
                 INSERT INTO purged_task_ids VALUES ('purged');
                 INSERT INTO restore_receipts VALUES ('a-previous-restore');"#,
         ).unwrap();
@@ -512,6 +520,12 @@ mod tests {
             [], |row| Ok((row.get(0)?, row.get(1)?)),
         ).unwrap();
         assert_eq!(restored_heading, ("小节".into(), 1));
+        let position: i64 = restored
+            .query_row("SELECT position FROM tasks WHERE id='b'", [], |row| {
+                row.get(0)
+            })
+            .unwrap();
+        assert_eq!(position, -12);
         let completed = projects::read(&restored, true).unwrap().remove(0);
         assert_eq!(completed.status, "completed");
         assert_eq!(

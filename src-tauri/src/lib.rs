@@ -10,6 +10,7 @@ mod persistence;
 mod project_lifecycle;
 mod projects;
 mod task_history;
+mod task_move;
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
@@ -43,6 +44,7 @@ pub fn run() {
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
+            inbox::move_tasks,
             headings::list_headings,
             headings::create_heading,
             headings::rename_heading,
