@@ -149,23 +149,27 @@ fn edit(connection: &Connection, id: &str, title: &str, notes: &str) -> rusqlite
     )
 }
 
-#[derive(Deserialize)]
+#[derive(Clone, Copy, Deserialize)]
 #[serde(rename_all = "camelCase")]
-pub(crate) enum LifecycleAction {
+pub(crate) enum TaskAction {
     Complete,
     Cancel,
     Restore,
+    Trash,
+    RestoreFromTrash,
 }
 
-fn change_status(
+fn apply_task_action(
     connection: &Connection,
     id: &str,
-    action: LifecycleAction,
+    action: TaskAction,
 ) -> rusqlite::Result<Task> {
     let status = match action {
-        LifecycleAction::Complete => "completed",
-        LifecycleAction::Cancel => "canceled",
-        LifecycleAction::Restore => "pending",
+        TaskAction::Complete => "completed",
+        TaskAction::Cancel => "canceled",
+        TaskAction::Restore => "pending",
+        TaskAction::Trash => return set_trashed(connection, id, true),
+        TaskAction::RestoreFromTrash => return set_trashed(connection, id, false),
     };
     connection.query_row(
         "UPDATE tasks
@@ -294,14 +298,30 @@ pub(crate) async fn save_task_checklist(
     .await
 }
 
+fn apply_task_batch(
+    connection: &mut Connection,
+    ids: &[String],
+    action: TaskAction,
+) -> rusqlite::Result<Vec<Task>> {
+    let transaction = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    let mut seen = HashSet::with_capacity(ids.len());
+    let tasks = ids
+        .iter()
+        .filter(|id| seen.insert(id.as_str()))
+        .map(|id| apply_task_action(&transaction, id, action))
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    transaction.commit()?;
+    Ok(tasks)
+}
+
 #[tauri::command]
-pub(crate) async fn change_task_lifecycle(
+pub(crate) async fn change_tasks(
     store: State<'_, InboxStore>,
-    id: String,
-    action: LifecycleAction,
-) -> Result<Task, String> {
+    ids: Vec<String>,
+    action: TaskAction,
+) -> Result<Vec<Task>, String> {
     with_store(store, move |connection| {
-        change_status(connection, &id, action)
+        apply_task_batch(connection, &ids, action)
     })
     .await
 }
@@ -314,18 +334,6 @@ pub(crate) async fn list_task_history(store: State<'_, InboxStore>) -> Result<Ve
 #[tauri::command]
 pub(crate) async fn list_trash(store: State<'_, InboxStore>) -> Result<Vec<Task>, String> {
     with_store(store, |connection| read_trash(connection)).await
-}
-
-#[tauri::command]
-pub(crate) async fn change_task_trash(
-    store: State<'_, InboxStore>,
-    id: String,
-    trashed: bool,
-) -> Result<Task, String> {
-    with_store(store, move |connection| {
-        set_trashed(connection, &id, trashed)
-    })
-    .await
 }
 
 #[tauri::command]
@@ -411,15 +419,15 @@ mod tests {
         capture(&mut store, "first", "Complete this").unwrap();
         capture(&mut store, "second", "Cancel this").unwrap();
 
-        let finished = change_status(&store, "first", LifecycleAction::Complete).unwrap();
-        let retried = change_status(&store, "first", LifecycleAction::Complete).unwrap();
+        let finished = apply_task_action(&store, "first", TaskAction::Complete).unwrap();
+        let retried = apply_task_action(&store, "first", TaskAction::Complete).unwrap();
         assert_eq!(finished.status, "completed");
         assert!(finished.ended_at.is_some());
         assert_eq!(finished.ended_at, retried.ended_at);
         let original_capture = capture(&mut store, "first", "Complete this").unwrap();
         assert_eq!(original_capture.status, "completed");
-        assert!(change_status(&store, "first", LifecycleAction::Cancel).is_err());
-        change_status(&store, "second", LifecycleAction::Cancel).unwrap();
+        assert!(apply_task_action(&store, "first", TaskAction::Cancel).is_err());
+        apply_task_action(&store, "second", TaskAction::Cancel).unwrap();
         assert!(read_tasks(&store).unwrap().is_empty());
         drop(store);
 
@@ -431,7 +439,7 @@ mod tests {
                 .iter()
                 .any(|task| task.id == "second" && task.status == "canceled")
         );
-        let restored = change_status(&store, "first", LifecycleAction::Restore).unwrap();
+        let restored = apply_task_action(&store, "first", TaskAction::Restore).unwrap();
         assert_eq!(
             (restored.id.as_str(), restored.status.as_str()),
             ("first", "pending")
@@ -450,7 +458,7 @@ mod tests {
             capture(&mut store, id, id).unwrap();
         }
         edit(&store, "b", "b", "Keep this note").unwrap();
-        let finished = change_status(&store, "finished", LifecycleAction::Complete).unwrap();
+        let finished = apply_task_action(&store, "finished", TaskAction::Complete).unwrap();
         let trashed = set_trashed(&store, "b", true).unwrap();
         assert_eq!(
             trashed.trashed_at,
@@ -459,7 +467,7 @@ mod tests {
         set_trashed(&store, "finished", true).unwrap();
         assert!(read_history(&store).unwrap().is_empty());
         assert!(edit(&store, "b", "Hidden", "").is_err());
-        assert!(change_status(&store, "b", LifecycleAction::Complete).is_err());
+        assert!(apply_task_action(&store, "b", TaskAction::Complete).is_err());
         drop(store);
 
         let store = persistence::open(&path).unwrap();
@@ -481,6 +489,61 @@ mod tests {
             ["c", "b", "a"]
         );
         assert_eq!(read_history(&store).unwrap()[0].id, "finished");
+    }
+
+    #[test]
+    fn batch_rolls_back_when_the_second_task_write_fails() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("pacery.sqlite3");
+        let mut store = persistence::open(&path).unwrap();
+        for id in ["first", "second", "untargeted"] {
+            capture(&mut store, id, id).unwrap();
+        }
+        store
+            .execute_batch(
+                "CREATE TRIGGER refuse_second_write
+                 BEFORE UPDATE OF trashed_at ON tasks
+                 WHEN OLD.id = 'second'
+                 BEGIN SELECT RAISE(ABORT, 'injected write failure'); END;",
+            )
+            .unwrap();
+
+        let ids = ["first", "first", "second"].map(str::to_owned);
+        let error = apply_task_batch(&mut store, &ids, TaskAction::Trash)
+            .err()
+            .unwrap();
+        assert!(error.to_string().contains("injected write failure"));
+        assert!(read_trash(&store).unwrap().is_empty());
+        assert_eq!(read_tasks(&store).unwrap().len(), 3);
+
+        store
+            .execute_batch("DROP TRIGGER refuse_second_write")
+            .unwrap();
+        let trashed = apply_task_batch(&mut store, &ids, TaskAction::Trash).unwrap();
+        let replay = apply_task_batch(&mut store, &ids, TaskAction::Trash).unwrap();
+        assert_eq!(
+            trashed
+                .iter()
+                .map(|task| task.id.as_str())
+                .collect::<Vec<_>>(),
+            ["first", "second"]
+        );
+        assert_eq!(trashed[0].trashed_at, replay[0].trashed_at);
+        assert_eq!(trashed[1].trashed_at, replay[1].trashed_at);
+        assert_eq!(read_tasks(&store).unwrap()[0].id, "untargeted");
+
+        drop(store);
+        let mut store = persistence::open(&path).unwrap();
+        assert_eq!(read_trash(&store).unwrap().len(), 2);
+        apply_task_batch(&mut store, &ids, TaskAction::RestoreFromTrash).unwrap();
+        assert_eq!(
+            read_tasks(&store)
+                .unwrap()
+                .iter()
+                .map(|task| task.id.as_str())
+                .collect::<Vec<_>>(),
+            ["untargeted", "second", "first"],
+        );
     }
 
     #[test]

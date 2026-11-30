@@ -21,10 +21,9 @@ pub fn run() {
             inbox::capture_task,
             inbox::edit_task,
             inbox::save_task_checklist,
-            inbox::change_task_lifecycle,
+            inbox::change_tasks,
             inbox::list_task_history,
             inbox::list_trash,
-            inbox::change_task_trash,
             inbox::purge_trashed_tasks
         ])
         .run(tauri::generate_context!())

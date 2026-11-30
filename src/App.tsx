@@ -4,6 +4,7 @@ import { invoke } from "@tauri-apps/api/core";
 import { openUrl } from "@tauri-apps/plugin-opener";
 import { Checklist } from "./Checklist";
 import type { ChecklistHistory, ChecklistItem } from "./Checklist";
+import { emptySelection, selectRow, selectionAfterRemoval } from "./selection";
 import "./App.css";
 
 type Task = {
@@ -42,6 +43,7 @@ function historyByDay(tasks: Task[], filter: HistoryFilter) {
 }
 
 function App() {
+  const [selection, setSelection] = useState(emptySelection);
   const [tasks, setTasks] = useState<Task[]>([]);
   const [status, setStatus] = useState<LoadStatus>("loading");
   const [view, setView] = useState<View>("inbox");
@@ -216,6 +218,7 @@ function App() {
     if (view === next || lifecycleNow.current || editingNow.current || checklistNow.current || savingNow.current) return;
     if (editDraft && !await saveEdit(undefined, false)) return;
     setLifecycleError("");
+    setSelection(emptySelection);
     setView(next);
     if (next !== "inbox") {
       void loadArchive(next);
@@ -223,47 +226,129 @@ function App() {
     } else historyRead.current++;
   }
 
-  async function changeLifecycle(task: Task, action: TaskAction) {
-    if (lifecycleNow.current || editingNow.current || checklistNow.current || savingNow.current) return;
+  const historyDays = view === "logbook" ? historyByDay(history, historyFilter) : new Map<string, Task[]>();
+  const visibleTasks = view === "inbox" ? tasks : view === "trash" ? history : Array.from(historyDays.values()).flat();
+  const visibleIds = visibleTasks.map(({ id }) => id);
+  const selectedTasks = visibleTasks.filter(({ id }) => selection.ids.has(id));
+  const activeRow = visibleIds.find((id) => id !== editDraft?.id && id === selection.active)
+    ?? visibleIds.find((id) => id !== editDraft?.id);
+  const taskWriteBusy = lifecycleBusy || editingBusy || checklistBusy || saving;
+
+  function focusRow(id: string) {
+    (document.getElementById(`edit-${id}`) ?? document.getElementById("edit-title"))?.focus();
+  }
+
+  function focusAfterRemoval(removed: ReadonlySet<string>, alwaysFocusRow = false) {
+    const useSelection = alwaysFocusRow || selection.ids.size > 0;
+    const next = selectionAfterRemoval(useSelection ? selection : emptySelection, visibleIds, removed);
+    setSelection(useSelection ? next : emptySelection);
+    requestAnimationFrame(() => {
+      const fallback = view === "inbox" ? input.current : document.getElementById(view === "logbook" ? "history-filter" : "trash");
+      const target = next.active && document.getElementById(`${useSelection ? "edit" : "lifecycle"}-${next.active}`);
+      (target || fallback)?.focus();
+    });
+  }
+
+  async function selectTask(event: MouseEvent<HTMLButtonElement>, task: Task) {
+    if (lifecycleNow.current || checklistNow.current || editingNow.current) return;
+    const { shiftKey, metaKey, ctrlKey } = event;
+    if (editDraft && !await saveEdit(undefined, false)) return;
+    setSelection((current) => selectRow(current, visibleIds, task.id, shiftKey, metaKey || ctrlKey));
+    focusRow(task.id);
+  }
+
+  function openEditor(task: Task) {
+    if (lifecycleNow.current || checklistNow.current || editingNow.current) return;
+    if (editDraft) void saveEdit(task);
+    else setEditDraft(task);
+  }
+
+  function selectionKeys(event: KeyboardEvent<HTMLButtonElement>, task: Task) {
+    if (guardComposition(event) || event.nativeEvent.isComposing || event.nativeEvent.keyCode === 229 || event.altKey) return;
+    const modifier = event.metaKey || event.ctrlKey;
+    const key = event.key.toLowerCase();
+    const arrow = key === "arrowup" || key === "arrowdown";
+    const enter = key === "enter" && !modifier && !event.shiftKey && view === "inbox";
+    const selectAll = modifier && key === "a";
+    const action: TaskAction | undefined = !modifier ? undefined
+      : key === "k" ? view === "inbox" ? "complete" : view === "logbook" ? "restore" : "restoreFromTrash"
+      : key === "backspace" && view !== "trash" ? "trash" : undefined;
+
+    if (!(arrow && !modifier) && key !== "escape" && !enter && !selectAll && !action) return;
+    event.preventDefault();
+    if (lifecycleNow.current || checklistNow.current || editingNow.current || (event.repeat && (enter || action))) return;
+    if (enter) {
+      openEditor(task);
+    } else if (action) {
+      void changeLifecycle(selectedTasks.length ? selectedTasks : [task], action, event.currentTarget);
+    } else if (selectAll) {
+      setSelection({ ids: new Set(visibleIds), anchor: task.id, active: task.id });
+    } else if (key === "escape") {
+      setSelection({ ...emptySelection, active: task.id });
+    } else {
+      const index = visibleIds.indexOf(task.id);
+      const next = visibleIds[index + (key === "arrowup" ? -1 : 1)];
+      if (!next) return;
+      const extend = event.shiftKey;
+      setSelection((current) => selectRow({ ...current, active: task.id }, visibleIds, next, extend, false));
+      focusRow(next);
+    }
+  }
+
+  function selectionControl(task: Task) {
+    return {
+      id: `edit-${task.id}`,
+      tabIndex: task.id === activeRow ? 0 : -1,
+      "aria-pressed": selection.ids.has(task.id),
+      onClick: (event: MouseEvent<HTMLButtonElement>) => { void selectTask(event, task); },
+      onKeyDown: (event: KeyboardEvent<HTMLButtonElement>) => selectionKeys(event, task),
+    };
+  }
+
+  async function changeLifecycle(
+    targets: Task[],
+    action: TaskAction,
+    trigger?: HTMLButtonElement,
+  ) {
+    if (!targets.length || lifecycleNow.current || editingNow.current || checklistNow.current || savingNow.current) return;
     lifecycleNow.current = true;
     setLifecycleBusy(true);
     setLifecycleError("");
     setAnnouncement("");
+    const ids = targets.map(({ id }) => id);
     try {
       if (editDraft && !await saveEdit(undefined, false)) return;
-      if (action === "trash" || action === "restoreFromTrash") {
-        await invoke("change_task_trash", { id: task.id, trashed: action === "trash" });
-      } else {
-        await invoke("change_task_lifecycle", { id: task.id, action });
-      }
-      const clearTask = (current: Task[]) => current.filter(({ id }) => id !== task.id);
-      if (view === "inbox") setTasks(clearTask);
-      else setHistory(clearTask);
-      if (action === "restore" || (action === "restoreFromTrash" && task.status === "pending")) {
+      const updated = await invoke<Task[]>("change_tasks", { ids, action });
+      const removed = new Set(updated.map(({ id }) => id));
+      const clearTasks = (current: Task[]) => current.filter(({ id }) => !removed.has(id));
+      if (view === "inbox") setTasks(clearTasks);
+      else setHistory(clearTasks);
+      const restoredToInbox = (action === "restore" || action === "restoreFromTrash")
+        ? updated.filter(({ status }) => status === "pending").length : 0;
+      if (restoredToInbox > 0) {
         setStatus("loading");
         setLoadAttempt((attempt) => attempt + 1);
       }
+      const subject = updated.length === 1 ? "Task" : `${updated.length} tasks`;
       const messages: Record<TaskAction, string> = {
-        complete: "Task completed.",
-        cancel: "Task canceled.",
-        restore: "Task restored to Inbox.",
-        trash: "Task moved to Trash.",
-        restoreFromTrash: task.status === "pending" ? "Task restored to Inbox." : "Task restored to Logbook.",
+        complete: `${subject} completed.`,
+        cancel: `${subject} canceled.`,
+        restore: `${subject} restored to Inbox.`,
+        trash: `${subject} moved to Trash.`,
+        restoreFromTrash: restoredToInbox === updated.length ? `${subject} restored to Inbox.`
+          : restoredToInbox === 0 ? `${subject} restored to Logbook.`
+          : `${restoredToInbox} restored to Inbox and ${updated.length - restoredToInbox} to Logbook.`,
       };
       setAnnouncement(messages[action]);
-      const visible = view === "logbook"
-        ? history.filter(({ status }) => historyFilter === "all" || status === historyFilter)
-        : view === "trash" ? history : tasks;
-      const index = visible.findIndex(({ id }) => id === task.id);
-      const neighbor = visible[index + 1] ?? visible[index - 1];
-      requestAnimationFrame(() => {
-        const target = neighbor && document.getElementById(`lifecycle-${neighbor.id}`);
-        const fallback = view === "inbox" ? input.current : document.getElementById(view === "logbook" ? "history-filter" : "trash");
-        (target || fallback)?.focus();
-      });
+      focusAfterRemoval(removed, trigger !== undefined);
     } catch {
-      setLifecycleError("The task status couldn’t be changed. Try again.");
-      requestAnimationFrame(() => document.getElementById(`lifecycle-${task.id}`)?.focus());
+      setLifecycleError(targets.length === 1
+        ? "The task status couldn’t be changed. Try again."
+        : "The selected tasks couldn’t be updated. Try again.");
+      requestAnimationFrame(() => {
+        const target = trigger?.isConnected ? trigger : document.getElementById(`lifecycle-${ids[0]}`);
+        target?.focus();
+      });
     } finally {
       lifecycleNow.current = false;
       setLifecycleBusy(false);
@@ -297,7 +382,8 @@ function App() {
       setHistory((current) => current.filter(({ id }) => !removed.has(id)));
       setPurgeTargets(null);
       setAnnouncement(purgeTargets.length === 1 ? "Task permanently deleted." : `${purgeTargets.length} tasks permanently deleted.`);
-      requestAnimationFrame(() => document.getElementById("trash")?.focus());
+      if (selection.ids.size) focusAfterRemoval(removed);
+      else requestAnimationFrame(() => document.getElementById("trash")?.focus());
     } catch {
       setPurgeError("Couldn’t confirm deletion. Try again or reopen Trash to refresh the list.");
     } finally {
@@ -362,8 +448,6 @@ function App() {
     }
   }
 
-  const historyDays = view === "logbook" ? historyByDay(history, historyFilter) : new Map<string, Task[]>();
-
   return (
     <div className="workspace">
       <aside className="sidebar">
@@ -403,7 +487,10 @@ function App() {
           {view === "logbook" && historyStatus === "ready" && (
             <>
               <label className="history-filter" htmlFor="history-filter">Show
-                <select id="history-filter" value={historyFilter} onChange={(event) => setHistoryFilter(event.target.value as HistoryFilter)}>
+                <select id="history-filter" value={historyFilter} disabled={lifecycleBusy} onChange={(event) => {
+                  setSelection(emptySelection);
+                  setHistoryFilter(event.target.value as HistoryFilter);
+                }}>
                   <option value="completed">Completed</option>
                   <option value="canceled">Canceled</option>
                   <option value="all">All activity</option>
@@ -415,13 +502,13 @@ function App() {
                   <h2>{day}</h2>
                   <ul className="task-list" aria-label={day}>
                     {entries.map((task) => (
-                      <li className="history-row" key={task.id}>
-                        <div><div>{task.title}</div><span className="task-status">{task.status === "completed" ? "Completed" : "Canceled"}</span></div>
+                      <li className="history-row" key={task.id} data-selected={selection.ids.has(task.id)}>
+                        <div><button className="task-title" type="button" {...selectionControl(task)}>{task.title}</button><span className="task-status">{task.status === "completed" ? "Completed" : "Canceled"}</span></div>
                         <div className="row-actions">
-                          <button className="secondary" id={`lifecycle-${task.id}`} type="button" aria-label={`Restore ${task.title} to Inbox`} disabled={lifecycleBusy} onClick={() => void changeLifecycle(task, "restore")}>
+                          <button className="secondary" id={`lifecycle-${task.id}`} type="button" aria-label={`Restore ${task.title} to Inbox`} disabled={lifecycleBusy} onClick={() => void changeLifecycle([task], "restore")}>
                             Restore
                           </button>
-                          <button className="task-cancel" type="button" aria-label={`Move ${task.title} to Trash`} disabled={lifecycleBusy} onClick={() => void changeLifecycle(task, "trash")}>
+                          <button className="task-cancel" type="button" aria-label={`Move ${task.title} to Trash`} disabled={lifecycleBusy} onClick={() => void changeLifecycle([task], "trash")}>
                             Move to Trash
                           </button>
                         </div>
@@ -442,10 +529,10 @@ function App() {
                   {history.map((task) => {
                     const destination = task.status === "pending" ? "Inbox" : "Logbook";
                     return (
-                      <li className="history-row" key={task.id}>
-                        <div><div>{task.title}</div><span className="task-status">Restores to {destination}</span></div>
+                      <li className="history-row" key={task.id} data-selected={selection.ids.has(task.id)}>
+                        <div><button className="task-title" type="button" {...selectionControl(task)}>{task.title}</button><span className="task-status">Restores to {destination}</span></div>
                         <div className="row-actions">
-                          <button className="secondary" id={`lifecycle-${task.id}`} type="button" aria-label={`Restore ${task.title} to ${destination}`} disabled={lifecycleBusy} onClick={() => void changeLifecycle(task, "restoreFromTrash")}>
+                          <button className="secondary" id={`lifecycle-${task.id}`} type="button" aria-label={`Restore ${task.title} to ${destination}`} disabled={lifecycleBusy} onClick={() => void changeLifecycle([task], "restoreFromTrash")}>
                             Restore
                           </button>
                           <button className="task-cancel" type="button" aria-label={`Permanently delete ${task.title}`} disabled={lifecycleBusy} onClick={(event) => confirmPurge([task], event.currentTarget)}>
@@ -524,7 +611,7 @@ function App() {
               ) : (
                 <ul className="task-list" aria-label="Inbox tasks">
                   {tasks.map((task) => (
-                    <li key={task.id}>
+                    <li key={task.id} data-selected={selection.ids.has(task.id)}>
                       {task.id === editDraft?.id ? (
                         <div className="task-editor">
                           <form
@@ -578,21 +665,19 @@ function App() {
                             <button className="secondary" type="button" disabled={editingBusy || lifecycleBusy || checklistBusy} onClick={() => closeEditor(task.id)}>
                               Discard changes
                             </button>
-                            <button className="task-cancel" type="button" disabled={editingBusy || lifecycleBusy || checklistBusy} onClick={() => void changeLifecycle(task, "cancel")}>
+                            <button className="task-cancel" type="button" disabled={editingBusy || lifecycleBusy || checklistBusy} onClick={() => void changeLifecycle([task], "cancel")}>
                               Cancel task
                             </button>
-                            <button className="task-cancel" type="button" disabled={editingBusy || lifecycleBusy || checklistBusy} onClick={() => void changeLifecycle(task, "trash")}>
+                            <button className="task-cancel" type="button" disabled={editingBusy || lifecycleBusy || checklistBusy} onClick={() => void changeLifecycle([task], "trash")}>
                               Move to Trash
                             </button>
                           </div>
                         </div>
                       ) : (
                         <div className="task-row">
-                          <button className="complete-task" id={`lifecycle-${task.id}`} type="button" aria-label={`Complete ${task.title}`} disabled={lifecycleBusy || checklistBusy} onClick={() => void changeLifecycle(task, "complete")} />
-                          <button className="task-title" type="button" id={`edit-${task.id}`} onClick={() => {
-                            if (lifecycleNow.current || checklistNow.current) return;
-                            if (editDraft) void saveEdit(task);
-                            else setEditDraft(task);
+                          <button className="complete-task" id={`lifecycle-${task.id}`} type="button" aria-label={`Complete ${task.title}`} disabled={lifecycleBusy || checklistBusy} onClick={() => void changeLifecycle([task], "complete")} />
+                          <button className="task-title" type="button" {...selectionControl(task)} onDoubleClick={(event) => {
+                            if (!event.shiftKey && !event.metaKey && !event.ctrlKey) openEditor(task);
                           }}>
                             {task.title}
                           </button>
@@ -603,6 +688,29 @@ function App() {
                 </ul>
               )}
             </>
+          )}
+          {selectedTasks.length > 0 && (view === "inbox" || historyStatus === "ready") && (
+            <div className="selection-actions" role="group" aria-label="Selected task actions">
+              <span>{selectedTasks.length} selected</span>
+              {view === "inbox" && selectedTasks.length === 1 && (
+                <button className="secondary" type="button" disabled={taskWriteBusy || editDraft?.id === selectedTasks[0].id} onClick={() => openEditor(selectedTasks[0])}>
+                  Edit task
+                </button>
+              )}
+              <button className="secondary" type="button" disabled={taskWriteBusy} onClick={(event) => {
+                const action = view === "inbox" ? "complete" : view === "logbook" ? "restore" : "restoreFromTrash";
+                void changeLifecycle(selectedTasks, action, event.currentTarget);
+              }}>{view === "inbox" ? "Complete selected" : "Restore selected"}</button>
+              {view === "trash" ? (
+                <button className="task-cancel" type="button" disabled={taskWriteBusy} onClick={(event) => confirmPurge(selectedTasks, event.currentTarget)}>
+                  Permanently delete selected
+                </button>
+              ) : (
+                <button className="task-cancel" type="button" disabled={taskWriteBusy} onClick={(event) => void changeLifecycle(selectedTasks, "trash", event.currentTarget)}>
+                  Move selected to Trash
+                </button>
+              )}
+            </div>
           )}
         </div>
       </main>

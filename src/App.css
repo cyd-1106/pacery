@@ -8,6 +8,7 @@
   --ink: #252a24;
   --secondary: #595f54;
   --rule: #d7d9ce;
+  --selection: #e8eddf;
   --input-border: #8a9184;
   --forest: #213530;
   --sidebar-ink: #f0efe4;
@@ -25,6 +26,7 @@
     --ink: #f0efe4;
     --secondary: #b9beae;
     --rule: #444d43;
+    --selection: #35463a;
     --input-border: #747e70;
     --forest: #192d28;
     --sidebar-active: #35463a;
@@ -174,6 +176,22 @@ button:disabled {
   overflow-wrap: anywhere;
 }
 
+.task-list li[data-selected="true"] { background: var(--selection); }
+.selection-actions {
+  position: sticky;
+  inset-block-end: 0;
+  z-index: 1;
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-block-start: 12px;
+  padding-block: 8px;
+  border-block-start: 1px solid var(--rule);
+  background: var(--paper);
+  color: var(--secondary);
+}
+
 .task-row { display: flex; align-items: center; gap: 8px; }
 
 .complete-task {
@@ -205,7 +223,7 @@ button:disabled {
   overflow-wrap: anywhere;
 }
 
-.task-title:hover { background: var(--surface); }
+.task-list li:not([data-selected="true"]) .task-title:hover { background: var(--surface); }
 
 .task-editor {
   padding: 16px;
@@ -225,6 +243,8 @@ button:disabled {
 .history-day h2 { font-size: 15px; font-weight: 600; }
 .history-day .task-list { margin-block-start: 8px; }
 .history-row { display: flex; align-items: center; justify-content: space-between; gap: 16px; padding-block: 8px; }
+.history-row > :first-child { flex: 1; min-width: 0; }
+.history-row .task-title { padding-block: 2px; min-height: 24px; }
 .row-actions { display: flex; flex-wrap: wrap; justify-content: end; gap: 6px; }
 .task-status { color: var(--secondary); font-size: 13px; }
 
