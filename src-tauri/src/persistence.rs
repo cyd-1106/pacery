@@ -3,7 +3,7 @@ use std::path::Path;
 use rusqlite::{Connection, TransactionBehavior};
 
 const APPLICATION_ID: i32 = 0x5041_4345;
-const SCHEMA_VERSION: i32 = 3;
+const SCHEMA_VERSION: i32 = 4;
 
 pub(crate) fn open(path: &Path) -> Result<Connection, Box<dyn std::error::Error>> {
     let mut connection = Connection::open(path)?;
@@ -51,6 +51,9 @@ pub(crate) fn open(path: &Path) -> Result<Connection, Box<dyn std::error::Error>
              ALTER TABLE tasks ADD COLUMN ended_at TEXT
                 CHECK ((status = 'pending') = (ended_at IS NULL));",
         )?;
+    }
+    if version < 4 {
+        migration.execute_batch("ALTER TABLE tasks ADD COLUMN trashed_at TEXT;")?;
     }
     if version < SCHEMA_VERSION {
         migration.pragma_update(None, "user_version", SCHEMA_VERSION)?;

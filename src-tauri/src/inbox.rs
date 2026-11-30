@@ -15,6 +15,7 @@ pub(crate) struct Task {
     notes: String,
     status: String,
     ended_at: Option<String>,
+    trashed_at: Option<String>,
 }
 
 impl Task {
@@ -25,6 +26,7 @@ impl Task {
             notes: row.get(2)?,
             status: row.get(3)?,
             ended_at: row.get(4)?,
+            trashed_at: row.get(5)?,
         })
     }
 }
@@ -47,7 +49,7 @@ async fn with_store<T: Send + 'static>(
 
 fn read_tasks(connection: &Connection) -> rusqlite::Result<Vec<Task>> {
     let mut statement = connection.prepare(
-        "SELECT id, title, notes, status, ended_at FROM tasks WHERE status = 'pending' ORDER BY rowid DESC",
+        "SELECT id, title, notes, status, ended_at, trashed_at FROM tasks WHERE status = 'pending' AND trashed_at IS NULL ORDER BY rowid DESC",
     )?;
     statement.query_map([], Task::read)?.collect()
 }
@@ -59,7 +61,7 @@ fn capture(connection: &mut Connection, id: &str, title: &str) -> rusqlite::Resu
         params![id, title],
     )?;
     let task = transaction.query_row(
-        "SELECT id, title, notes, status, ended_at FROM tasks WHERE id = ?1",
+        "SELECT id, title, notes, status, ended_at, trashed_at FROM tasks WHERE id = ?1",
         [id],
         Task::read,
     )?;
@@ -69,8 +71,8 @@ fn capture(connection: &mut Connection, id: &str, title: &str) -> rusqlite::Resu
 
 fn edit(connection: &Connection, id: &str, title: &str, notes: &str) -> rusqlite::Result<Task> {
     connection.query_row(
-        "UPDATE tasks SET title = ?2, notes = ?3 WHERE id = ?1 AND status = 'pending'
-         RETURNING id, title, notes, status, ended_at",
+        "UPDATE tasks SET title = ?2, notes = ?3 WHERE id = ?1 AND status = 'pending' AND trashed_at IS NULL
+         RETURNING id, title, notes, status, ended_at, trashed_at",
         params![id, title, notes],
         Task::read,
     )
@@ -101,8 +103,8 @@ fn change_status(
                  WHEN ?2 = 'pending' THEN NULL
                  ELSE coalesce(ended_at, strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))
              END
-         WHERE id = ?1 AND (status = 'pending' OR status = ?2 OR ?2 = 'pending')
-         RETURNING id, title, notes, status, ended_at",
+         WHERE id = ?1 AND trashed_at IS NULL AND (status = 'pending' OR status = ?2 OR ?2 = 'pending')
+         RETURNING id, title, notes, status, ended_at, trashed_at",
         params![id, status],
         Task::read,
     )
@@ -110,10 +112,30 @@ fn change_status(
 
 fn read_history(connection: &Connection) -> rusqlite::Result<Vec<Task>> {
     let mut statement = connection.prepare(
-        "SELECT id, title, notes, status, ended_at FROM tasks
-         WHERE status IN ('completed', 'canceled') ORDER BY ended_at DESC, rowid DESC",
+        "SELECT id, title, notes, status, ended_at, trashed_at FROM tasks
+         WHERE status IN ('completed', 'canceled') AND trashed_at IS NULL ORDER BY ended_at DESC, rowid DESC",
     )?;
     statement.query_map([], Task::read)?.collect()
+}
+
+fn read_trash(connection: &Connection) -> rusqlite::Result<Vec<Task>> {
+    let mut statement = connection.prepare(
+        "SELECT id, title, notes, status, ended_at, trashed_at FROM tasks
+         WHERE trashed_at IS NOT NULL ORDER BY trashed_at DESC, rowid DESC",
+    )?;
+    statement.query_map([], Task::read)?.collect()
+}
+
+fn set_trashed(connection: &Connection, id: &str, trashed: bool) -> rusqlite::Result<Task> {
+    connection.query_row(
+        "UPDATE tasks SET trashed_at = CASE
+             WHEN ?2 THEN coalesce(trashed_at, strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))
+             ELSE NULL
+         END WHERE id = ?1
+         RETURNING id, title, notes, status, ended_at, trashed_at",
+        params![id, trashed],
+        Task::read,
+    )
 }
 
 fn task_title(title: &str) -> Result<String, String> {
@@ -171,6 +193,23 @@ pub(crate) async fn change_task_lifecycle(
 #[tauri::command]
 pub(crate) async fn list_task_history(store: State<'_, InboxStore>) -> Result<Vec<Task>, String> {
     with_store(store, |connection| read_history(connection)).await
+}
+
+#[tauri::command]
+pub(crate) async fn list_trash(store: State<'_, InboxStore>) -> Result<Vec<Task>, String> {
+    with_store(store, |connection| read_trash(connection)).await
+}
+
+#[tauri::command]
+pub(crate) async fn change_task_trash(
+    store: State<'_, InboxStore>,
+    id: String,
+    trashed: bool,
+) -> Result<Task, String> {
+    with_store(store, move |connection| {
+        set_trashed(connection, &id, trashed)
+    })
+    .await
 }
 
 #[cfg(test)]
@@ -276,5 +315,47 @@ mod tests {
         assert!(restored.ended_at.is_none());
         assert_eq!(read_tasks(&store).unwrap()[0].id, "first");
         assert_eq!(read_history(&store).unwrap()[0].id, "second");
+    }
+
+    #[test]
+    fn trash_restores_original_order_and_lifecycle_after_restart() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("pacery.sqlite3");
+        let mut store = persistence::open(&path).unwrap();
+        for id in ["a", "b", "c", "finished"] {
+            capture(&mut store, id, id).unwrap();
+        }
+        edit(&store, "b", "b", "Keep this note").unwrap();
+        let finished = change_status(&store, "finished", LifecycleAction::Complete).unwrap();
+        let trashed = set_trashed(&store, "b", true).unwrap();
+        assert_eq!(
+            trashed.trashed_at,
+            set_trashed(&store, "b", true).unwrap().trashed_at
+        );
+        set_trashed(&store, "finished", true).unwrap();
+        assert!(read_history(&store).unwrap().is_empty());
+        assert!(edit(&store, "b", "Hidden", "").is_err());
+        assert!(change_status(&store, "b", LifecycleAction::Complete).is_err());
+        drop(store);
+
+        let store = persistence::open(&path).unwrap();
+        assert_eq!(read_trash(&store).unwrap().len(), 2);
+        assert_eq!(
+            set_trashed(&store, "b", false).unwrap().notes,
+            "Keep this note"
+        );
+        let restored = set_trashed(&store, "finished", false).unwrap();
+        assert_eq!(restored.status, "completed");
+        assert_eq!(restored.ended_at, finished.ended_at);
+        assert!(read_trash(&store).unwrap().is_empty());
+        let inbox = read_tasks(&store).unwrap();
+        assert_eq!(
+            inbox
+                .iter()
+                .map(|task| task.id.as_str())
+                .collect::<Vec<_>>(),
+            ["c", "b", "a"]
+        );
+        assert_eq!(read_history(&store).unwrap()[0].id, "finished");
     }
 }

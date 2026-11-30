@@ -102,6 +102,7 @@ body { margin: 0; }
 
 .nav-count { margin-inline-start: auto; font-variant-numeric: tabular-nums; }
 .logbook-mark { border-width: 1px 1px 1px 3px; height: 12px; }
+.trash-mark { border-width: 2px 1px 1px; height: 11px; }
 
 .page {
   overflow: auto;
@@ -224,6 +225,7 @@ button:disabled {
 .history-day h2 { font-size: 15px; font-weight: 600; }
 .history-day .task-list { margin-block-start: 8px; }
 .history-row { display: flex; align-items: center; justify-content: space-between; gap: 16px; padding-block: 8px; }
+.row-actions { display: flex; flex-wrap: wrap; justify-content: end; gap: 6px; }
 .task-status { color: var(--secondary); font-size: 13px; }
 
 .note-link {

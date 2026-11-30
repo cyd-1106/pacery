@@ -10,11 +10,14 @@ type Task = {
   notes: string;
   status: "pending" | "completed" | "canceled";
   endedAt: string | null;
+  trashedAt: string | null;
 };
 type LoadStatus = "loading" | "ready" | "error";
-type View = "inbox" | "logbook";
-type LifecycleAction = "complete" | "cancel" | "restore";
+type ArchiveView = "logbook" | "trash";
+type View = "inbox" | ArchiveView;
+type TaskAction = "complete" | "cancel" | "restore" | "trash" | "restoreFromTrash";
 type HistoryFilter = "completed" | "canceled" | "all";
+const viewTitle = { inbox: "Inbox", logbook: "Logbook", trash: "Trash" };
 
 function noteLinks(notes: string) {
   const links = notes.match(/https?:\/\/[^\s<>"“”。，、；！？]+/gi) ?? [];
@@ -162,11 +165,11 @@ function App() {
     }
   }
 
-  async function loadHistory() {
+  async function loadArchive(target: ArchiveView) {
     const read = ++historyRead.current;
     setHistoryStatus("loading");
     try {
-      const result = await invoke<Task[]>("list_task_history");
+      const result = await invoke<Task[]>(target === "logbook" ? "list_task_history" : "list_trash");
       if (historyRead.current === read) {
         setHistory(result);
         setHistoryStatus("ready");
@@ -182,13 +185,13 @@ function App() {
     if (editDraft && !await saveEdit(undefined, false)) return;
     setLifecycleError("");
     setView(next);
-    if (next === "logbook") {
-      void loadHistory();
-      requestAnimationFrame(() => document.getElementById("logbook")?.focus());
+    if (next !== "inbox") {
+      void loadArchive(next);
+      requestAnimationFrame(() => document.getElementById(next)?.focus());
     } else historyRead.current++;
   }
 
-  async function changeLifecycle(task: Task, action: LifecycleAction) {
+  async function changeLifecycle(task: Task, action: TaskAction) {
     if (lifecycleNow.current || editingNow.current || savingNow.current) return;
     lifecycleNow.current = true;
     setLifecycleBusy(true);
@@ -196,24 +199,35 @@ function App() {
     setAnnouncement("");
     try {
       if (editDraft && !await saveEdit(undefined, false)) return;
-      await invoke("change_task_lifecycle", { id: task.id, action });
-      if (action === "restore") {
-        setHistory((current) => current.filter(({ id }) => id !== task.id));
+      if (action === "trash" || action === "restoreFromTrash") {
+        await invoke("change_task_trash", { id: task.id, trashed: action === "trash" });
+      } else {
+        await invoke("change_task_lifecycle", { id: task.id, action });
+      }
+      const clearTask = (current: Task[]) => current.filter(({ id }) => id !== task.id);
+      if (view === "inbox") setTasks(clearTask);
+      else setHistory(clearTask);
+      if (action === "restore" || (action === "restoreFromTrash" && task.status === "pending")) {
         setStatus("loading");
         setLoadAttempt((attempt) => attempt + 1);
-        setAnnouncement("Task restored to Inbox.");
-      } else {
-        setTasks((current) => current.filter(({ id }) => id !== task.id));
-        setAnnouncement(action === "complete" ? "Task completed." : "Task canceled.");
       }
-      const visible = action === "restore"
+      const messages: Record<TaskAction, string> = {
+        complete: "Task completed.",
+        cancel: "Task canceled.",
+        restore: "Task restored to Inbox.",
+        trash: "Task moved to Trash.",
+        restoreFromTrash: task.status === "pending" ? "Task restored to Inbox." : "Task restored to Logbook.",
+      };
+      setAnnouncement(messages[action]);
+      const visible = view === "logbook"
         ? history.filter(({ status }) => historyFilter === "all" || status === historyFilter)
-        : tasks;
+        : view === "trash" ? history : tasks;
       const index = visible.findIndex(({ id }) => id === task.id);
       const neighbor = visible[index + 1] ?? visible[index - 1];
       requestAnimationFrame(() => {
         const target = neighbor && document.getElementById(`lifecycle-${neighbor.id}`);
-        (target || (action === "restore" ? document.getElementById("history-filter") : input.current))?.focus();
+        const fallback = view === "inbox" ? input.current : document.getElementById(view === "logbook" ? "history-filter" : "trash");
+        (target || fallback)?.focus();
       });
     } catch {
       setLifecycleError("The task status couldn’t be changed. Try again.");
@@ -266,10 +280,10 @@ function App() {
       });
       setTasks((current) => {
         const remaining = current.filter(({ id }) => id !== task.id);
-        return task.status === "pending" ? [task, ...remaining] : remaining;
+        return task.status === "pending" && !task.trashedAt ? [task, ...remaining] : remaining;
       });
       setTitle("");
-      setAnnouncement(task.status === "pending" ? "Task added to Inbox." : "Task already saved.");
+      setAnnouncement(task.status === "pending" && !task.trashedAt ? "Task added to Inbox." : "Task already saved.");
       pendingCapture.current = null;
     } catch {
       setSaveError(true);
@@ -299,19 +313,23 @@ function App() {
             <span className="nav-mark logbook-mark" aria-hidden="true" />
             Logbook
           </a>
+          <a className="nav-item" href="#trash" aria-current={view === "trash" ? "page" : undefined} onClick={(event) => void navigate(event, "trash")}>
+            <span className="nav-mark trash-mark" aria-hidden="true" />
+            Trash
+          </a>
         </nav>
       </aside>
 
       <main className="page">
         <div className="content">
-          <h1 id={view} tabIndex={-1}>{view === "inbox" ? "Inbox" : "Logbook"}</h1>
+          <h1 id={view} tabIndex={-1}>{viewTitle[view]}</h1>
           <div className="sr-only" role="status">{announcement}</div>
           {lifecycleError && <p className="error" role="alert">{lifecycleError}</p>}
-          {view === "logbook" && historyStatus === "loading" && <p role="status">Opening Logbook…</p>}
-          {view === "logbook" && historyStatus === "error" && (
+          {view !== "inbox" && historyStatus === "loading" && <p role="status">Opening {viewTitle[view]}…</p>}
+          {view !== "inbox" && historyStatus === "error" && (
             <div role="alert">
-              <p>Logbook couldn’t open.</p>
-              <button type="button" onClick={() => void loadHistory()}>Try again</button>
+              <p>{viewTitle[view]} couldn’t open.</p>
+              <button type="button" onClick={() => void loadArchive(view)}>Try again</button>
             </div>
           )}
           {view === "logbook" && historyStatus === "ready" && (
@@ -331,15 +349,37 @@ function App() {
                     {entries.map((task) => (
                       <li className="history-row" key={task.id}>
                         <div><div>{task.title}</div><span className="task-status">{task.status === "completed" ? "Completed" : "Canceled"}</span></div>
-                        <button className="secondary" id={`lifecycle-${task.id}`} type="button" aria-label={`Restore ${task.title} to Inbox`} disabled={lifecycleBusy} onClick={() => void changeLifecycle(task, "restore")}>
-                          Restore
-                        </button>
+                        <div className="row-actions">
+                          <button className="secondary" id={`lifecycle-${task.id}`} type="button" aria-label={`Restore ${task.title} to Inbox`} disabled={lifecycleBusy} onClick={() => void changeLifecycle(task, "restore")}>
+                            Restore
+                          </button>
+                          <button className="task-cancel" type="button" aria-label={`Move ${task.title} to Trash`} disabled={lifecycleBusy} onClick={() => void changeLifecycle(task, "trash")}>
+                            Move to Trash
+                          </button>
+                        </div>
                       </li>
                     ))}
                   </ul>
                 </section>
               ))}
             </>
+          )}
+          {view === "trash" && historyStatus === "ready" && (
+            history.length === 0 ? <p className="empty">Trash is empty.</p> : (
+              <ul className="task-list" aria-label="Trashed tasks">
+                {history.map((task) => {
+                  const destination = task.status === "pending" ? "Inbox" : "Logbook";
+                  return (
+                    <li className="history-row" key={task.id}>
+                      <div><div>{task.title}</div><span className="task-status">Restores to {destination}</span></div>
+                      <button className="secondary" id={`lifecycle-${task.id}`} type="button" aria-label={`Restore ${task.title} to ${destination}`} disabled={lifecycleBusy} onClick={() => void changeLifecycle(task, "restoreFromTrash")}>
+                        Restore
+                      </button>
+                    </li>
+                  );
+                })}
+              </ul>
+            )
           )}
           {view === "inbox" && status === "loading" && <p role="status">Opening Inbox…</p>}
           {view === "inbox" && status === "error" && (
@@ -430,6 +470,9 @@ function App() {
                             </button>
                             <button className="task-cancel" type="button" disabled={editingBusy || lifecycleBusy} onClick={() => void changeLifecycle(task, "cancel")}>
                               Cancel task
+                            </button>
+                            <button className="task-cancel" type="button" disabled={editingBusy || lifecycleBusy} onClick={() => void changeLifecycle(task, "trash")}>
+                              Move to Trash
                             </button>
                           </div>
                         </form>

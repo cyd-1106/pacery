@@ -21,7 +21,9 @@ pub fn run() {
             inbox::capture_task,
             inbox::edit_task,
             inbox::change_task_lifecycle,
-            inbox::list_task_history
+            inbox::list_task_history,
+            inbox::list_trash,
+            inbox::change_task_trash
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");
