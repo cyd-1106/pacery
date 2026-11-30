@@ -3,7 +3,7 @@ use std::path::Path;
 use rusqlite::{Connection, TransactionBehavior};
 
 const APPLICATION_ID: i32 = 0x5041_4345;
-const SCHEMA_VERSION: i32 = 1;
+const SCHEMA_VERSION: i32 = 2;
 
 pub(crate) fn open(path: &Path) -> Result<Connection, Box<dyn std::error::Error>> {
     let mut connection = Connection::open(path)?;
@@ -15,7 +15,7 @@ pub(crate) fn open(path: &Path) -> Result<Connection, Box<dyn std::error::Error>
     let version: i32 = migration.pragma_query_value(None, "user_version", |row| row.get(0))?;
 
     match (application_id, version) {
-        (APPLICATION_ID, SCHEMA_VERSION) => {}
+        (APPLICATION_ID, 1 | SCHEMA_VERSION) => {}
         (0, 0) => {
             let has_schema: bool =
                 migration.query_row("SELECT EXISTS(SELECT 1 FROM sqlite_schema)", [], |row| {
@@ -34,12 +34,16 @@ pub(crate) fn open(path: &Path) -> Result<Connection, Box<dyn std::error::Error>
                 ) STRICT;",
             )?;
             migration.pragma_update(None, "application_id", APPLICATION_ID)?;
-            migration.pragma_update(None, "user_version", SCHEMA_VERSION)?;
         }
         (APPLICATION_ID, _) => {
             return Err(format!("Unsupported Pacery database schema version: {version}").into());
         }
         _ => return Err("The file is not a Pacery database".into()),
+    }
+
+    if version < 2 {
+        migration.execute_batch("ALTER TABLE tasks ADD COLUMN notes TEXT NOT NULL DEFAULT '';")?;
+        migration.pragma_update(None, "user_version", SCHEMA_VERSION)?;
     }
 
     migration.commit()?;
@@ -95,6 +99,43 @@ mod tests {
             .pragma_query_value(None, "application_id", |row| row.get(0))
             .unwrap();
         assert_eq!(application_id, 0);
+    }
+
+    #[test]
+    fn adds_notes_to_v1_without_changing_a_captured_task() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("pacery.sqlite3");
+        let store = Connection::open(&path).unwrap();
+        store
+            .pragma_update(None, "application_id", APPLICATION_ID)
+            .unwrap();
+        store.pragma_update(None, "user_version", 1).unwrap();
+        store
+            .execute_batch(
+                "CREATE TABLE tasks (id TEXT PRIMARY KEY NOT NULL, title TEXT NOT NULL,
+                created_at TEXT NOT NULL) STRICT;
+             INSERT INTO tasks VALUES ('stable', 'Captured', '2026-11-30T00:00:00.000Z');",
+            )
+            .unwrap();
+        drop(store);
+
+        let store = open(&path).unwrap();
+        let fields: (String, String, String, String) = store
+            .query_row(
+                "SELECT id, title, notes, created_at FROM tasks",
+                [],
+                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
+            )
+            .unwrap();
+        assert_eq!(
+            fields,
+            (
+                "stable".into(),
+                "Captured".into(),
+                String::new(),
+                "2026-11-30T00:00:00.000Z".into()
+            )
+        );
     }
 
     #[test]

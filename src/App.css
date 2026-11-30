@@ -124,6 +124,7 @@ h1 {
 .capture-controls { display: flex; flex-wrap: wrap; gap: 12px; }
 
 input,
+textarea,
 button {
   border: 1px solid transparent;
   border-radius: 6px;
@@ -132,14 +133,15 @@ button {
   padding: 8px 14px;
 }
 
-input {
-  flex: 1 1 175px;
+input,
+textarea {
   min-width: 0;
   background: var(--surface);
   border-color: var(--input-border);
   color: var(--ink);
 }
 
+.capture input { flex: 1 1 175px; }
 input::placeholder { color: var(--secondary); opacity: 1; }
 
 button { background: var(--accent); color: var(--accent-ink); cursor: pointer; }
@@ -164,8 +166,41 @@ button:disabled {
 
 .task-list li {
   min-height: 42px;
-  padding: 10px 2px;
   border-block-end: 1px solid var(--rule);
+  overflow-wrap: anywhere;
+}
+
+.task-title {
+  display: block;
+  width: 100%;
+  padding: 10px 2px;
+  background: transparent;
+  color: var(--ink);
+  text-align: start;
+  overflow-wrap: anywhere;
+}
+
+.task-title:hover { background: var(--surface); }
+
+.task-editor {
+  display: grid;
+  gap: 8px;
+  padding: 16px;
+  background: var(--surface);
+}
+
+.task-editor label { color: var(--secondary); font-size: 14px; }
+.task-editor textarea { min-height: 84px; resize: vertical; }
+.edit-actions { display: flex; flex-wrap: wrap; gap: 8px; margin-block-start: 4px; }
+.secondary { background: transparent; border-color: var(--input-border); color: var(--ink); }
+
+.note-link {
+  justify-self: start;
+  padding-inline: 2px;
+  background: transparent;
+  color: var(--accent);
+  text-align: start;
+  text-decoration: underline;
   overflow-wrap: anywhere;
 }
 

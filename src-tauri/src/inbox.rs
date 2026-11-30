@@ -11,6 +11,7 @@ pub(crate) struct InboxStore(pub Arc<Mutex<Connection>>);
 pub(crate) struct Task {
     id: String,
     title: String,
+    notes: String,
 }
 
 impl Task {
@@ -18,6 +19,7 @@ impl Task {
         Ok(Self {
             id: row.get(0)?,
             title: row.get(1)?,
+            notes: row.get(2)?,
         })
     }
 }
@@ -39,7 +41,8 @@ async fn with_store<T: Send + 'static>(
 }
 
 fn read_tasks(connection: &Connection) -> rusqlite::Result<Vec<Task>> {
-    let mut statement = connection.prepare("SELECT id, title FROM tasks ORDER BY rowid DESC")?;
+    let mut statement =
+        connection.prepare("SELECT id, title, notes FROM tasks ORDER BY rowid DESC")?;
     statement.query_map([], Task::read)?.collect()
 }
 
@@ -50,12 +53,28 @@ fn capture(connection: &mut Connection, id: &str, title: &str) -> rusqlite::Resu
         params![id, title],
     )?;
     let task = transaction.query_row(
-        "SELECT id, title FROM tasks WHERE id = ?1",
+        "SELECT id, title, notes FROM tasks WHERE id = ?1",
         [id],
         Task::read,
     )?;
     transaction.commit()?;
     Ok(task)
+}
+
+fn edit(connection: &Connection, id: &str, title: &str, notes: &str) -> rusqlite::Result<Task> {
+    connection.query_row(
+        "UPDATE tasks SET title = ?2, notes = ?3 WHERE id = ?1 RETURNING id, title, notes",
+        params![id, title, notes],
+        Task::read,
+    )
+}
+
+fn task_title(title: &str) -> Result<String, String> {
+    let title = title.trim();
+    if title.is_empty() {
+        return Err("Enter a task title".into());
+    }
+    Ok(title.to_owned())
 }
 
 #[tauri::command]
@@ -72,11 +91,22 @@ pub(crate) async fn capture_task(
     let id = Uuid::parse_str(&request_id)
         .map_err(|_| "Invalid task capture request")?
         .to_string();
-    let title = title.trim().to_owned();
-    if title.is_empty() {
-        return Err("Enter a task title".into());
-    }
+    let title = task_title(&title)?;
     with_store(store, move |connection| capture(connection, &id, &title)).await
+}
+
+#[tauri::command]
+pub(crate) async fn edit_task(
+    store: State<'_, InboxStore>,
+    id: String,
+    title: String,
+    notes: String,
+) -> Result<Task, String> {
+    let title = task_title(&title)?;
+    with_store(store, move |connection| {
+        edit(connection, &id, &title, &notes)
+    })
+    .await
 }
 
 #[cfg(test)]
@@ -118,5 +148,31 @@ mod tests {
         store.execute_batch("DROP TRIGGER reject_capture;").unwrap();
         capture(&mut store, "first", "Capture").unwrap();
         assert_eq!(read_tasks(&store).unwrap().len(), 1);
+    }
+
+    #[test]
+    fn edits_title_and_multiline_notes_without_moving_the_task() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("pacery.sqlite3");
+        let mut store = persistence::open(&path).unwrap();
+        capture(&mut store, "first", "Draft").unwrap();
+        capture(&mut store, "second", "Newer capture").unwrap();
+
+        let notes = "第一行\nSecond line\nhttps://example.com";
+        edit(&store, "first", "新标题", notes).unwrap();
+        assert!(edit(&store, "missing", "No row", "").is_err());
+        drop(store);
+
+        let store = persistence::open(&path).unwrap();
+        let tasks = read_tasks(&store).unwrap();
+        assert_eq!(tasks[0].id, "second");
+        assert_eq!(
+            (
+                tasks[1].id.as_str(),
+                tasks[1].title.as_str(),
+                tasks[1].notes.as_str()
+            ),
+            ("first", "新标题", notes)
+        );
     }
 }
