@@ -4,6 +4,7 @@ use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
 use serde::{Deserialize, Serialize};
 
 use crate::headings::Heading;
+use crate::schedule::Schedule;
 
 const LIMIT: usize = 100;
 
@@ -60,13 +61,14 @@ struct RowState {
     project_id: Option<String>,
     heading_id: Option<String>,
     position: Option<i64>,
+    dates: Schedule,
 }
 
 impl RowState {
     fn read(connection: &Connection, id: &str) -> rusqlite::Result<Option<Self>> {
         connection
             .query_row(
-                "SELECT rowid, created_at, title, notes, status, ended_at, trashed_at, area_id, project_id, heading_id, position
+                "SELECT rowid, created_at, title, notes, status, ended_at, trashed_at, area_id, project_id, heading_id, position, start_date, deadline, tonight_date
                  FROM tasks WHERE id = ?1",
                 [id],
                 |row| {
@@ -82,6 +84,7 @@ impl RowState {
                         project_id: row.get(8)?,
                         heading_id: row.get(9)?,
                         position: row.get(10)?,
+                        dates: Schedule::read(row, 11)?,
                     })
                 },
             )
@@ -110,7 +113,8 @@ impl Change {
             (Some(_), Some(row)) => {
                 let updated = connection.execute(
                     "UPDATE tasks SET title = ?2, notes = ?3, status = ?4, ended_at = ?5,
-                        trashed_at = ?6, area_id = ?7, project_id = ?8, heading_id = ?9, position = ?10 WHERE id = ?1",
+                        trashed_at = ?6, area_id = ?7, project_id = ?8, heading_id = ?9, position = ?10,
+                        start_date = ?11, deadline = ?12, tonight_date = ?13 WHERE id = ?1",
                     params![
                         self.id,
                         row.title,
@@ -121,7 +125,10 @@ impl Change {
                         row.area_id,
                         row.project_id,
                         row.heading_id,
-                        row.position
+                        row.position,
+                        row.dates.start_date,
+                        row.dates.deadline,
+                        row.dates.tonight_date
                     ],
                 )?;
                 if updated != 1 {
@@ -147,9 +154,9 @@ impl Change {
                     .as_deref()
                     .ok_or(rusqlite::Error::QueryReturnedNoRows)?;
                 let inserted = connection.execute(
-                    "INSERT INTO tasks (rowid, id, created_at, title, notes, status, ended_at, trashed_at, checklist, area_id, project_id, heading_id, position)
-                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)",
-                    params![row.rowid, self.id, row.created_at, row.title, row.notes, row.status, row.ended_at, row.trashed_at, checklist, row.area_id, row.project_id, row.heading_id, row.position],
+                    "INSERT INTO tasks (rowid, id, created_at, title, notes, status, ended_at, trashed_at, checklist, area_id, project_id, heading_id, position, start_date, deadline, tonight_date)
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16)",
+                    params![row.rowid, self.id, row.created_at, row.title, row.notes, row.status, row.ended_at, row.trashed_at, checklist, row.area_id, row.project_id, row.heading_id, row.position, row.dates.start_date, row.dates.deadline, row.dates.tonight_date],
                 )?;
                 if inserted != 1 {
                     return Err(rusqlite::Error::QueryReturnedNoRows);
@@ -198,17 +205,21 @@ pub(crate) struct TaskHistory {
 struct ProjectState {
     status: String,
     ended_at: Option<String>,
+    paused: bool,
+    dates: Schedule,
 }
 
 impl ProjectState {
     fn read(connection: &Connection, id: &str) -> rusqlite::Result<Self> {
         connection.query_row(
-            "SELECT status, ended_at FROM projects WHERE id = ?1",
+            "SELECT status, ended_at, paused, start_date, deadline, tonight_date FROM projects WHERE id = ?1",
             [id],
             |row| {
                 Ok(Self {
                     status: row.get(0)?,
                     ended_at: row.get(1)?,
+                    paused: row.get(2)?,
+                    dates: Schedule::read(row, 3)?,
                 })
             },
         )
@@ -238,8 +249,17 @@ impl ProjectChange {
             return Err(rusqlite::Error::QueryReturnedNoRows);
         }
         connection.execute(
-            "UPDATE projects SET status = ?2, ended_at = ?3 WHERE id = ?1",
-            params![self.id, target.status, target.ended_at],
+            "UPDATE projects SET status = ?2, ended_at = ?3, paused = ?4,
+                start_date = ?5, deadline = ?6, tonight_date = ?7 WHERE id = ?1",
+            params![
+                self.id,
+                target.status,
+                target.ended_at,
+                target.paused,
+                target.dates.start_date,
+                target.dates.deadline,
+                target.dates.tonight_date,
+            ],
         )?;
         Ok(())
     }

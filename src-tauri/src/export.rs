@@ -40,15 +40,15 @@ impl Snapshot {
         let headings = headings::read(&transaction, true)?;
         let tasks = {
             let mut statement = transaction.prepare(
-                "SELECT id, title, notes, status, ended_at, trashed_at, checklist, area_id, project_id, heading_id, created_at, position
+                "SELECT id, title, notes, status, ended_at, trashed_at, checklist, area_id, project_id, heading_id, start_date, deadline, tonight_date, created_at, position
                  FROM tasks ORDER BY coalesce(position, rowid) DESC, rowid DESC",
             )?;
             statement
                 .query_map([], |row| {
                     Ok(ExportTask {
                         task: Task::read(row)?,
-                        created_at: row.get(10)?,
-                        position: row.get(11)?,
+                        created_at: row.get(13)?,
+                        position: row.get(14)?,
                     })
                 })?
                 .collect::<rusqlite::Result<_>>()?
@@ -56,7 +56,7 @@ impl Snapshot {
         transaction.commit()?;
         Ok(Self {
             format: "pacery-export",
-            format_version: 7,
+            format_version: 8,
             areas,
             projects,
             headings,
@@ -143,13 +143,14 @@ mod tests {
             serde_json::from_reader(std::fs::File::open(&destination).unwrap()).unwrap();
         assert_eq!(
             empty,
-            json!({ "format": "pacery-export", "formatVersion": 7, "areas": [], "projects": [], "headings": [], "tasks": [] })
+            json!({ "format": "pacery-export", "formatVersion": 8, "areas": [], "projects": [], "headings": [], "tasks": [] })
         );
 
         connection.execute_batch(
             r#"INSERT INTO areas (id, name, position) VALUES ('work', '工作', 3);
                INSERT INTO projects (id, title, notes, position, area_id, paused, status, ended_at)
                  VALUES ('project', '研究', 'notes', 1, 'work', 1, 'canceled', '2026-11-30T14:00:00.000Z');
+               UPDATE projects SET deadline = '2028-03-01' WHERE id = 'project';
                INSERT INTO headings (id, project_id, title, position) VALUES ('heading','project','小节',2);
                INSERT INTO tasks (id, title, created_at) VALUES
                 ('first', '待办', '2026-11-30T11:00:00.000Z'),
@@ -159,6 +160,7 @@ mod tests {
                UPDATE tasks SET position = -10 WHERE id = 'first';
                UPDATE tasks SET status = 'completed', ended_at = '2026-11-30T12:00:00.000Z',
                  trashed_at = '2026-11-30T13:00:00.000Z',
+                 start_date = '2028-02-29', tonight_date = '2028-02-29',
                  notes = '第一行' || char(10) || 'Second line', area_id = 'work',
                  checklist = '[{"id":"a","text":"准备","done":true},{"id":"b","text":"复核","done":false}]'
                WHERE id = 'second';"#,
@@ -186,7 +188,7 @@ mod tests {
         assert_eq!(
             export["projects"],
             json!([
-            {"id": "project", "title": "研究", "notes": "notes", "areaId": "work", "position": 1, "archivedAt": null, "paused": true, "status": "canceled", "endedAt": "2026-11-30T14:00:00.000Z"}
+            {"id": "project", "title": "研究", "notes": "notes", "areaId": "work", "position": 1, "archivedAt": null, "paused": true, "status": "canceled", "endedAt": "2026-11-30T14:00:00.000Z", "startDate": null, "deadline": "2028-03-01", "tonightDate": null}
             ])
         );
         assert!(raw.contains("\n  \"tasks\": [\n"));
@@ -217,6 +219,7 @@ mod tests {
                 "projectId": null,
                 "headingId": null,
                 "position": null,
+                "startDate": "2028-02-29", "deadline": null, "tonightDate": "2028-02-29",
                 "endedAt": "2026-11-30T12:00:00.000Z",
                 "trashedAt": "2026-11-30T13:00:00.000Z",
                 "checklist": [
@@ -234,7 +237,7 @@ mod tests {
         let directory = tempfile::tempdir().unwrap();
         let snapshot = Snapshot {
             format: "pacery-export",
-            format_version: 7,
+            format_version: 8,
             areas: Vec::new(),
             projects: Vec::new(),
             headings: Vec::new(),

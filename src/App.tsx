@@ -13,7 +13,7 @@ import { DataTools } from "./DataTools";
 import { HeadingDeleteDialog } from "./HeadingDeleteDialog";
 import type { Heading } from "./HeadingDeleteDialog";
 import { ProjectDialog } from "./ProjectDialog";
-import type { Project } from "./ProjectDialog";
+import type { Project, Schedule } from "./ProjectDialog";
 import { ProjectEndDialog } from "./ProjectEndDialog";
 import type { ProjectEndTarget } from "./ProjectEndDialog";
 import { destinationKey, TaskDragPreview, TaskMoveDialog, useTaskDrag } from "./TaskMove";
@@ -21,7 +21,7 @@ import type { Destination, MoveOption, Placement } from "./TaskMove";
 import { emptySelection, selectRow, selectionAfterRemoval, selectionAfterReplay } from "./selection";
 import "./App.css";
 
-type Task = {
+type Task = Schedule & {
   id: string;
   title: string;
   notes: string;
@@ -150,6 +150,7 @@ function App() {
   const [checklistBusy, setChecklistBusy] = useState(false);
   const input = useRef<HTMLInputElement>(null);
   const navigationFocus = useRef<string | null>(null);
+  const pauseProjectDialog = useRef<HTMLDialogElement>(null);
   const purgeDialog = useRef<HTMLDialogElement>(null);
   const purgeTrigger = useRef<HTMLButtonElement>(null);
   const pendingCapture = useRef<{ id: string; title: string; areaId: string | null; projectId: string | null; headingId: string | null } | null>(null);
@@ -608,15 +609,25 @@ function App() {
     }
   }
 
-  async function toggleProjectPause() {
+  async function toggleProjectPause(confirmed = false) {
     if (!project || projectWritePending.current || lifecycleNow.current || editingNow.current
         || checklistNow.current || savingNow.current) return;
+    const paused = !project.paused;
+    const { startDate, deadline, tonightDate } = project;
+    if (paused && (startDate || tonightDate) && !confirmed) {
+      pauseProjectDialog.current?.showModal();
+      return;
+    }
+    pauseProjectDialog.current?.close();
     projectWritePending.current = true;
     setProjectWorking(true);
     setProjectError("");
-    const paused = !project.paused;
     try {
-      setProjects(await invoke<Project[]>("set_project_paused", { id: project.id, paused }));
+      const result = await invoke<TaskWrite<Project[]>>("set_project_paused", {
+        id: project.id, paused, expected: { startDate, deadline, tonightDate },
+      });
+      applyProjects(result.value);
+      updateBusinessHistory(result.history);
       setAnnouncement(paused ? "Project paused." : "Project resumed.");
     } catch (reason) {
       setProjectError(typeof reason === "string" ? reason : "Couldn’t update the project. Try again.");
@@ -1436,6 +1447,14 @@ function App() {
                   Archive Project…
                 </button>
               </div>
+              <dialog ref={pauseProjectDialog} aria-labelledby="project-pause-title" aria-describedby="project-pause-description">
+                <h2 id="project-pause-title">Pause project?</h2>
+                <p id="project-pause-description">Pausing clears the project’s start date and Tonight setting. Its deadline and its tasks’ dates are kept.</p>
+                <div className="edit-actions">
+                  <button className="secondary" type="button" onClick={() => pauseProjectDialog.current?.close()}>Cancel</button>
+                  <button type="button" onClick={() => void toggleProjectPause(true)}>Pause</button>
+                </div>
+              </dialog>
               {project.paused && <p className="project-pause-state">Project paused</p>}
               {project.notes && <p className="project-notes">{project.notes}</p>}
               <div className="project-progress">

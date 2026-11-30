@@ -9,7 +9,8 @@ pub(crate) const PROJECT_PAUSE_SCHEMA_VERSION: i32 = 10;
 pub(crate) const PROJECT_LIFECYCLE_SCHEMA_VERSION: i32 = 11;
 pub(crate) const HEADING_SCHEMA_VERSION: i32 = 12;
 pub(crate) const TASK_POSITION_SCHEMA_VERSION: i32 = 13;
-pub(crate) const SCHEMA_VERSION: i32 = TASK_POSITION_SCHEMA_VERSION;
+pub(crate) const SCHEDULE_SCHEMA_VERSION: i32 = 14;
+pub(crate) const SCHEMA_VERSION: i32 = SCHEDULE_SCHEMA_VERSION;
 
 pub(crate) fn open(path: &Path) -> Result<Connection, Box<dyn std::error::Error>> {
     let mut connection = Connection::open(path)?;
@@ -156,6 +157,16 @@ pub(crate) fn open(path: &Path) -> Result<Connection, Box<dyn std::error::Error>
     if version < TASK_POSITION_SCHEMA_VERSION {
         migration.execute_batch("ALTER TABLE tasks ADD COLUMN position INTEGER;")?;
     }
+    if version < SCHEDULE_SCHEMA_VERSION {
+        for table in ["tasks", "projects"] {
+            for column in ["start_date", "deadline", "tonight_date"] {
+                migration.execute_batch(&format!(
+                    "ALTER TABLE {table} ADD COLUMN {column} TEXT CHECK ({predicate});",
+                    predicate = crate::schedule::valid_date(column),
+                ))?;
+            }
+        }
+    }
     if version < SCHEMA_VERSION {
         migration.pragma_update(None, "user_version", SCHEMA_VERSION)?;
     }
@@ -168,6 +179,65 @@ pub(crate) fn open(path: &Path) -> Result<Connection, Box<dyn std::error::Error>
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn schema_13_upgrades_existing_rows_with_empty_dates_and_checks_calendar_days() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("pacery.sqlite3");
+        let old = open(&path).unwrap();
+        old.execute_batch(
+            "INSERT INTO projects (id, title, position) VALUES ('project', 'Old project', 1);
+             INSERT INTO tasks (id, title, project_id, position) VALUES ('task', 'Old task', 'project', 42);",
+        ).unwrap();
+        for table in ["tasks", "projects"] {
+            for column in ["start_date", "deadline", "tonight_date"] {
+                old.execute_batch(&format!("ALTER TABLE {table} DROP COLUMN {column};"))
+                    .unwrap();
+            }
+        }
+        old.pragma_update(None, "user_version", TASK_POSITION_SCHEMA_VERSION)
+            .unwrap();
+        drop(old);
+
+        let connection = open(&path).unwrap();
+        let task = connection.query_row(
+            "SELECT project_id, position, start_date, deadline, tonight_date FROM tasks WHERE id = 'task'",
+            [],
+            |row| Ok((row.get::<_, String>(0)?, row.get::<_, i64>(1)?, crate::schedule::Schedule::read(row, 2)?)),
+        ).unwrap();
+        assert_eq!(task, ("project".into(), 42, Default::default()));
+        let projects = crate::projects::read(&connection, false).unwrap();
+        assert_eq!(projects[0].id, "project");
+        assert_eq!(projects[0].dates, Default::default());
+        for table in ["tasks", "projects"] {
+            for column in ["start_date", "deadline", "tonight_date"] {
+                let sql = format!("UPDATE {table} SET {column} = ?1");
+                for invalid in [
+                    "2029-02-29",
+                    "2028-04-31",
+                    "2028-13-01",
+                    "2028-2-01",
+                    "0000-01-01",
+                    "2028-02-29T00:00Z",
+                    "2028-02-29 ",
+                ] {
+                    assert!(
+                        connection.execute(&sql, [invalid]).is_err(),
+                        "{column} accepted {invalid}"
+                    );
+                }
+                for valid in [
+                    "1900-02-28",
+                    "2000-02-29",
+                    "2028-02-29",
+                    "2028-04-30",
+                    "2028-05-01",
+                ] {
+                    assert_eq!(connection.execute(&sql, [valid]).unwrap(), 1);
+                }
+            }
+        }
+    }
 
     #[test]
     fn initializes_an_empty_store_and_reopens_without_recreating_data() {

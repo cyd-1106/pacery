@@ -3,8 +3,14 @@ import type { FormEvent } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import type { Area } from "./AreaNameDialog";
 
+export type Schedule = {
+  startDate: string | null;
+  deadline: string | null;
+  tonightDate: string | null;
+};
+
 type ProjectDetails = { title: string; notes: string; areaId: string | null };
-export type Project = ProjectDetails & {
+export type Project = ProjectDetails & Schedule & {
   id: string;
   paused: boolean;
   progress: { completed: number; total: number };

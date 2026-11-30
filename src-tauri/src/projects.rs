@@ -12,6 +12,8 @@ use crate::persistence::{
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct Project {
+    #[serde(flatten)]
+    pub(crate) dates: crate::schedule::Schedule,
     pub(crate) id: String,
     pub(crate) title: String,
     pub(crate) notes: String,
@@ -68,8 +70,9 @@ fn read_records(
         "(SELECT count(*) FROM tasks WHERE project_id = container.id AND trashed_at IS NULL AND status = 'completed'),
          (SELECT count(*) FROM tasks WHERE project_id = container.id AND trashed_at IS NULL AND status IN ('pending', 'completed'))"
     };
+    let dates = crate::schedule::backup_columns(version);
     let mut statement = connection.prepare(&format!(
-        "SELECT id, title, notes, area_id, position, archived_at, {pause_column}, {lifecycle_columns}, {progress_columns}
+        "SELECT id, title, notes, area_id, position, archived_at, {pause_column}, {lifecycle_columns}, {progress_columns}, {dates}
          FROM {table} AS container ORDER BY position, id",
     ))?;
     statement
@@ -93,6 +96,7 @@ fn read_records(
                 status: row.get(7)?,
                 ended_at: row.get(8)?,
                 progress,
+                dates: crate::schedule::Schedule::read(row, 11)?,
             })
         })?
         .collect()
@@ -196,36 +200,6 @@ async fn write(
     })
     .await
     .map_err(|_| error.into())
-}
-
-fn set_paused(connection: &Connection, id: &str, paused: bool) -> rusqlite::Result<()> {
-    let count = connection.execute(
-        "UPDATE projects SET paused = ?2 WHERE id = ?1 AND id IN (SELECT id FROM active_projects)",
-        params![id, paused],
-    )?;
-    if count == 1 {
-        Ok(())
-    } else {
-        Err(rusqlite::Error::QueryReturnedNoRows)
-    }
-}
-
-#[tauri::command]
-pub(crate) async fn set_project_paused(
-    store: State<'_, InboxStore>,
-    id: String,
-    paused: bool,
-) -> Result<Vec<Project>, String> {
-    write(
-        store,
-        move |connection| set_paused(connection, &id, paused),
-        if paused {
-            "Couldn’t pause the project. Try again."
-        } else {
-            "Couldn’t resume the project. Try again."
-        },
-    )
-    .await
 }
 
 #[tauri::command]

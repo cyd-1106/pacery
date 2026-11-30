@@ -116,6 +116,21 @@ fn summarize(connection: &Connection, path: &Path) -> Result<BackupSummary, &'st
         if conflict {
             return Err(rusqlite::Error::InvalidQuery);
         }
+        if version >= crate::persistence::SCHEDULE_SCHEMA_VERSION {
+            for table in ["tasks", "projects"] {
+                let start = crate::schedule::valid_date("start_date");
+                let deadline = crate::schedule::valid_date("deadline");
+                let tonight = crate::schedule::valid_date("tonight_date");
+                let invalid: bool = connection.query_row(
+                    &format!("SELECT EXISTS(SELECT 1 FROM {table} WHERE NOT ({start} AND {deadline} AND {tonight}))"),
+                    [],
+                    |row| row.get(0),
+                )?;
+                if invalid {
+                    return Err(rusqlite::Error::InvalidQuery);
+                }
+            }
+        }
         let mut preview = BackupSummary {
             file_name,
             ..BackupSummary::default()
@@ -150,13 +165,14 @@ fn summarize(connection: &Connection, path: &Path) -> Result<BackupSummary, &'st
         } else {
             "NULL"
         };
+        let dates = crate::schedule::backup_columns(version);
         let mut tasks = connection.prepare(&format!(
-            "SELECT id, title, notes, status, ended_at, trashed_at, checklist, {area_column}, {project_column}, {heading_column}, created_at, rowid
+            "SELECT id, title, notes, status, ended_at, trashed_at, checklist, {area_column}, {project_column}, {heading_column}, {dates}, created_at, rowid
              FROM tasks",
         ))?;
         for task in tasks.query_map([], |row| {
-            let _: String = row.get(10)?;
-            let _: i64 = row.get(11)?;
+            let _: String = row.get(13)?;
+            let _: i64 = row.get(14)?;
             Task::read(row)
         })? {
             let task = task?;
@@ -254,8 +270,8 @@ pub(crate) fn replace_tasks(
     };
     let project_column = if version >= PROJECT_SCHEMA_VERSION {
         let mut insert = transaction.prepare(
-            "INSERT INTO projects (id, title, notes, area_id, position, archived_at, paused, status, ended_at)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
+            "INSERT INTO projects (id, title, notes, area_id, position, archived_at, paused, status, ended_at, start_date, deadline, tonight_date)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)",
         )?;
         for project in projects::read_backup(&staged.connection, version)? {
             insert.execute(params![
@@ -267,7 +283,10 @@ pub(crate) fn replace_tasks(
                 project.archived_at,
                 project.paused,
                 project.status,
-                project.ended_at
+                project.ended_at,
+                project.dates.start_date,
+                project.dates.deadline,
+                project.dates.tonight_date
             ])?;
         }
         "project_id"
@@ -287,15 +306,16 @@ pub(crate) fn replace_tasks(
     } else {
         "NULL"
     };
+    let dates = crate::schedule::backup_columns(version);
     {
         let mut read = staged.connection.prepare(&format!(
-            "SELECT rowid, id, title, created_at, notes, status, ended_at, trashed_at, checklist, {area_column}, {project_column}, {heading_column}, {position_column}
+            "SELECT rowid, id, title, created_at, notes, status, ended_at, trashed_at, checklist, {area_column}, {project_column}, {heading_column}, {position_column}, {dates}
              FROM tasks ORDER BY rowid",
         ))?;
         let mut rows = read.query([])?;
         let mut insert = transaction.prepare(
-            "INSERT INTO tasks (rowid, id, title, created_at, notes, status, ended_at, trashed_at, checklist, area_id, project_id, heading_id, position)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)",
+            "INSERT INTO tasks (rowid, id, title, created_at, notes, status, ended_at, trashed_at, checklist, area_id, project_id, heading_id, position, start_date, deadline, tonight_date)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16)",
         )?;
         while let Some(row) = rows.next()? {
             insert.execute(params![
@@ -312,6 +332,9 @@ pub(crate) fn replace_tasks(
                 row.get::<_, Option<String>>(10)?,
                 row.get::<_, Option<String>>(11)?,
                 row.get::<_, Option<i64>>(12)?,
+                row.get::<_, Option<String>>(13)?,
+                row.get::<_, Option<String>>(14)?,
+                row.get::<_, Option<String>>(15)?,
             ])?;
         }
     }
@@ -433,6 +456,7 @@ mod tests {
             r#"INSERT INTO areas (id, name, position) VALUES ('work', '工作', 4);
                 INSERT INTO projects (id, title, notes, position, area_id, archived_at, paused, status, ended_at)
                   VALUES ('project', '计划', 'note', 3, 'work', 'archived', 1, 'completed', '2026-11-30T00:00:00.000Z');
+                UPDATE projects SET deadline = '2028-03-01' WHERE id = 'project';
                 INSERT INTO headings (id, project_id, title, position) VALUES ('heading','project','小节',1);
                 INSERT INTO tasks (rowid, id, title, checklist) VALUES
                   (2, 'a', '待办', '[{"id":"check","text":"复核","done":true}]'),
@@ -440,7 +464,7 @@ mod tests {
                 UPDATE tasks SET status = 'completed', ended_at = created_at WHERE id IN ('b','d');
                 UPDATE tasks SET status = 'canceled', ended_at = created_at WHERE id = 'c';
                 UPDATE tasks SET trashed_at = created_at WHERE id = 'd';
-                UPDATE tasks SET area_id = 'work' WHERE id = 'a';
+                UPDATE tasks SET area_id = 'work', start_date = '2028-02-29', tonight_date = '2028-02-29' WHERE id = 'a';
                 UPDATE tasks SET project_id = 'project', heading_id = 'heading', position = -12 WHERE id = 'b';
                 INSERT INTO purged_task_ids VALUES ('purged');
                 INSERT INTO restore_receipts VALUES ('a-previous-restore');"#,
@@ -498,6 +522,32 @@ mod tests {
         let transaction = restored.transaction().unwrap();
         replace_tasks(&transaction, &staged).unwrap();
         transaction.commit().unwrap();
+        let dates = |table, id| {
+            restored
+                .query_row(
+                    &format!(
+                        "SELECT start_date, deadline, tonight_date FROM {table} WHERE id = ?1"
+                    ),
+                    [id],
+                    |row| crate::schedule::Schedule::read(row, 0),
+                )
+                .unwrap()
+        };
+        assert_eq!(
+            dates("projects", "project"),
+            crate::schedule::Schedule {
+                deadline: Some("2028-03-01".into()),
+                ..Default::default()
+            }
+        );
+        assert_eq!(
+            dates("tasks", "a"),
+            crate::schedule::Schedule {
+                start_date: Some("2028-02-29".into()),
+                tonight_date: Some("2028-02-29".into()),
+                ..Default::default()
+            }
+        );
         let area: (String, i64) = restored.query_row(
             "SELECT areas.name, areas.position FROM tasks JOIN areas ON tasks.area_id = areas.id WHERE tasks.id = 'a'",
             [], |row| Ok((row.get(0)?, row.get(1)?)),

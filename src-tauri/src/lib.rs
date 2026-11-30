@@ -9,6 +9,7 @@ mod inbox;
 mod persistence;
 mod project_lifecycle;
 mod projects;
+mod schedule;
 mod task_history;
 mod task_move;
 
@@ -63,7 +64,8 @@ pub fn run() {
             projects::create_project,
             projects::edit_project,
             projects::move_project,
-            projects::set_project_paused,
+            inbox::set_project_paused,
+            inbox::set_schedule,
             inbox::preview_project_end,
             inbox::end_project,
             inbox::reopen_project,
