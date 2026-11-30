@@ -9,6 +9,7 @@ type BackupPreview = {
   areaTasks: number;
   areas: number;
   projects: number;
+  headings: number;
   projectTasks: number;
   completed: number;
   canceled: number;
@@ -113,6 +114,7 @@ export function DataTools({ restoreBlocked, onRestored }: Props) {
           <dl>
             <dt>Areas</dt><dd>{preview.areas}</dd>
             <dt>Projects</dt><dd>{preview.projects}</dd>
+            <dt>Headings</dt><dd>{preview.headings}</dd>
             <dt>Inbox</dt><dd>{preview.inbox}</dd>
             <dt>Area tasks</dt><dd>{preview.areaTasks}</dd>
             <dt>Project tasks</dt><dd>{preview.projectTasks}</dd>

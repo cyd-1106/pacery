@@ -3,6 +3,8 @@ use std::collections::{HashSet, VecDeque};
 use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
 use serde::{Deserialize, Serialize};
 
+use crate::headings::Heading;
+
 const LIMIT: usize = 100;
 
 #[derive(Clone, Deserialize, Serialize)]
@@ -56,13 +58,14 @@ struct RowState {
     trashed_at: Option<String>,
     area_id: Option<String>,
     project_id: Option<String>,
+    heading_id: Option<String>,
 }
 
 impl RowState {
     fn read(connection: &Connection, id: &str) -> rusqlite::Result<Option<Self>> {
         connection
             .query_row(
-                "SELECT rowid, created_at, title, notes, status, ended_at, trashed_at, area_id, project_id
+                "SELECT rowid, created_at, title, notes, status, ended_at, trashed_at, area_id, project_id, heading_id
                  FROM tasks WHERE id = ?1",
                 [id],
                 |row| {
@@ -76,6 +79,7 @@ impl RowState {
                         trashed_at: row.get(6)?,
                         area_id: row.get(7)?,
                         project_id: row.get(8)?,
+                        heading_id: row.get(9)?,
                     })
                 },
             )
@@ -104,7 +108,7 @@ impl Change {
             (Some(_), Some(row)) => {
                 let updated = connection.execute(
                     "UPDATE tasks SET title = ?2, notes = ?3, status = ?4, ended_at = ?5,
-                        trashed_at = ?6, area_id = ?7, project_id = ?8 WHERE id = ?1",
+                        trashed_at = ?6, area_id = ?7, project_id = ?8, heading_id = ?9 WHERE id = ?1",
                     params![
                         self.id,
                         row.title,
@@ -113,7 +117,8 @@ impl Change {
                         row.ended_at,
                         row.trashed_at,
                         row.area_id,
-                        row.project_id
+                        row.project_id,
+                        row.heading_id
                     ],
                 )?;
                 if updated != 1 {
@@ -139,9 +144,9 @@ impl Change {
                     .as_deref()
                     .ok_or(rusqlite::Error::QueryReturnedNoRows)?;
                 let inserted = connection.execute(
-                    "INSERT INTO tasks (rowid, id, created_at, title, notes, status, ended_at, trashed_at, checklist, area_id, project_id)
-                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
-                    params![row.rowid, self.id, row.created_at, row.title, row.notes, row.status, row.ended_at, row.trashed_at, checklist, row.area_id, row.project_id],
+                    "INSERT INTO tasks (rowid, id, created_at, title, notes, status, ended_at, trashed_at, checklist, area_id, project_id, heading_id)
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)",
+                    params![row.rowid, self.id, row.created_at, row.title, row.notes, row.status, row.ended_at, row.trashed_at, checklist, row.area_id, row.project_id, row.heading_id],
                 )?;
                 if inserted != 1 {
                     return Err(rusqlite::Error::QueryReturnedNoRows);
@@ -157,6 +162,7 @@ impl Change {
 struct Entry {
     changes: Vec<Change>,
     project: Option<ProjectChange>,
+    deleted_heading: Option<Heading>,
     selection: Option<SelectionContext>,
 }
 
@@ -211,6 +217,11 @@ struct ProjectChange {
     after: ProjectState,
 }
 
+enum RelatedChange<'a> {
+    Project(&'a str),
+    HeadingDeletion(&'a str),
+}
+
 impl ProjectChange {
     fn replay(&self, connection: &Connection, direction: Direction) -> rusqlite::Result<()> {
         let (expected, target) = match direction {
@@ -244,6 +255,14 @@ impl TaskHistory {
         }
     }
 
+    pub(crate) fn discard_redo(&mut self) {
+        if self.cursor < self.entries.len() {
+            self.entries.truncate(self.cursor);
+            self.revision += 1;
+            self.last_replay = None;
+        }
+    }
+
     pub(crate) fn record<T>(
         &mut self,
         connection: &mut Connection,
@@ -262,16 +281,55 @@ impl TaskHistory {
         selection: Option<SelectionContext>,
         apply: impl FnOnce(&Connection) -> rusqlite::Result<T>,
     ) -> rusqlite::Result<WriteResult<T>> {
+        self.record_changes(
+            connection,
+            ids,
+            project_id.map(RelatedChange::Project),
+            selection,
+            apply,
+        )
+    }
+
+    pub(crate) fn record_heading_deletion<T>(
+        &mut self,
+        connection: &mut Connection,
+        ids: &[String],
+        heading_id: &str,
+        selection: Option<SelectionContext>,
+        apply: impl FnOnce(&Connection) -> rusqlite::Result<T>,
+    ) -> rusqlite::Result<WriteResult<T>> {
+        self.record_changes(
+            connection,
+            ids,
+            Some(RelatedChange::HeadingDeletion(heading_id)),
+            selection,
+            apply,
+        )
+    }
+
+    fn record_changes<T>(
+        &mut self,
+        connection: &mut Connection,
+        ids: &[String],
+        related: Option<RelatedChange<'_>>,
+        selection: Option<SelectionContext>,
+        apply: impl FnOnce(&Connection) -> rusqlite::Result<T>,
+    ) -> rusqlite::Result<WriteResult<T>> {
         let transaction = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
-        let project_before = project_id
-            .map(|id| ProjectState::read(&transaction, id))
-            .transpose()?;
+        let project_before = match related {
+            Some(RelatedChange::Project(id)) => Some((id, ProjectState::read(&transaction, id)?)),
+            _ => None,
+        };
+        let heading_before = match related {
+            Some(RelatedChange::HeadingDeletion(id)) => Heading::get(&transaction, id)?,
+            _ => None,
+        };
         let before = ids
             .iter()
             .map(|id| RowState::read(&transaction, id))
             .collect::<rusqlite::Result<Vec<_>>>()?;
         let value = apply(&transaction)?;
-        let project = if let Some((id, before)) = project_id.zip(project_before) {
+        let project = if let Some((id, before)) = project_before {
             let after = ProjectState::read(&transaction, id)?;
             (before != after).then(|| ProjectChange {
                 id: id.to_owned(),
@@ -280,6 +338,10 @@ impl TaskHistory {
             })
         } else {
             None
+        };
+        let deleted_heading = match heading_before {
+            Some(heading) if Heading::get(&transaction, &heading.id)?.is_none() => Some(heading),
+            _ => None,
         };
         let mut changes = Vec::new();
         for (id, before) in ids.iter().zip(before) {
@@ -294,11 +356,12 @@ impl TaskHistory {
             }
         }
         transaction.commit()?;
-        if !changes.is_empty() || project.is_some() {
+        if !changes.is_empty() || project.is_some() || deleted_heading.is_some() {
             self.entries.truncate(self.cursor);
             self.entries.push_back(Entry {
                 changes,
                 project,
+                deleted_heading,
                 selection,
             });
             if self.entries.len() > LIMIT {
@@ -347,11 +410,33 @@ impl TaskHistory {
             .ok_or(rusqlite::Error::QueryReturnedNoRows)?
             .clone();
         let transaction = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        if let Some(heading) = &entry.deleted_heading {
+            match direction {
+                Direction::Undo => heading.insert(&transaction)?,
+                Direction::Redo
+                    if Heading::get(&transaction, &heading.id)?.as_ref() != Some(heading) =>
+                {
+                    return Err(rusqlite::Error::QueryReturnedNoRows);
+                }
+                Direction::Redo => {}
+            }
+        }
         for change in &mut entry.changes {
             change.replay(&transaction, direction)?;
         }
         if let Some(project) = &entry.project {
             project.replay(&transaction, direction)?;
+        }
+        if let (Direction::Redo, Some(heading)) = (direction, &entry.deleted_heading) {
+            let remaining: bool = transaction.query_row(
+                "SELECT EXISTS(SELECT 1 FROM tasks WHERE heading_id = ?1)",
+                [&heading.id],
+                |row| row.get(0),
+            )?;
+            if remaining {
+                return Err(rusqlite::Error::QueryReturnedNoRows);
+            }
+            transaction.execute("DELETE FROM headings WHERE id = ?1", [&heading.id])?;
         }
         let value = entry.response(read(&transaction)?);
         transaction.commit()?;

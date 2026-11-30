@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import type { Area } from "./AreaNameDialog";
 import type { Project } from "./ProjectDialog";
+import type { Heading } from "./HeadingDeleteDialog";
 
 export type ContainerTarget = { kind: "area" | "project"; id: string; name: string };
 type ArchivedItem = { id: string; name: string; areaName: string | null; parentArchived: boolean };
@@ -10,6 +11,7 @@ export type ContainerWorkspace<Task> = {
   areas: Area[];
   projects: Project[];
   tasks: Task[];
+  headings: Heading[];
   archived: ArchivedContainers;
 };
 type AreaImpact = {

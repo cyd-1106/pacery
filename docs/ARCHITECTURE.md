@@ -14,6 +14,7 @@ Tauri 2 承载原生窗口与菜单，React、TypeScript 和 Vite 构成主窗�
 | [projects.rs](../src-tauri/src/projects.rs) | Project 创建、编辑、组内顺序和跨 Area 移动。 |
 | [archive.rs](../src-tauri/src/archive.rs) | 归档范围预览、确认时复核、容器归档和恢复。 |
 | [project_lifecycle.rs](../src-tauri/src/project_lifecycle.rs) | 项目结束范围、批量状态写入和 Logbook 投影。 |
+| [headings.rs](../src-tauri/src/headings.rs) | 项目 Heading 的创建、改名、排序与删除范围读取。 |
 | [task_history.rs](../src-tauri/src/task_history.rs) | 保存变更前后状态，在事务中撤销或重做。 |
 | [export.rs](../src-tauri/src/export.rs) | 打开原生保存面板，读取任务快照并写出版本化 JSON。 |
 | [backup.rs](../src-tauri/src/backup.rs) | 创建 SQLite 一致快照，校验并暂存预览数据，按表恢复记录。 |
@@ -27,9 +28,10 @@ Tauri 2 承载原生窗口与菜单，React、TypeScript 和 Vite 构成主窗�
 - SQLite 版本 9 增加可独立存在的 Project 和任务的 `project_id`。数据库约束确保任务只归入 Inbox、直接 Area 或直接 Project 之一。跨 Area 移动项目在单事务中更新该项目记录并排到目标列表末尾，子任务通过稳定 Project ID 保留归属。
 - SQLite 版本 10 增加项目 `paused`。Area 归档只写自身标记，项目和任务的工作视图继承可见性。恢复时原容器顺序、任务归属及项目自身的归档和暂缓状态仍可读。Area 归档命令在同一写事务重算预览范围并比较 ID，范围变化时返回新预览。项目日期随 M3-01 接入暂缓命令。
 - SQLite 版本 11 增加项目 `status` 和 `ended_at`，结束状态与暂缓、归档字段独立。写事务复核待办任务 ID 和标题，项目与同批任务共用 UTC 结束时间。一次撤销或重做共同恢复项目和受影响任务的状态及时间。
-- JSON 导出格式标识为 `pacery-export`，当前 `formatVersion` 为 5，独立于 SQLite 库版本。确认保存位置后，在同一读取事务导出有序 `areas`、`projects` 和全部任务。项目包含生命周期、结束时间、归档和暂缓状态。任务数组沿用存储顺序，最新位置在前，`areaId` 与 `projectId` 指向容器稳定 ID。任务还保留标题、Notes、状态、UTC 时间及按原顺序嵌套的 Checklist。完整写入缩进 UTF-8 JSON 临时文件后原子替换目标。
-- `.pacery-backup` 是以独立标识封存的单文件 SQLite 快照。SQLite Backup API 在串行储存连接上复制当前已提交的数据，包括 WAL 中尚未合并的记录、行号和永久删除 ID。备份统一切换到 DELETE 日志模式，校验成功后才原子发布到所选目标位置。恢复支持库版本 6 至 11。旧备份中的项目按原版本恢复归档与暂缓状态，版本 9 和 10 的项目生命周期默认为待办。Rust 将只读选取的备份复制到私有临时数据库，校验版本、完整性和记录，并生成分组预览和一次性恢复 ID。
-- 恢复在现有数据库使用单一事务按依赖顺序导入预览对应的 Area、Project、任务、Checklist 和永久删除 ID。导入保留原行号及时间，沿用当前数据库的表与约束。旧备份按其版本恢复已有容器。恢复回执与数据共同提交，重复请求在重启后仍返回成功且跳过写入。恢复回执留在当前库。失败时事务回滚并保留预览供重试，成功后清空本次会话的撤销与重做。
+- SQLite 版本 12 增加有序 Heading 和任务的可空 `heading_id`。外键与触发器约束 Heading 和任务属于同一个 Project。删除命令在写事务中复核受影响的任务 ID，清除分组关联。Undo 先重建 Heading，再还原任务关联。
+- JSON 导出格式标识为 `pacery-export`，当前 `formatVersion` 为 6，独立于 SQLite 库版本。确认保存位置后，在同一读取事务导出有序 `areas`、`projects`、`headings` 和全部任务。项目包含生命周期、结束时间、归档和暂缓状态。任务数组沿用存储顺序，最新位置在前。任务包括容器和 Heading 的稳定 ID、标题、Notes、状态、UTC 时间及按原顺序嵌套的 Checklist。完整写入缩进 UTF-8 JSON 临时文件后原子替换目标。
+- `.pacery-backup` 是以独立标识封存的单文件 SQLite 快照。SQLite Backup API 在串行储存连接上复制当前已提交的数据，包括 WAL 中尚未合并的记录、行号和永久删除 ID。备份统一切换到 DELETE 日志模式，校验成功后才原子发布到所选目标位置。恢复支持库版本 6 至 12。旧备份中的项目按原版本恢复状态，旧任务默认未分组。Rust 将只读选取的备份复制到私有临时数据库，校验版本、完整性和记录，并生成分组预览和一次性恢复 ID。
+- 恢复在现有数据库使用单一事务按依赖顺序导入预览对应的 Area、Project、Heading、任务、Checklist 和永久删除 ID。导入保留原行号及时间，沿用当前数据库的表与约束。恢复回执与数据共同提交，重复请求在重启后仍返回成功且跳过写入。恢复回执留在当前库。失败时事务回滚并保留预览供重试，成功后清空本次会话的撤销与重做。
 
 ## 后续实现约束
 

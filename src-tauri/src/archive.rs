@@ -3,6 +3,7 @@ use serde::{Deserialize, Serialize};
 use tauri::State;
 
 use crate::areas::{self, Area};
+use crate::headings::{self, Heading};
 use crate::inbox::{self, InboxStore, Task, with_connection};
 use crate::projects::{self, Project};
 
@@ -129,6 +130,7 @@ pub(crate) struct Workspace {
     areas: Vec<Area>,
     projects: Vec<Project>,
     tasks: Vec<Task>,
+    headings: Vec<Heading>,
     archived: ArchivedContainers,
 }
 
@@ -138,6 +140,7 @@ impl Workspace {
             areas: areas::read(connection, false)?,
             projects: projects::read(connection, false)?,
             tasks: inbox::read_active_tasks(connection, false)?,
+            headings: headings::read(connection, false)?,
             archived: list(connection)?,
         })
     }

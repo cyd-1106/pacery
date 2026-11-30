@@ -11,7 +11,23 @@ type Props = {
 };
 
 export function AreaNameDialog({ area, onClose, onSaved }: Props) {
-  const [name, setName] = useState(area?.name ?? "");
+  return <NameDialog controlId="area-name" name={area?.name ?? ""} existingId={area?.id}
+    title={area ? "Rename Area" : "New Area"} label="Name" submitLabel={area ? "Save name" : "Create Area"}
+    onClose={onClose} onSave={async (id, name) => {
+      const areas = area
+        ? await invoke<Area[]>("rename_area", { id, name })
+        : await invoke<Area[]>("create_area", { requestId: id, name });
+      onSaved(areas, id);
+    }} />;
+}
+
+type NameDialogProps = {
+  controlId: string; name: string; existingId?: string; title: string; label: string; submitLabel: string;
+  onClose: () => void; onSave: (id: string, value: string) => Promise<void>;
+};
+
+export function NameDialog({ controlId, name: initialName, existingId, title, label, submitLabel, onClose, onSave }: NameDialogProps) {
+  const [name, setName] = useState(initialName);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState("");
   const dialog = useRef<HTMLDialogElement>(null);
@@ -40,13 +56,9 @@ export function AreaNameDialog({ area, onClose, onSaved }: Props) {
     setSaving(true);
     setError("");
     try {
-      const id = area?.id ?? request.id;
-      const areas = await (area
-        ? invoke<Area[]>("rename_area", { id, name: value })
-        : invoke<Area[]>("create_area", { requestId: id, name: value }));
-      onSaved(areas, id);
+      await onSave(existingId ?? request.id, value);
     } catch (reason) {
-      setError(typeof reason === "string" ? reason : "Couldn’t save the area. Try again.");
+      setError(typeof reason === "string" ? reason : "Couldn’t save the name. Try again.");
       input.current?.focus();
     } finally {
       busy.current = false;
@@ -55,14 +67,14 @@ export function AreaNameDialog({ area, onClose, onSaved }: Props) {
   }
 
   return (
-    <dialog ref={dialog} aria-labelledby="area-name-title" onCancel={(event) => {
+    <dialog ref={dialog} aria-labelledby={`${controlId}-title`} onCancel={(event) => {
       event.preventDefault();
       if (!busy.current && !composing()) onClose();
     }}>
-      <h2 id="area-name-title">{area ? "Rename Area" : "New Area"}</h2>
+      <h2 id={`${controlId}-title`}>{title}</h2>
       <form className="area-name-form" onSubmit={(event) => void save(event)}>
-        <label htmlFor="area-name">Name</label>
-        <input ref={input} id="area-name" value={name} readOnly={saving} autoComplete="off"
+        <label htmlFor={controlId}>{label}</label>
+        <input ref={input} id={controlId} value={name} readOnly={saving} autoComplete="off"
           onChange={(event) => setName(event.target.value)}
           onCompositionStart={() => { composition.current.active = true; }}
           onCompositionEnd={() => { composition.current = { active: false, endedAt: performance.now() }; }}
@@ -76,7 +88,7 @@ export function AreaNameDialog({ area, onClose, onSaved }: Props) {
         {error && <p className="error" role="alert">{error}</p>}
         <div className="edit-actions">
           <button className="secondary" type="button" disabled={saving} onClick={onClose}>Cancel</button>
-          <button type="submit" disabled={saving || !name.trim()}>{area ? "Save name" : "Create Area"}</button>
+          <button type="submit" disabled={saving || !name.trim()}>{submitLabel}</button>
         </div>
       </form>
     </dialog>

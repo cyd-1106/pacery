@@ -4,6 +4,7 @@ mod archive;
 mod areas;
 mod backup;
 mod export;
+mod headings;
 mod inbox;
 mod persistence;
 mod project_lifecycle;
@@ -42,6 +43,12 @@ pub fn run() {
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
+            headings::list_headings,
+            headings::create_heading,
+            headings::rename_heading,
+            headings::move_heading,
+            headings::preview_heading_delete,
+            inbox::delete_heading,
             archive::list_archived_containers,
             archive::preview_area_archive,
             archive::archive_container,

@@ -7,6 +7,7 @@ use tauri::State;
 use uuid::Uuid;
 
 use crate::backup::{self, StagedBackup};
+use crate::headings::{self, DeleteImpact, Heading};
 use crate::project_lifecycle::{self, ProjectEnd, ProjectEndImpact, ProjectLog};
 use crate::projects::{self, Project};
 use crate::task_history::{
@@ -78,6 +79,7 @@ pub(crate) struct Task {
     checklist: Vec<ChecklistItem>,
     pub(crate) area_id: Option<String>,
     pub(crate) project_id: Option<String>,
+    pub(crate) heading_id: Option<String>,
 }
 
 impl Task {
@@ -92,6 +94,7 @@ impl Task {
             checklist: read_checklist(row, 6)?,
             area_id: row.get(7)?,
             project_id: row.get(8)?,
+            heading_id: row.get(9)?,
         })
     }
 }
@@ -132,7 +135,7 @@ fn write_checklist(
 ) -> rusqlite::Result<Task> {
     let transaction = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
     let current = transaction.query_row(
-        "SELECT id, title, notes, status, ended_at, trashed_at, checklist, area_id, project_id FROM tasks
+        "SELECT id, title, notes, status, ended_at, trashed_at, checklist, area_id, project_id, heading_id FROM tasks
          WHERE id = ?1 AND status = 'pending' AND trashed_at IS NULL",
         [id],
         Task::read,
@@ -147,7 +150,7 @@ fn write_checklist(
         .map_err(|error| rusqlite::Error::ToSqlConversionFailure(Box::new(error)))?;
     let updated = transaction.query_row(
         "UPDATE tasks SET checklist = ?2 WHERE id = ?1
-         RETURNING id, title, notes, status, ended_at, trashed_at, checklist, area_id, project_id",
+         RETURNING id, title, notes, status, ended_at, trashed_at, checklist, area_id, project_id, heading_id",
         params![id, json],
         Task::read,
     )?;
@@ -176,6 +179,29 @@ pub(crate) async fn with_connection<T: Send + 'static>(
     operation: impl FnOnce(&mut Connection) -> rusqlite::Result<T> + Send + 'static,
 ) -> Result<T, String> {
     with_store(store, move |store| operation(&mut store.connection)).await
+}
+
+pub(crate) async fn edit_headings(
+    store: State<'_, InboxStore>,
+    operation: impl FnOnce(&Connection) -> rusqlite::Result<()> + Send + 'static,
+) -> Result<WriteResult<Vec<Heading>>, String> {
+    with_store(store, move |store| {
+        let transaction = store
+            .connection
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let before = headings::read(&transaction, false)?;
+        operation(&transaction)?;
+        let value = headings::read(&transaction, false)?;
+        transaction.commit()?;
+        if before != value {
+            store.history.discard_redo();
+        }
+        Ok(WriteResult {
+            value,
+            history: store.history.state(),
+        })
+    })
+    .await
 }
 
 pub(crate) async fn export_snapshot(
@@ -251,7 +277,7 @@ pub(crate) fn read_active_tasks(
     inbox_only: bool,
 ) -> rusqlite::Result<Vec<Task>> {
     let mut statement = connection.prepare(
-        "SELECT id, title, notes, status, ended_at, trashed_at, checklist, area_id, project_id FROM tasks
+        "SELECT id, title, notes, status, ended_at, trashed_at, checklist, area_id, project_id, heading_id FROM tasks
          WHERE status = 'pending' AND trashed_at IS NULL AND (
              (area_id IS NULL AND project_id IS NULL) OR (NOT ?1 AND (
                  EXISTS (SELECT 1 FROM areas WHERE areas.id = tasks.area_id AND areas.archived_at IS NULL)
@@ -262,23 +288,24 @@ pub(crate) fn read_active_tasks(
     statement.query_map([inbox_only], Task::read)?.collect()
 }
 
-fn capture_in_container(
+fn capture_at_heading(
     connection: &Connection,
     id: &str,
     title: &str,
     area_id: Option<&str>,
     project_id: Option<&str>,
+    heading_id: Option<&str>,
 ) -> rusqlite::Result<Task> {
     connection.execute(
-        "INSERT INTO tasks (id, title, area_id, project_id)
-         SELECT ?1, ?2, ?3, ?4 WHERE NOT EXISTS (SELECT 1 FROM purged_task_ids WHERE id = ?1)
+        "INSERT INTO tasks (id, title, area_id, project_id, heading_id)
+         SELECT ?1, ?2, ?3, ?4, ?5 WHERE NOT EXISTS (SELECT 1 FROM purged_task_ids WHERE id = ?1)
          AND (?3 IS NULL OR EXISTS (SELECT 1 FROM areas WHERE id = ?3 AND archived_at IS NULL))
          AND (?4 IS NULL OR EXISTS (SELECT 1 FROM active_projects WHERE id = ?4))
          ON CONFLICT(id) DO NOTHING",
-        params![id, title, area_id, project_id],
+        params![id, title, area_id, project_id, heading_id],
     )?;
     connection.query_row(
-        "SELECT id, title, notes, status, ended_at, trashed_at, checklist, area_id, project_id FROM tasks WHERE id = ?1",
+        "SELECT id, title, notes, status, ended_at, trashed_at, checklist, area_id, project_id, heading_id FROM tasks WHERE id = ?1",
         [id],
         Task::read,
     )
@@ -287,7 +314,7 @@ fn capture_in_container(
 fn edit(connection: &Connection, id: &str, title: &str, notes: &str) -> rusqlite::Result<Task> {
     connection.query_row(
         "UPDATE tasks SET title = ?2, notes = ?3 WHERE id = ?1 AND status = 'pending' AND trashed_at IS NULL
-         RETURNING id, title, notes, status, ended_at, trashed_at, checklist, area_id, project_id",
+         RETURNING id, title, notes, status, ended_at, trashed_at, checklist, area_id, project_id, heading_id",
         params![id, title, notes],
         Task::read,
     )
@@ -327,9 +354,12 @@ fn apply_task_action(
              ) THEN NULL ELSE area_id END,
              project_id = CASE WHEN ?2 = 'pending' AND NOT EXISTS (
                  SELECT 1 FROM active_projects WHERE id = tasks.project_id
-             ) THEN NULL ELSE project_id END
+             ) THEN NULL ELSE project_id END,
+             heading_id = CASE WHEN ?2 = 'pending' AND NOT EXISTS (
+                 SELECT 1 FROM active_projects WHERE id = tasks.project_id
+             ) THEN NULL ELSE heading_id END
          WHERE id = ?1 AND trashed_at IS NULL AND (status = 'pending' OR status = ?2 OR ?2 = 'pending')
-         RETURNING id, title, notes, status, ended_at, trashed_at, checklist, area_id, project_id",
+         RETURNING id, title, notes, status, ended_at, trashed_at, checklist, area_id, project_id, heading_id",
         params![id, status],
         Task::read,
     )
@@ -337,7 +367,7 @@ fn apply_task_action(
 
 fn read_history(connection: &Connection) -> rusqlite::Result<Vec<Task>> {
     let mut statement = connection.prepare(
-        "SELECT id, title, notes, status, ended_at, trashed_at, checklist, area_id, project_id FROM tasks
+        "SELECT id, title, notes, status, ended_at, trashed_at, checklist, area_id, project_id, heading_id FROM tasks
          WHERE status IN ('completed', 'canceled') AND trashed_at IS NULL ORDER BY ended_at DESC, rowid DESC",
     )?;
     statement.query_map([], Task::read)?.collect()
@@ -345,7 +375,7 @@ fn read_history(connection: &Connection) -> rusqlite::Result<Vec<Task>> {
 
 fn read_trash(connection: &Connection) -> rusqlite::Result<Vec<Task>> {
     let mut statement = connection.prepare(
-        "SELECT id, title, notes, status, ended_at, trashed_at, checklist, area_id, project_id FROM tasks
+        "SELECT id, title, notes, status, ended_at, trashed_at, checklist, area_id, project_id, heading_id FROM tasks
          WHERE trashed_at IS NOT NULL ORDER BY trashed_at DESC, rowid DESC",
     )?;
     statement.query_map([], Task::read)?.collect()
@@ -362,8 +392,11 @@ fn set_trashed(connection: &Connection, id: &str, trashed: bool) -> rusqlite::Re
          ) THEN NULL ELSE area_id END,
          project_id = CASE WHEN NOT ?2 AND NOT EXISTS (
              SELECT 1 FROM active_projects WHERE id = tasks.project_id
-         ) THEN NULL ELSE project_id END WHERE id = ?1
-         RETURNING id, title, notes, status, ended_at, trashed_at, checklist, area_id, project_id",
+         ) THEN NULL ELSE project_id END,
+         heading_id = CASE WHEN NOT ?2 AND NOT EXISTS (
+             SELECT 1 FROM active_projects WHERE id = tasks.project_id
+         ) THEN NULL ELSE heading_id END WHERE id = ?1
+         RETURNING id, title, notes, status, ended_at, trashed_at, checklist, area_id, project_id, heading_id",
         params![id, trashed],
         Task::read,
     )
@@ -431,6 +464,7 @@ pub(crate) async fn capture_task(
     title: String,
     area_id: Option<String>,
     project_id: Option<String>,
+    heading_id: Option<String>,
     selection: Option<SelectionContext>,
 ) -> Result<WriteResult<Task>, String> {
     let id = Uuid::parse_str(&request_id)
@@ -443,12 +477,13 @@ pub(crate) async fn capture_task(
             std::slice::from_ref(&id),
             selection,
             |connection| {
-                capture_in_container(
+                capture_at_heading(
                     connection,
                     &id,
                     &title,
                     area_id.as_deref(),
                     project_id.as_deref(),
+                    heading_id.as_deref(),
                 )
             },
         )
@@ -536,6 +571,7 @@ pub(crate) struct TaskProjection {
     archive: Option<Vec<Task>>,
     projects: Vec<Project>,
     project_history: Option<Vec<ProjectLog>>,
+    headings: Vec<Heading>,
 }
 
 impl TaskProjection {
@@ -556,6 +592,7 @@ impl TaskProjection {
             archive: history,
             projects: projects::read(connection, false)?,
             project_history,
+            headings: headings::read(connection, false)?,
         };
         for task in read_active_tasks(connection, false)? {
             match (&task.area_id, &task.project_id) {
@@ -573,6 +610,53 @@ impl TaskProjection {
 pub(crate) enum ProjectEndResult {
     Applied { projection: TaskProjection },
     Changed { impact: ProjectEndImpact },
+}
+
+#[derive(Serialize)]
+#[serde(tag = "status", rename_all = "camelCase")]
+pub(crate) enum HeadingDeleteResult {
+    Applied { projection: TaskProjection },
+    Changed { impact: DeleteImpact },
+}
+
+fn apply_heading_delete(
+    store: &mut Store,
+    id: &str,
+    expected: &DeleteImpact,
+    selection: Option<SelectionContext>,
+) -> rusqlite::Result<WriteResult<HeadingDeleteResult>> {
+    store.history.record_heading_deletion(
+        &mut store.connection,
+        &expected.task_ids,
+        id,
+        selection,
+        |connection| {
+            if Heading::get(connection, id)?.is_some() {
+                let current = headings::impact(connection, id)?;
+                if current != *expected {
+                    return Ok(HeadingDeleteResult::Changed { impact: current });
+                }
+                connection.execute("DELETE FROM headings WHERE id = ?1", [id])?;
+            }
+            Ok(HeadingDeleteResult::Applied {
+                projection: TaskProjection::read(connection, None)?,
+            })
+        },
+    )
+}
+
+#[tauri::command]
+pub(crate) async fn delete_heading(
+    store: State<'_, InboxStore>,
+    id: String,
+    expected: DeleteImpact,
+    selection: Option<SelectionContext>,
+) -> Result<WriteResult<HeadingDeleteResult>, String> {
+    with_store(store, move |store| {
+        apply_heading_delete(store, &id, &expected, selection)
+    })
+    .await
+    .map_err(|_| "Couldn’t delete the heading. Try again.".into())
 }
 
 fn apply_project_end(
@@ -735,6 +819,16 @@ mod tests {
     use super::*;
     use crate::persistence;
 
+    fn capture_in_container(
+        connection: &Connection,
+        id: &str,
+        title: &str,
+        area_id: Option<&str>,
+        project_id: Option<&str>,
+    ) -> rusqlite::Result<Task> {
+        capture_at_heading(connection, id, title, area_id, project_id, None)
+    }
+
     fn capture_in_area(
         connection: &Connection,
         id: &str,
@@ -746,6 +840,133 @@ mod tests {
 
     fn capture(connection: &Connection, id: &str, title: &str) -> rusqlite::Result<Task> {
         capture_in_area(connection, id, title, None)
+    }
+
+    #[test]
+    fn deleting_a_heading_keeps_all_tasks_and_replays_their_membership() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("pacery.sqlite3");
+        let mut store = session(&path);
+        store.connection.execute_batch(
+            "INSERT INTO projects (id,title,position) VALUES ('project','Project',0),('other','Other',1);
+             INSERT INTO headings (id,project_id,title,position) VALUES ('heading','project','Heading',3);
+             INSERT INTO tasks (rowid,id,title,project_id,heading_id) VALUES
+                (22,'one','One','project','heading'), (36,'two','Two','project','heading');
+             UPDATE tasks SET trashed_at=created_at WHERE id='two';",
+        ).unwrap();
+        assert!(
+            capture_at_heading(
+                &store.connection,
+                "invalid",
+                "Wrong",
+                None,
+                Some("other"),
+                Some("heading")
+            )
+            .is_err()
+        );
+        assert!(
+            store
+                .connection
+                .execute("UPDATE tasks SET project_id='other' WHERE id='one'", [])
+                .is_err()
+        );
+        let initial = headings::impact(&store.connection, "heading").unwrap();
+        let task = capture_at_heading(
+            &store.connection,
+            "three",
+            "Three",
+            None,
+            Some("project"),
+            Some("heading"),
+        )
+        .unwrap();
+        assert_eq!(task.heading_id.as_deref(), Some("heading"));
+        assert!(matches!(
+            apply_heading_delete(&mut store, "heading", &initial, None)
+                .unwrap()
+                .value,
+            HeadingDeleteResult::Changed { .. }
+        ));
+        let expected = headings::impact(&store.connection, "heading").unwrap();
+        store.connection.execute_batch(
+            "CREATE TRIGGER reject_detach BEFORE UPDATE OF heading_id ON tasks WHEN old.id='two'
+             BEGIN SELECT RAISE(ABORT, 'test detach failure'); END;",
+        ).unwrap();
+        assert!(apply_heading_delete(&mut store, "heading", &expected, None).is_err());
+        assert_eq!(
+            headings::impact(&store.connection, "heading").unwrap(),
+            expected
+        );
+        assert!(!store.history.state().can_undo);
+        store
+            .connection
+            .execute_batch("DROP TRIGGER reject_detach;")
+            .unwrap();
+        let removed = apply_heading_delete(&mut store, "heading", &expected, None).unwrap();
+        assert!(
+            Heading::get(&store.connection, "heading")
+                .unwrap()
+                .is_none()
+        );
+        let active = read_active_tasks(&store.connection, false).unwrap();
+        assert_eq!(
+            active
+                .iter()
+                .map(|task| (
+                    task.id.as_str(),
+                    task.project_id.as_deref(),
+                    task.heading_id.as_deref()
+                ))
+                .collect::<Vec<_>>(),
+            [
+                ("three", Some("project"), None),
+                ("one", Some("project"), None)
+            ]
+        );
+        assert_eq!(read_trash(&store.connection).unwrap()[0].heading_id, None);
+        let undo = store
+            .history
+            .replay(
+                &mut store.connection,
+                Direction::Undo,
+                removed.history.revision,
+                |_| Ok(()),
+            )
+            .unwrap();
+        assert_eq!(
+            headings::impact(&store.connection, "heading").unwrap(),
+            expected
+        );
+        assert_eq!(
+            Heading::get(&store.connection, "heading")
+                .unwrap()
+                .unwrap()
+                .position,
+            3
+        );
+        store
+            .history
+            .replay(
+                &mut store.connection,
+                Direction::Redo,
+                undo.history.revision,
+                |_| Ok(()),
+            )
+            .unwrap();
+        drop(store);
+        let store = session(&path);
+        assert!(
+            Heading::get(&store.connection, "heading")
+                .unwrap()
+                .is_none()
+        );
+        assert_eq!(
+            read_trash(&store.connection).unwrap()[0]
+                .project_id
+                .as_deref(),
+            Some("project")
+        );
     }
 
     #[test]

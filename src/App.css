@@ -176,6 +176,16 @@ h1 {
 .archive-project-names { padding-inline-start: 20px; color: var(--secondary); }
 .project-history-row strong { overflow-wrap: anywhere; }
 .project-history-row .task-status { display: block; }
+.capture-heading { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-block-start: 10px; }
+.capture-heading label { margin: 0; }
+.capture-heading select { max-width: 100%; }
+.project-heading { margin-block-start: 24px; }
+.project-heading-header { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; }
+.project-heading-header h2 { margin: 0; font: 21px/1.25 Georgia, "Songti SC", serif; overflow-wrap: anywhere; }
+.heading-actions { display: flex; flex-wrap: wrap; gap: 4px; }
+.heading-actions button { min-height: 32px; padding: 4px 8px; font-size: 13px; }
+.heading-actions [aria-disabled="true"] { opacity: 0.6; cursor: default; }
+.heading-empty { margin-block: 8px 0; color: var(--secondary); font-size: 14px; }
 .area-name-form { display: grid; gap: 10px; margin-block-start: 16px; }
 .area-name-form .error { margin: 0; }
 

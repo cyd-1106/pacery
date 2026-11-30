@@ -3,13 +3,15 @@ import type { FormEvent, KeyboardEvent, MouseEvent } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { openUrl } from "@tauri-apps/plugin-opener";
-import { AreaNameDialog } from "./AreaNameDialog";
+import { AreaNameDialog, NameDialog } from "./AreaNameDialog";
 import type { Area } from "./AreaNameDialog";
 import { Checklist } from "./Checklist";
 import type { ChecklistHistory, ChecklistItem } from "./Checklist";
 import { ContainerArchiveDialog, ContainerArchiveList } from "./ContainerArchive";
 import type { ArchivedContainers, ContainerTarget, ContainerWorkspace } from "./ContainerArchive";
 import { DataTools } from "./DataTools";
+import { HeadingDeleteDialog } from "./HeadingDeleteDialog";
+import type { Heading } from "./HeadingDeleteDialog";
 import { ProjectDialog } from "./ProjectDialog";
 import type { Project } from "./ProjectDialog";
 import { ProjectEndDialog } from "./ProjectEndDialog";
@@ -27,6 +29,7 @@ type Task = {
   checklist: ChecklistItem[];
   areaId: string | null;
   projectId: string | null;
+  headingId: string | null;
 };
 type LoadStatus = "loading" | "ready" | "error";
 type ArchiveView = "logbook" | "trash";
@@ -42,6 +45,7 @@ type ProjectLog = { id: string; title: string; status: "completed" | "canceled";
 type TaskProjection = {
   inbox: Task[]; areaTasks: Task[]; projectTasks: Task[]; archive: Task[] | null;
   projects: Project[]; projectHistory: ProjectLog[] | null;
+  headings: Heading[];
 };
 type Replay = {
   ids: string[];
@@ -74,6 +78,17 @@ function historyByDay<T extends { endedAt: string | null; status: string }>(task
   return days;
 }
 
+function groupProjectTasks(tasks: Task[], headings: Heading[]) {
+  const ungrouped = { heading: null, tasks: [] as Task[] };
+  const groups = headings.map((heading) => ({ heading, tasks: [] as Task[] }));
+  const byId = new Map(groups.map((group) => [group.heading.id, group.tasks]));
+  for (const task of tasks) {
+    const group = task.headingId ? byId.get(task.headingId) : undefined;
+    (group ?? ungrouped.tasks).push(task);
+  }
+  return [ungrouped, ...groups];
+}
+
 function App() {
   const [businessHistory, setBusinessHistory] = useState(initialBusinessHistory);
   const [selection, setSelection] = useState(emptySelection);
@@ -92,6 +107,14 @@ function App() {
   const [projectEditor, setProjectEditor] = useState<{ project: Project | null; defaultArea: string | null } | null>(null);
   const [projectWorking, setProjectWorking] = useState(false);
   const [projectError, setProjectError] = useState("");
+  const [headings, setHeadings] = useState<Heading[]>([]);
+  const [headingStatus, setHeadingStatus] = useState<LoadStatus>("loading");
+  const [headingLoadAttempt, setHeadingLoadAttempt] = useState(0);
+  const [headingEditor, setHeadingEditor] = useState<Heading | "new" | null>(null);
+  const [deletingHeading, setDeletingHeading] = useState<Heading | null>(null);
+  const [headingWorking, setHeadingWorking] = useState(false);
+  const [headingError, setHeadingError] = useState("");
+  const [captureHeadingId, setCaptureHeadingId] = useState<string | null>(null);
   const [endingProject, setEndingProject] = useState<ProjectEndTarget | null>(null);
   const [projectHistory, setProjectHistory] = useState<ProjectLog[]>([]);
   const [archivingContainer, setArchivingContainer] = useState<ContainerTarget | null>(null);
@@ -119,11 +142,13 @@ function App() {
   const navigationFocus = useRef<string | null>(null);
   const purgeDialog = useRef<HTMLDialogElement>(null);
   const purgeTrigger = useRef<HTMLButtonElement>(null);
-  const pendingCapture = useRef<{ id: string; title: string; areaId: string | null; projectId: string | null } | null>(null);
+  const pendingCapture = useRef<{ id: string; title: string; areaId: string | null; projectId: string | null; headingId: string | null } | null>(null);
   const areaEditorTrigger = useRef<HTMLButtonElement>(null);
   const areaMovePending = useRef(false);
   const projectEditorTrigger = useRef<HTMLButtonElement>(null);
   const projectWritePending = useRef(false);
+  const headingWritePending = useRef(false);
+  const headingTrigger = useRef<HTMLButtonElement>(null);
   const projectEndTrigger = useRef<HTMLButtonElement>(null);
   const archiveTrigger = useRef<HTMLButtonElement>(null);
   const containerRestorePending = useRef(false);
@@ -136,6 +161,7 @@ function App() {
   const activeRead = useRef(0);
   const areaRead = useRef(0);
   const projectRead = useRef(0);
+  const headingRead = useRef(0);
   const containerArchiveRead = useRef(0);
   const composing = useRef(false);
   const compositionEndAt = useRef(-Infinity);
@@ -147,6 +173,8 @@ function App() {
   const areaIndex = areas.findIndex(({ id }) => id === areaId);
   const area = areas[areaIndex];
   const project = projects.find(({ id }) => id === projectId);
+  const projectHeadings = headings.filter((heading) => heading.projectId === projectId);
+  const headingId = projectHeadings.some((heading) => heading.id === captureHeadingId) ? captureHeadingId : null;
   const projectArea = areas.find(({ id }) => id === project?.areaId);
   const projectSiblings = project ? projects.filter((item) => item.areaId === project.areaId) : [];
   const projectIndex = projectSiblings.findIndex(({ id }) => id === projectId);
@@ -196,6 +224,19 @@ function App() {
     });
     return () => { if (projectRead.current === read) projectRead.current++; };
   }, [projectLoadAttempt]);
+
+  useEffect(() => {
+    const read = ++headingRead.current;
+    void invoke<Heading[]>("list_headings").then((result) => {
+      if (headingRead.current === read) {
+        setHeadings(result);
+        setHeadingStatus("ready");
+      }
+    }).catch(() => {
+      if (headingRead.current === read) setHeadingStatus("error");
+    });
+    return () => { if (headingRead.current === read) headingRead.current++; };
+  }, [headingLoadAttempt]);
 
   useEffect(() => {
     let active = true;
@@ -368,12 +409,14 @@ function App() {
 
   async function navigateTo(next: View) {
     if (view === next || lifecycleNow.current || editingNow.current || checklistNow.current
-        || savingNow.current || areaMovePending.current || projectWritePending.current
+        || savingNow.current || areaMovePending.current || projectWritePending.current || headingWritePending.current
         || containerRestorePending.current) return;
     if (editDraft && !await saveEdit(undefined, false)) return;
     setLifecycleError("");
     setAreaError("");
     setProjectError("");
+    setHeadingError("");
+    setCaptureHeadingId(null);
     setSelection(emptySelection);
     setView(next);
     if (next === "logbook" || next === "trash") {
@@ -440,6 +483,55 @@ function App() {
 
   function matchesActiveView(task: Task) {
     return task.areaId === areaId && task.projectId === projectId;
+  }
+
+  async function openHeadingDialog(mode: "edit" | "delete", heading: Heading | "new", trigger: HTMLButtonElement) {
+    if (headingWritePending.current || projectWritePending.current || lifecycleNow.current
+        || editingNow.current || checklistNow.current || savingNow.current) return;
+    if (editDraft && !await saveEdit(undefined, false)) return;
+    headingTrigger.current = trigger;
+    if (mode === "edit") setHeadingEditor(heading);
+    else if (heading !== "new") setDeletingHeading(heading);
+  }
+
+  function closeHeadingDialog() {
+    setHeadingEditor(null);
+    setDeletingHeading(null);
+    requestAnimationFrame(() => headingTrigger.current?.focus());
+  }
+
+  async function saveHeading(id: string, title: string) {
+    const creating = headingEditor === "new";
+    const { value, history } = creating
+      ? await invoke<TaskWrite<Heading[]>>("create_heading", { requestId: id, projectId, title })
+      : await invoke<TaskWrite<Heading[]>>("rename_heading", { id, title });
+    setHeadings(value);
+    updateBusinessHistory(history);
+    if (creating) {
+      setHeadingEditor(null);
+      setCaptureHeadingId(id);
+      requestAnimationFrame(() => input.current?.focus());
+    } else closeHeadingDialog();
+  }
+
+  async function moveHeading(heading: Heading, direction: "up" | "down") {
+    const index = projectHeadings.findIndex(({ id }) => id === heading.id);
+    const neighbor = projectHeadings[index + (direction === "up" ? -1 : 1)];
+    if (!neighbor || headingWritePending.current || projectWritePending.current) return;
+    headingWritePending.current = true;
+    setHeadingWorking(true);
+    setHeadingError("");
+    try {
+      const { value, history } = await invoke<TaskWrite<Heading[]>>("move_heading", { id: heading.id, neighbor: neighbor.id, direction });
+      setHeadings(value);
+      updateBusinessHistory(history);
+      setAnnouncement(`${heading.title} moved ${direction}.`);
+    } catch (reason) {
+      setHeadingError(typeof reason === "string" ? reason : "Couldn’t reorder headings. Try again.");
+    } finally {
+      headingWritePending.current = false;
+      setHeadingWorking(false);
+    }
   }
 
   async function openProjectEditor(target: Project | null, defaultArea: string | null, trigger: HTMLButtonElement) {
@@ -533,6 +625,7 @@ function App() {
     activeRead.current++;
     areaRead.current++;
     projectRead.current++;
+    headingRead.current++;
     containerArchiveRead.current++;
     setTasks(workspace.tasks);
     setStatus("ready");
@@ -540,6 +633,8 @@ function App() {
     setAreaStatus("ready");
     setProjects(workspace.projects);
     setProjectStatus("ready");
+    setHeadings(workspace.headings);
+    setHeadingStatus("ready");
     setArchived(workspace.archived);
     setContainerArchiveStatus("ready");
   }
@@ -582,7 +677,9 @@ function App() {
   const historyDays = view === "logbook"
     ? historyByDay([...history, ...projectHistory].sort((a, b) => (b.endedAt ?? "").localeCompare(a.endedAt ?? "")), historyFilter)
     : new Map<string, (Task | ProjectLog)[]>();
-  const visibleTasks = activeView ? tasks.filter(matchesActiveView)
+  const activeTasksInView = activeView ? tasks.filter(matchesActiveView) : [];
+  const projectGroups = project ? groupProjectTasks(activeTasksInView, projectHeadings) : [];
+  const visibleTasks = activeView ? project ? projectGroups.flatMap((group) => group.tasks) : activeTasksInView
     : view === "trash" ? history : Array.from(historyDays.values()).flat().filter((entry): entry is Task => !("canReopen" in entry));
   const visibleIds = visibleTasks.map(({ id }) => id);
   const selectedTasks = visibleTasks.filter(({ id }) => selection.ids.has(id));
@@ -617,11 +714,14 @@ function App() {
   function applyTaskProjection(projection: TaskProjection) {
     activeRead.current++;
     projectRead.current++;
+    headingRead.current++;
     const activeTasks = [...projection.inbox, ...projection.areaTasks, ...projection.projectTasks];
     setTasks(activeTasks);
     setStatus("ready");
     setProjects(projection.projects);
     setProjectStatus("ready");
+    setHeadings(projection.headings);
+    setHeadingStatus("ready");
     if (projection.archive) {
       historyRead.current++;
       setHistory(projection.archive);
@@ -629,6 +729,15 @@ function App() {
     }
     if (projection.projectHistory) setProjectHistory(projection.projectHistory);
     return activeTasks;
+  }
+
+  function headingDeleted(projection: TaskProjection, historyState: BusinessHistory) {
+    applyTaskProjection(projection);
+    updateBusinessHistory(historyState);
+    if (captureHeadingId === deletingHeading?.id) setCaptureHeadingId(null);
+    setDeletingHeading(null);
+    setAnnouncement("Heading deleted. Its tasks are now ungrouped.");
+    requestAnimationFrame(() => document.getElementById("project-ungrouped-title")?.focus());
   }
 
   function projectEnded(projection: TaskProjection, historyState: BusinessHistory) {
@@ -671,6 +780,7 @@ function App() {
     historyRead.current++;
     areaRead.current++;
     projectRead.current++;
+    headingRead.current++;
     containerArchiveRead.current++;
     pendingCapture.current = null;
     checklistHistory.current.clear();
@@ -683,6 +793,10 @@ function App() {
     setProjects([]);
     setProjectStatus("loading");
     setProjectLoadAttempt((attempt) => attempt + 1);
+    setHeadings([]);
+    setHeadingStatus("loading");
+    setHeadingLoadAttempt((attempt) => attempt + 1);
+    setCaptureHeadingId(null);
     setHistory([]);
     setProjectHistory([]);
     setStatus("loading");
@@ -696,7 +810,7 @@ function App() {
   async function replayHistory(direction: HistoryDirection) {
     const allowed = direction === "undo" ? businessHistory.canUndo : businessHistory.canRedo;
     if (!allowed || !historyAvailable || lifecycleNow.current || editingNow.current || checklistNow.current || savingNow.current
-        || projectWritePending.current || areaMovePending.current) return;
+        || projectWritePending.current || areaMovePending.current || headingWritePending.current) return;
     lifecycleNow.current = true;
     setLifecycleBusy(true);
     setLifecycleError("");
@@ -727,7 +841,10 @@ function App() {
       const nextView = returnToProject && replayedProjectView ? replayedProjectView : view;
       const visible = returnToProject ? activeTasks.filter((task) => task.projectId === value.projectId)
         : activeView ? activeTasks.filter(matchesActiveView) : projection.archive ?? [];
-      const ordered = nextView === "logbook" ? Array.from(historyByDay(visible, historyFilter).values()).flat() : visible;
+      const nextProject = returnToProject ? value.projectId : projectId;
+      const ordered = nextView === "logbook" ? Array.from(historyByDay(visible, historyFilter).values()).flat()
+        : nextProject ? groupProjectTasks(visible, projection.headings.filter((item) => item.projectId === nextProject)).flatMap((group) => group.tasks)
+          : visible;
       const original = direction === "undo" && value.selection?.view === nextView
         ? { ...value.selection, ids: new Set(value.selection.ids) } : null;
       const next = selectionAfterReplay(selection, visibleIds, ordered.map(({ id }) => id), value.ids, original);
@@ -959,9 +1076,9 @@ function App() {
 
     const previous = pendingCapture.current;
     const request =
-      previous?.title === trimmed && previous.areaId === areaId && previous.projectId === projectId
+      previous?.title === trimmed && previous.areaId === areaId && previous.projectId === projectId && previous.headingId === headingId
         ? previous
-        : { id: crypto.randomUUID(), title: trimmed, areaId, projectId };
+        : { id: crypto.randomUUID(), title: trimmed, areaId, projectId, headingId };
     pendingCapture.current = request;
     savingNow.current = true;
     setSaving(true);
@@ -974,6 +1091,7 @@ function App() {
         title: request.title,
         areaId: request.areaId,
         projectId: request.projectId,
+        headingId: request.headingId,
         selection: selectionContext,
       });
       updateBusinessHistory(history);
@@ -992,6 +1110,84 @@ function App() {
       setSaving(false);
       input.current?.focus();
     }
+  }
+
+  function renderActiveTask(task: Task) {
+    return (
+      <li key={task.id} data-selected={selection.ids.has(task.id)}>
+        {task.id === editDraft?.id ? (
+          <div className="task-editor">
+            <form
+              className="task-fields"
+              id="task-edit-form"
+              onSubmit={(event) => { event.preventDefault(); void saveEdit(); }}
+              onKeyDown={editKeys}
+              onCompositionStart={() => { composing.current = true; }}
+              onCompositionEnd={compositionEnded}
+            >
+              <label htmlFor="edit-title">Title</label>
+              <input
+                id="edit-title"
+                autoFocus
+                value={editDraft.title}
+                readOnly={editingBusy}
+                onChange={(event) => {
+                  const title = event.target.value;
+                  setEditDraft((current) => current && { ...current, title });
+                }}
+              />
+              <label htmlFor="edit-notes">Notes</label>
+              <textarea
+                id="edit-notes"
+                rows={3}
+                value={editDraft.notes}
+                readOnly={editingBusy}
+                onChange={(event) => {
+                  const notes = event.target.value;
+                  setEditDraft((current) => current && { ...current, notes });
+                }}
+              />
+              {noteLinks(editDraft.notes).map((link) => (
+                <button className="note-link" key={link} type="button" onClick={() => {
+                  void openUrl(link).catch(() => setEditError("The link couldn’t be opened."));
+                }}>
+                  Open {link}
+                </button>
+              ))}
+              {editError && <p className="error" role="alert">{editError}</p>}
+            </form>
+            <Checklist
+              taskId={task.id}
+              items={task.checklist}
+              history={checklistHistory.current}
+              disabled={editingBusy || lifecycleBusy}
+              save={(expected, next) => saveChecklist(task.id, expected, next)}
+            />
+            <div className="edit-actions task-editor-actions" onKeyDown={editKeys}>
+              <button type="submit" form="task-edit-form" disabled={editingBusy || lifecycleBusy || checklistBusy}>Save changes</button>
+              <button className="secondary" type="button" disabled={editingBusy || lifecycleBusy || checklistBusy} onClick={() => closeEditor(task.id)}>
+                Discard changes
+              </button>
+              <button className="task-cancel" type="button" disabled={editingBusy || lifecycleBusy || checklistBusy} onClick={() => void changeLifecycle([task], "cancel")}>
+                Cancel task
+              </button>
+              <button className="task-cancel" type="button" disabled={editingBusy || lifecycleBusy || checklistBusy} onClick={() => void changeLifecycle([task], "trash")}>
+                Move to Trash
+              </button>
+            </div>
+          </div>
+        ) : (
+          <div className="task-row">
+            <button className="complete-task" id={`lifecycle-${task.id}`} type="button" aria-label={`Complete ${task.title}`} disabled={lifecycleBusy || checklistBusy} onClick={() => void changeLifecycle([task], "complete")} />
+            <button className="task-title" type="button" {...selectionControl(task)} onDoubleClick={(event) => {
+              if (!event.shiftKey && !event.metaKey && !event.ctrlKey) openEditor(task);
+            }}>
+              {task.title}
+            </button>
+          </div>
+        )}
+      </li>
+    );
   }
 
   return (
@@ -1052,7 +1248,7 @@ function App() {
               onClick={(event) => void openProjectEditor(null, null, event.currentTarget)}>New Project…</button>
           )}
         </nav>
-        <DataTools restoreBlocked={taskWriteBusy || areaMoving || projectWorking || restoringContainer !== null || Boolean(editDraft)}
+        <DataTools restoreBlocked={taskWriteBusy || areaMoving || projectWorking || headingWorking || restoringContainer !== null || Boolean(editDraft)}
           onRestored={refreshRestoredWorkspace} />
       </aside>
 
@@ -1087,6 +1283,8 @@ function App() {
           {project && (
             <>
               <div className="area-actions" role="group" aria-label="Project actions">
+                <button className="secondary" type="button" disabled={taskWriteBusy || headingWorking || headingStatus !== "ready"}
+                  onClick={(event) => void openHeadingDialog("edit", "new", event.currentTarget)}>New Heading…</button>
                 <button className="secondary" type="button" disabled={projectWorking || taskWriteBusy || areaStatus !== "ready"}
                   onClick={(event) => void openProjectEditor(project, project.areaId, event.currentTarget)}>Edit project…</button>
                 <button className="secondary" type="button" aria-disabled={projectWorking || projectIndex === 0}
@@ -1130,6 +1328,15 @@ function App() {
             onClose={closeProjectEditor} onSaved={projectSaved} />}
           {endingProject && <ProjectEndDialog target={endingProject} selection={selectionContext}
             onClose={closeProjectEnd} onFinished={projectEnded} />}
+          {headingError && <p className="error" role="alert">{headingError}</p>}
+          {headingEditor && <NameDialog controlId="heading-title"
+            existingId={headingEditor === "new" ? undefined : headingEditor.id}
+            name={headingEditor === "new" ? "" : headingEditor.title}
+            title={headingEditor === "new" ? "New Heading" : "Rename Heading"}
+            label="Title" submitLabel={headingEditor === "new" ? "Create Heading" : "Save title"}
+            onClose={closeHeadingDialog} onSave={saveHeading} />}
+          {deletingHeading && <HeadingDeleteDialog heading={deletingHeading} selection={selectionContext}
+            onClose={closeHeadingDialog} onDeleted={headingDeleted} />}
           {archivingContainer && <ContainerArchiveDialog target={archivingContainer}
             onClose={closeContainerArchive} onArchived={containerArchived} />}
           {lifecycleError && <p className="error" role="alert">{lifecycleError}</p>}
@@ -1264,12 +1471,53 @@ function App() {
                     {saving ? "Adding…" : saveError ? "Try again" : "Add task"}
                   </button>
                 </div>
+                {projectHeadings.length > 0 && <div className="capture-heading">
+                  <label htmlFor="capture-heading">Heading</label>
+                  <select id="capture-heading" value={headingId ?? ""} disabled={saving}
+                    onChange={(event) => setCaptureHeadingId(event.target.value || null)}>
+                    <option value="">Ungrouped</option>
+                    {projectHeadings.map((heading) => <option key={heading.id} value={heading.id}>{heading.title}</option>)}
+                  </select>
+                </div>}
                 {saveError && <p className="error" role="alert">Task couldn’t be saved. Your draft is still here.</p>}
               </form>
-              {visibleTasks.length === 0 ? (
+              {project ? (
+                headingStatus === "ready" ? projectGroups.map(({ heading, tasks: members }, groupIndex) => {
+                  const labelId = heading ? `heading-${heading.id}` : "project-ungrouped-title";
+                  const blocked = taskWriteBusy || projectWorking || headingWorking;
+                  return <section className="project-heading" key={heading?.id ?? "ungrouped"} aria-labelledby={labelId}>
+                    <div className="project-heading-header">
+                      <h2 id={labelId} tabIndex={-1}>{heading?.title ?? "Ungrouped"}</h2>
+                      {heading && <div className="heading-actions" role="group" aria-label={`${heading.title} heading actions`}>
+                        <button className="secondary" type="button" disabled={blocked} aria-label={`Rename ${heading.title}`}
+                          onClick={(event) => void openHeadingDialog("edit", heading, event.currentTarget)}>Rename</button>
+                        <button className="secondary" type="button" aria-disabled={blocked || groupIndex === 1}
+                          aria-label={`Move ${heading.title} up`} onClick={() => {
+                            if (!blocked) void moveHeading(heading, "up");
+                          }}>↑</button>
+                        <button className="secondary" type="button" aria-disabled={blocked || groupIndex === projectHeadings.length}
+                          aria-label={`Move ${heading.title} down`} onClick={() => {
+                            if (!blocked) void moveHeading(heading, "down");
+                          }}>↓</button>
+                        <button className="task-cancel" type="button" disabled={blocked} aria-label={`Delete ${heading.title}`}
+                          onClick={(event) => void openHeadingDialog("delete", heading, event.currentTarget)}>Delete…</button>
+                      </div>}
+                    </div>
+                    {members.length > 0
+                      ? <ul className="task-list" aria-labelledby={labelId}>{members.map(renderActiveTask)}</ul>
+                      : <p className="heading-empty">No tasks</p>}
+                  </section>;
+                }) : headingStatus === "loading" ? <p role="status">Opening headings…</p> : <div role="alert">
+                  <p>Headings couldn’t open.</p>
+                  <button type="button" onClick={() => {
+                    setHeadingStatus("loading");
+                    setHeadingLoadAttempt((attempt) => attempt + 1);
+                  }}>Try again</button>
+                </div>
+              ) : visibleTasks.length === 0 ? (
                 <div className="empty">
-                  <p>{project ? "No tasks in this project." : area ? "No tasks in this area." : "Your inbox is clear."}</p>
-                  {!area && !project && <details>
+                  <p>{area ? "No tasks in this area." : "Your inbox is clear."}</p>
+                  {!area && <details>
                     <summary>See capture examples</summary>
                     <ul>
                       <li>Send the revised estimate</li>
@@ -1279,81 +1527,7 @@ function App() {
                 </div>
               ) : (
                 <ul className="task-list" aria-label={`${pageTitle} tasks`}>
-                  {visibleTasks.map((task) => (
-                    <li key={task.id} data-selected={selection.ids.has(task.id)}>
-                      {task.id === editDraft?.id ? (
-                        <div className="task-editor">
-                          <form
-                            className="task-fields"
-                            id="task-edit-form"
-                            onSubmit={(event) => { event.preventDefault(); void saveEdit(); }}
-                            onKeyDown={editKeys}
-                            onCompositionStart={() => { composing.current = true; }}
-                            onCompositionEnd={compositionEnded}
-                          >
-                            <label htmlFor="edit-title">Title</label>
-                            <input
-                              id="edit-title"
-                              autoFocus
-                              value={editDraft.title}
-                              readOnly={editingBusy}
-                              onChange={(event) => {
-                                const title = event.target.value;
-                                setEditDraft((current) => current && { ...current, title });
-                              }}
-                            />
-                            <label htmlFor="edit-notes">Notes</label>
-                            <textarea
-                              id="edit-notes"
-                              rows={3}
-                              value={editDraft.notes}
-                              readOnly={editingBusy}
-                              onChange={(event) => {
-                                const notes = event.target.value;
-                                setEditDraft((current) => current && { ...current, notes });
-                              }}
-                            />
-                            {noteLinks(editDraft.notes).map((link) => (
-                              <button className="note-link" key={link} type="button" onClick={() => {
-                                void openUrl(link).catch(() => setEditError("The link couldn’t be opened."));
-                              }}>
-                                Open {link}
-                              </button>
-                            ))}
-                            {editError && <p className="error" role="alert">{editError}</p>}
-                          </form>
-                          <Checklist
-                            taskId={task.id}
-                            items={task.checklist}
-                            history={checklistHistory.current}
-                            disabled={editingBusy || lifecycleBusy}
-                            save={(expected, next) => saveChecklist(task.id, expected, next)}
-                          />
-                          <div className="edit-actions task-editor-actions" onKeyDown={editKeys}>
-                            <button type="submit" form="task-edit-form" disabled={editingBusy || lifecycleBusy || checklistBusy}>Save changes</button>
-                            <button className="secondary" type="button" disabled={editingBusy || lifecycleBusy || checklistBusy} onClick={() => closeEditor(task.id)}>
-                              Discard changes
-                            </button>
-                            <button className="task-cancel" type="button" disabled={editingBusy || lifecycleBusy || checklistBusy} onClick={() => void changeLifecycle([task], "cancel")}>
-                              Cancel task
-                            </button>
-                            <button className="task-cancel" type="button" disabled={editingBusy || lifecycleBusy || checklistBusy} onClick={() => void changeLifecycle([task], "trash")}>
-                              Move to Trash
-                            </button>
-                          </div>
-                        </div>
-                      ) : (
-                        <div className="task-row">
-                          <button className="complete-task" id={`lifecycle-${task.id}`} type="button" aria-label={`Complete ${task.title}`} disabled={lifecycleBusy || checklistBusy} onClick={() => void changeLifecycle([task], "complete")} />
-                          <button className="task-title" type="button" {...selectionControl(task)} onDoubleClick={(event) => {
-                            if (!event.shiftKey && !event.metaKey && !event.ctrlKey) openEditor(task);
-                          }}>
-                            {task.title}
-                          </button>
-                        </div>
-                      )}
-                    </li>
-                  ))}
+                  {visibleTasks.map(renderActiveTask)}
                 </ul>
               )}
             </>

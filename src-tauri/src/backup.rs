@@ -10,8 +10,11 @@ use tempfile::NamedTempFile;
 use uuid::Uuid;
 
 use crate::areas;
+use crate::headings;
 use crate::inbox::{self, InboxStore, Task};
-use crate::persistence::{AREA_SCHEMA_VERSION, PROJECT_SCHEMA_VERSION, SCHEMA_VERSION};
+use crate::persistence::{
+    AREA_SCHEMA_VERSION, HEADING_SCHEMA_VERSION, PROJECT_SCHEMA_VERSION, SCHEMA_VERSION,
+};
 use crate::projects;
 
 const BACKUP_APPLICATION_ID: i32 = 0x5041_4342;
@@ -28,6 +31,7 @@ struct BackupSummary {
     area_tasks: usize,
     areas: usize,
     projects: usize,
+    headings: usize,
     project_tasks: usize,
     completed: usize,
     canceled: usize,
@@ -130,13 +134,28 @@ fn summarize(connection: &Connection, path: &Path) -> Result<BackupSummary, &'st
         } else {
             "NULL"
         };
+        let heading_column = if version >= HEADING_SCHEMA_VERSION {
+            preview.headings = headings::read(connection, true)?.len();
+            let mismatched: bool = connection.query_row(
+                "SELECT EXISTS(SELECT 1 FROM tasks t JOIN headings h ON h.id = t.heading_id
+                   WHERE t.project_id IS NOT h.project_id)",
+                [],
+                |row| row.get(0),
+            )?;
+            if mismatched {
+                return Err(rusqlite::Error::InvalidQuery);
+            }
+            "heading_id"
+        } else {
+            "NULL"
+        };
         let mut tasks = connection.prepare(&format!(
-            "SELECT id, title, notes, status, ended_at, trashed_at, checklist, {area_column}, {project_column}, created_at, rowid
+            "SELECT id, title, notes, status, ended_at, trashed_at, checklist, {area_column}, {project_column}, {heading_column}, created_at, rowid
              FROM tasks",
         ))?;
         for task in tasks.query_map([], |row| {
-            let _: String = row.get(9)?;
-            let _: i64 = row.get(10)?;
+            let _: String = row.get(10)?;
+            let _: i64 = row.get(11)?;
             Task::read(row)
         })? {
             let task = task?;
@@ -219,7 +238,7 @@ pub(crate) fn replace_tasks(
         .connection
         .pragma_query_value(None, "user_version", |row| row.get(0))?;
     transaction.execute_batch(
-        "DELETE FROM tasks; DELETE FROM purged_task_ids; DELETE FROM projects; DELETE FROM areas;",
+        "DELETE FROM tasks; DELETE FROM purged_task_ids; DELETE FROM headings; DELETE FROM projects; DELETE FROM areas;",
     )?;
     let area_column = if version >= AREA_SCHEMA_VERSION {
         let mut insert = transaction.prepare(
@@ -254,15 +273,23 @@ pub(crate) fn replace_tasks(
     } else {
         "NULL"
     };
+    let heading_column = if version >= HEADING_SCHEMA_VERSION {
+        for heading in headings::read(&staged.connection, true)? {
+            heading.insert(transaction)?;
+        }
+        "heading_id"
+    } else {
+        "NULL"
+    };
     {
         let mut read = staged.connection.prepare(&format!(
-            "SELECT rowid, id, title, created_at, notes, status, ended_at, trashed_at, checklist, {area_column}, {project_column}
+            "SELECT rowid, id, title, created_at, notes, status, ended_at, trashed_at, checklist, {area_column}, {project_column}, {heading_column}
              FROM tasks ORDER BY rowid",
         ))?;
         let mut rows = read.query([])?;
         let mut insert = transaction.prepare(
-            "INSERT INTO tasks (rowid, id, title, created_at, notes, status, ended_at, trashed_at, checklist, area_id, project_id)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
+            "INSERT INTO tasks (rowid, id, title, created_at, notes, status, ended_at, trashed_at, checklist, area_id, project_id, heading_id)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)",
         )?;
         while let Some(row) = rows.next()? {
             insert.execute(params![
@@ -277,6 +304,7 @@ pub(crate) fn replace_tasks(
                 row.get::<_, String>(8)?,
                 row.get::<_, Option<String>>(9)?,
                 row.get::<_, Option<String>>(10)?,
+                row.get::<_, Option<String>>(11)?,
             ])?;
         }
     }
@@ -375,6 +403,19 @@ mod tests {
     use super::*;
     use crate::persistence;
 
+    fn remove_heading_schema(connection: &Connection) {
+        connection
+            .execute_batch(
+                "DROP TRIGGER project_delete_headings;
+             DROP TRIGGER task_heading_insert;
+             DROP TRIGGER task_heading_update;
+             DROP INDEX tasks_heading_id;
+             ALTER TABLE tasks DROP COLUMN heading_id;
+             DROP TABLE headings;",
+            )
+            .unwrap();
+    }
+
     #[test]
     fn backup_preserves_wal_records_rowids_tombstones_and_original_database() {
         let source_dir = tempfile::tempdir().unwrap();
@@ -384,6 +425,7 @@ mod tests {
             r#"INSERT INTO areas (id, name, position) VALUES ('work', '工作', 4);
                 INSERT INTO projects (id, title, notes, position, area_id, archived_at, paused, status, ended_at)
                   VALUES ('project', '计划', 'note', 3, 'work', 'archived', 1, 'completed', '2026-11-30T00:00:00.000Z');
+                INSERT INTO headings (id, project_id, title, position) VALUES ('heading','project','小节',1);
                 INSERT INTO tasks (rowid, id, title, checklist) VALUES
                   (2, 'a', '待办', '[{"id":"check","text":"复核","done":true}]'),
                   (25, 'b', 'Finished', '[]'), (42, 'c', 'Canceled', '[]'), (55, 'd', 'Trash', '[]');
@@ -391,7 +433,7 @@ mod tests {
                 UPDATE tasks SET status = 'canceled', ended_at = created_at WHERE id = 'c';
                 UPDATE tasks SET trashed_at = created_at WHERE id = 'd';
                 UPDATE tasks SET area_id = 'work' WHERE id = 'a';
-                UPDATE tasks SET project_id = 'project' WHERE id = 'b';
+                UPDATE tasks SET project_id = 'project', heading_id = 'heading' WHERE id = 'b';
                 INSERT INTO purged_task_ids VALUES ('purged');
                 INSERT INTO restore_receipts VALUES ('a-previous-restore');"#,
         ).unwrap();
@@ -423,6 +465,7 @@ mod tests {
         assert_eq!(preview.file_name, "项目 #1.pacery-backup");
         assert_eq!((preview.areas, preview.area_tasks), (1, 1));
         assert_eq!(preview.projects, 1);
+        assert_eq!(preview.headings, 1);
         assert_eq!(
             (
                 preview.inbox,
@@ -464,6 +507,11 @@ mod tests {
             project,
             ("note".into(), "work".into(), 3, "archived".into(), true)
         );
+        let restored_heading: (String, i64) = restored.query_row(
+            "SELECT h.title, h.position FROM tasks t JOIN headings h ON h.id=t.heading_id WHERE t.id='b'",
+            [], |row| Ok((row.get(0)?, row.get(1)?)),
+        ).unwrap();
+        assert_eq!(restored_heading, ("小节".into(), 1));
         let completed = projects::read(&restored, true).unwrap().remove(0);
         assert_eq!(completed.status, "completed");
         assert_eq!(
@@ -492,6 +540,7 @@ mod tests {
         let directory = tempfile::tempdir().unwrap();
         let path = directory.path().join("version-six.pacery-backup");
         let old = persistence::open(&path).unwrap();
+        remove_heading_schema(&old);
         old.execute_batch(
             "DROP INDEX tasks_project_id;
              ALTER TABLE tasks DROP COLUMN project_id;
@@ -533,6 +582,7 @@ mod tests {
         let directory = tempfile::tempdir().unwrap();
         let path = directory.path().join("version-eight.pacery-backup");
         let previous = persistence::open(&path).unwrap();
+        remove_heading_schema(&previous);
         previous
             .execute_batch(
                 "DROP INDEX tasks_project_id;
@@ -582,6 +632,7 @@ mod tests {
         let directory = tempfile::tempdir().unwrap();
         let path = directory.path().join("version-nine.pacery-backup");
         let previous = persistence::open(&path).unwrap();
+        remove_heading_schema(&previous);
         previous.execute_batch(
             "ALTER TABLE projects DROP COLUMN paused;
              INSERT INTO projects (id,title,position,archived_at) VALUES ('project','Older',3,'archived');",
@@ -606,6 +657,7 @@ mod tests {
         let directory = tempfile::tempdir().unwrap();
         let path = directory.path().join("version-ten.pacery-backup");
         let previous = persistence::open(&path).unwrap();
+        remove_heading_schema(&previous);
         previous
             .execute_batch(
                 "DROP VIEW active_projects;

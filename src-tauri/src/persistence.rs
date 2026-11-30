@@ -7,7 +7,8 @@ pub(crate) const AREA_SCHEMA_VERSION: i32 = 8;
 pub(crate) const PROJECT_SCHEMA_VERSION: i32 = 9;
 pub(crate) const PROJECT_PAUSE_SCHEMA_VERSION: i32 = 10;
 pub(crate) const PROJECT_LIFECYCLE_SCHEMA_VERSION: i32 = 11;
-pub(crate) const SCHEMA_VERSION: i32 = PROJECT_LIFECYCLE_SCHEMA_VERSION;
+pub(crate) const HEADING_SCHEMA_VERSION: i32 = 12;
+pub(crate) const SCHEMA_VERSION: i32 = HEADING_SCHEMA_VERSION;
 
 pub(crate) fn open(path: &Path) -> Result<Connection, Box<dyn std::error::Error>> {
     let mut connection = Connection::open(path)?;
@@ -123,6 +124,32 @@ pub(crate) fn open(path: &Path) -> Result<Connection, Box<dyn std::error::Error>
                  AND (p.area_id IS NULL OR EXISTS (
                      SELECT 1 FROM areas a WHERE a.id = p.area_id AND a.archived_at IS NULL
                  ));",
+        )?;
+    }
+    if version < HEADING_SCHEMA_VERSION {
+        migration.execute_batch(
+            "CREATE TABLE headings (
+                 id TEXT PRIMARY KEY NOT NULL,
+                 project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+                 title TEXT NOT NULL CHECK (length(trim(title)) > 0),
+                 position INTEGER NOT NULL
+             ) STRICT;
+             CREATE INDEX headings_project_id ON headings(project_id);
+             ALTER TABLE tasks ADD COLUMN heading_id TEXT REFERENCES headings(id) ON DELETE SET NULL;
+             CREATE INDEX tasks_heading_id ON tasks(heading_id);
+             CREATE TRIGGER task_heading_insert BEFORE INSERT ON tasks
+             WHEN NEW.heading_id IS NOT NULL AND NOT EXISTS (
+                 SELECT 1 FROM headings WHERE id = NEW.heading_id AND project_id = NEW.project_id
+             ) BEGIN SELECT RAISE(ABORT, 'heading must belong to the task project'); END;
+             CREATE TRIGGER task_heading_update BEFORE UPDATE OF heading_id, project_id ON tasks
+             WHEN NEW.heading_id IS NOT NULL AND NOT EXISTS (
+                 SELECT 1 FROM headings WHERE id = NEW.heading_id AND project_id = NEW.project_id
+             ) BEGIN SELECT RAISE(ABORT, 'heading must belong to the task project'); END;
+             CREATE TRIGGER heading_project_fixed BEFORE UPDATE OF project_id ON headings
+             WHEN NEW.project_id != OLD.project_id
+             BEGIN SELECT RAISE(ABORT, 'heading project cannot change'); END;
+             CREATE TRIGGER project_delete_headings BEFORE DELETE ON projects
+             BEGIN UPDATE tasks SET heading_id = NULL WHERE project_id = OLD.id AND heading_id IS NOT NULL; END;",
         )?;
     }
     if version < SCHEMA_VERSION {
