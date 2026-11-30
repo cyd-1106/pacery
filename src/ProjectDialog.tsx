@@ -4,7 +4,7 @@ import { invoke } from "@tauri-apps/api/core";
 import type { Area } from "./AreaNameDialog";
 
 type ProjectDetails = { title: string; notes: string; areaId: string | null };
-export type Project = ProjectDetails & { id: string };
+export type Project = ProjectDetails & { id: string; paused: boolean };
 
 type Props = {
   project: Project | null;

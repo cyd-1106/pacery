@@ -1,5 +1,6 @@
 use tauri::Manager;
 
+mod archive;
 mod areas;
 mod backup;
 mod export;
@@ -40,6 +41,10 @@ pub fn run() {
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
+            archive::list_archived_containers,
+            archive::preview_area_archive,
+            archive::archive_container,
+            archive::restore_container,
             areas::list_areas,
             areas::create_area,
             areas::rename_area,
@@ -48,6 +53,7 @@ pub fn run() {
             projects::create_project,
             projects::edit_project,
             projects::move_project,
+            projects::set_project_paused,
             backup::create_backup,
             backup::preview_backup,
             inbox::restore_backup,

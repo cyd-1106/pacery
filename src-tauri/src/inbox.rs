@@ -244,7 +244,10 @@ fn read_tasks(connection: &Connection) -> rusqlite::Result<Vec<Task>> {
     read_active_tasks(connection, true)
 }
 
-fn read_active_tasks(connection: &Connection, inbox_only: bool) -> rusqlite::Result<Vec<Task>> {
+pub(crate) fn read_active_tasks(
+    connection: &Connection,
+    inbox_only: bool,
+) -> rusqlite::Result<Vec<Task>> {
     let mut statement = connection.prepare(
         "SELECT id, title, notes, status, ended_at, trashed_at, checklist, area_id, project_id FROM tasks
          WHERE status = 'pending' AND trashed_at IS NULL AND (

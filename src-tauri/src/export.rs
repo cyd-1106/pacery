@@ -51,7 +51,7 @@ impl Snapshot {
         transaction.commit()?;
         Ok(Self {
             format: "pacery-export",
-            format_version: 3,
+            format_version: 4,
             areas,
             projects,
             tasks,
@@ -137,13 +137,13 @@ mod tests {
             serde_json::from_reader(std::fs::File::open(&destination).unwrap()).unwrap();
         assert_eq!(
             empty,
-            json!({ "format": "pacery-export", "formatVersion": 3, "areas": [], "projects": [], "tasks": [] })
+            json!({ "format": "pacery-export", "formatVersion": 4, "areas": [], "projects": [], "tasks": [] })
         );
 
         connection.execute_batch(
             r#"INSERT INTO areas (id, name, position) VALUES ('work', '工作', 3);
-               INSERT INTO projects (id, title, notes, position, area_id)
-                 VALUES ('project', '研究', 'notes', 1, 'work');
+               INSERT INTO projects (id, title, notes, position, area_id, paused)
+                 VALUES ('project', '研究', 'notes', 1, 'work', 1);
                INSERT INTO tasks (id, title, created_at) VALUES
                 ('first', '待办', '2026-11-30T11:00:00.000Z'),
                 ('second', '计划', '2026-11-30T10:00:00.000Z'),
@@ -178,7 +178,7 @@ mod tests {
         assert_eq!(
             export["projects"],
             json!([
-                {"id": "project", "title": "研究", "notes": "notes", "areaId": "work", "position": 1, "archivedAt": null}
+            {"id": "project", "title": "研究", "notes": "notes", "areaId": "work", "position": 1, "archivedAt": null, "paused": true}
             ])
         );
         assert!(raw.contains("\n  \"tasks\": [\n"));
@@ -216,7 +216,7 @@ mod tests {
         let directory = tempfile::tempdir().unwrap();
         let snapshot = Snapshot {
             format: "pacery-export",
-            format_version: 3,
+            format_version: 4,
             areas: Vec::new(),
             projects: Vec::new(),
             tasks: Vec::new(),

@@ -7,6 +7,8 @@ import { AreaNameDialog } from "./AreaNameDialog";
 import type { Area } from "./AreaNameDialog";
 import { Checklist } from "./Checklist";
 import type { ChecklistHistory, ChecklistItem } from "./Checklist";
+import { ContainerArchiveDialog, ContainerArchiveList } from "./ContainerArchive";
+import type { ArchivedContainers, ContainerTarget, ContainerWorkspace } from "./ContainerArchive";
 import { DataTools } from "./DataTools";
 import { ProjectDialog } from "./ProjectDialog";
 import type { Project } from "./ProjectDialog";
@@ -26,7 +28,7 @@ type Task = {
 };
 type LoadStatus = "loading" | "ready" | "error";
 type ArchiveView = "logbook" | "trash";
-type View = "inbox" | ArchiveView | `area:${string}` | `project:${string}`;
+type View = "inbox" | "archive" | ArchiveView | `area:${string}` | `project:${string}`;
 type TaskAction = "complete" | "cancel" | "restore" | "trash" | "restoreFromTrash";
 type HistoryFilter = "completed" | "canceled" | "all";
 type PurgeTarget = { id: string; trashedAt: string };
@@ -40,7 +42,7 @@ type Replay = {
   projection: { inbox: Task[]; areaTasks: Task[]; projectTasks: Task[]; archive: Task[] | null };
 };
 const initialBusinessHistory: BusinessHistory = { revision: 0, canUndo: false, canRedo: false };
-const viewTitle = { inbox: "Inbox", logbook: "Logbook", trash: "Trash" };
+const viewTitle = { inbox: "Inbox", logbook: "Logbook", trash: "Trash", archive: "Archive" };
 
 function isTextControl(target: EventTarget | null) {
   return target instanceof Element && Boolean(target.closest("input, textarea, select, [contenteditable]"));
@@ -80,8 +82,13 @@ function App() {
   const [projectStatus, setProjectStatus] = useState<LoadStatus>("loading");
   const [projectLoadAttempt, setProjectLoadAttempt] = useState(0);
   const [projectEditor, setProjectEditor] = useState<{ project: Project | null; defaultArea: string | null } | null>(null);
-  const [projectMoving, setProjectMoving] = useState(false);
+  const [projectWorking, setProjectWorking] = useState(false);
   const [projectError, setProjectError] = useState("");
+  const [archivingContainer, setArchivingContainer] = useState<ContainerTarget | null>(null);
+  const [archived, setArchived] = useState<ArchivedContainers | null>(null);
+  const [containerArchiveStatus, setContainerArchiveStatus] = useState<LoadStatus>("loading");
+  const [containerArchiveError, setContainerArchiveError] = useState("");
+  const [restoringContainer, setRestoringContainer] = useState<string | null>(null);
   const [history, setHistory] = useState<Task[]>([]);
   const [historyStatus, setHistoryStatus] = useState<LoadStatus>("loading");
   const [historyFilter, setHistoryFilter] = useState<HistoryFilter>("completed");
@@ -105,7 +112,9 @@ function App() {
   const areaEditorTrigger = useRef<HTMLButtonElement>(null);
   const areaMovePending = useRef(false);
   const projectEditorTrigger = useRef<HTMLButtonElement>(null);
-  const projectMovePending = useRef(false);
+  const projectWritePending = useRef(false);
+  const archiveTrigger = useRef<HTMLButtonElement>(null);
+  const containerRestorePending = useRef(false);
   const savingNow = useRef(false);
   const editingNow = useRef(false);
   const checklistNow = useRef(false);
@@ -113,10 +122,14 @@ function App() {
   const lifecycleNow = useRef(false);
   const historyRead = useRef(0);
   const activeRead = useRef(0);
+  const areaRead = useRef(0);
+  const projectRead = useRef(0);
+  const containerArchiveRead = useRef(0);
   const composing = useRef(false);
   const compositionEndAt = useRef(-Infinity);
   const archiveView = view === "logbook" || view === "trash" ? view : null;
-  const activeView = archiveView === null;
+  const isContainerArchive = view === "archive";
+  const activeView = archiveView === null && !isContainerArchive;
   const areaId = view.startsWith("area:") ? view.slice(5) : null;
   const projectId = view.startsWith("project:") ? view.slice(8) : null;
   const areaIndex = areas.findIndex(({ id }) => id === areaId);
@@ -125,7 +138,8 @@ function App() {
   const projectArea = areas.find(({ id }) => id === project?.areaId);
   const projectSiblings = project ? projects.filter((item) => item.areaId === project.areaId) : [];
   const projectIndex = projectSiblings.findIndex(({ id }) => id === projectId);
-  const pageTitle = project?.title ?? area?.name ?? (projectId ? "Project" : areaId ? "Area" : viewTitle[archiveView ?? "inbox"]);
+  const pageTitle = project?.title ?? area?.name ?? (projectId ? "Project" : areaId ? "Area"
+    : viewTitle[archiveView ?? (isContainerArchive ? "archive" : "inbox")]);
   const inboxCount = tasks.filter((task) => task.areaId === null && task.projectId === null).length;
 
   useEffect(() => {
@@ -146,29 +160,29 @@ function App() {
   }, [loadAttempt]);
 
   useEffect(() => {
-    let active = true;
+    const read = ++areaRead.current;
     void invoke<Area[]>("list_areas").then((result) => {
-      if (active) {
+      if (areaRead.current === read) {
         setAreas(result);
         setAreaStatus("ready");
       }
     }).catch(() => {
-      if (active) setAreaStatus("error");
+      if (areaRead.current === read) setAreaStatus("error");
     });
-    return () => { active = false; };
+    return () => { if (areaRead.current === read) areaRead.current++; };
   }, [areaLoadAttempt]);
 
   useEffect(() => {
-    let active = true;
+    const read = ++projectRead.current;
     void invoke<Project[]>("list_projects").then((result) => {
-      if (active) {
+      if (projectRead.current === read) {
         setProjects(result);
         setProjectStatus("ready");
       }
     }).catch(() => {
-      if (active) setProjectStatus("error");
+      if (projectRead.current === read) setProjectStatus("error");
     });
-    return () => { active = false; };
+    return () => { if (projectRead.current === read) projectRead.current++; };
   }, [projectLoadAttempt]);
 
   useEffect(() => {
@@ -333,7 +347,9 @@ function App() {
   }
 
   async function navigateTo(next: View) {
-    if (view === next || lifecycleNow.current || editingNow.current || checklistNow.current || savingNow.current) return;
+    if (view === next || lifecycleNow.current || editingNow.current || checklistNow.current
+        || savingNow.current || areaMovePending.current || projectWritePending.current
+        || containerRestorePending.current) return;
     if (editDraft && !await saveEdit(undefined, false)) return;
     setLifecycleError("");
     setAreaError("");
@@ -343,7 +359,13 @@ function App() {
     if (next === "logbook" || next === "trash") {
       void loadArchive(next);
       requestAnimationFrame(() => document.getElementById(next)?.focus());
-    } else historyRead.current++;
+    } else {
+      historyRead.current++;
+      if (next === "archive") {
+        void loadContainerArchive();
+        requestAnimationFrame(() => document.getElementById(next)?.focus());
+      }
+    }
   }
 
   function navigate(event: MouseEvent<HTMLAnchorElement>, next: View) {
@@ -352,7 +374,8 @@ function App() {
   }
 
   async function openAreaEditor(target: Area | "new", trigger: HTMLButtonElement) {
-    if (areaMovePending.current || lifecycleNow.current || editingNow.current || checklistNow.current || savingNow.current) return;
+    if (areaMovePending.current || lifecycleNow.current || editingNow.current || checklistNow.current
+        || savingNow.current || containerRestorePending.current) return;
     if (editDraft && !await saveEdit(undefined, false)) return;
     areaEditorTrigger.current = trigger;
     setAreaEditor(target);
@@ -400,7 +423,8 @@ function App() {
   }
 
   async function openProjectEditor(target: Project | null, defaultArea: string | null, trigger: HTMLButtonElement) {
-    if (projectMovePending.current || lifecycleNow.current || editingNow.current || checklistNow.current || savingNow.current) return;
+    if (projectWritePending.current || lifecycleNow.current || editingNow.current || checklistNow.current
+        || savingNow.current || containerRestorePending.current) return;
     if (editDraft && !await saveEdit(undefined, false)) return;
     projectEditorTrigger.current = trigger;
     setProjectEditor({ project: target, defaultArea });
@@ -424,9 +448,9 @@ function App() {
 
   async function moveProject(direction: "up" | "down") {
     const neighbor = projectSiblings[projectIndex + (direction === "up" ? -1 : 1)];
-    if (!project || !neighbor || projectMovePending.current) return;
-    projectMovePending.current = true;
-    setProjectMoving(true);
+    if (!project || !neighbor || projectWritePending.current) return;
+    projectWritePending.current = true;
+    setProjectWorking(true);
     setProjectError("");
     try {
       setProjects(await invoke<Project[]>("move_project", { id: project.id, neighbor: neighbor.id, direction }));
@@ -434,15 +458,105 @@ function App() {
     } catch (reason) {
       setProjectError(typeof reason === "string" ? reason : "Couldn’t reorder projects. Try again.");
     } finally {
-      projectMovePending.current = false;
-      setProjectMoving(false);
+      projectWritePending.current = false;
+      setProjectWorking(false);
+    }
+  }
+
+  async function toggleProjectPause() {
+    if (!project || projectWritePending.current || lifecycleNow.current || editingNow.current
+        || checklistNow.current || savingNow.current) return;
+    projectWritePending.current = true;
+    setProjectWorking(true);
+    setProjectError("");
+    const paused = !project.paused;
+    try {
+      setProjects(await invoke<Project[]>("set_project_paused", { id: project.id, paused }));
+      setAnnouncement(paused ? "Project paused." : "Project resumed.");
+    } catch (reason) {
+      setProjectError(typeof reason === "string" ? reason : "Couldn’t update the project. Try again.");
+    } finally {
+      projectWritePending.current = false;
+      setProjectWorking(false);
+    }
+  }
+
+  async function loadContainerArchive() {
+    const read = ++containerArchiveRead.current;
+    setContainerArchiveStatus("loading");
+    setContainerArchiveError("");
+    try {
+      const result = await invoke<ArchivedContainers>("list_archived_containers");
+      if (containerArchiveRead.current === read) {
+        setArchived(result);
+        setContainerArchiveStatus("ready");
+      }
+    } catch {
+      if (containerArchiveRead.current === read) setContainerArchiveStatus("error");
+    }
+  }
+
+  async function openContainerArchive(target: ContainerTarget, trigger: HTMLButtonElement) {
+    if (areaMovePending.current || projectWritePending.current || lifecycleNow.current
+        || editingNow.current || checklistNow.current || savingNow.current) return;
+    if (editDraft && !await saveEdit(undefined, false)) return;
+    archiveTrigger.current = trigger;
+    setArchivingContainer(target);
+  }
+
+  function closeContainerArchive() {
+    setArchivingContainer(null);
+    requestAnimationFrame(() => archiveTrigger.current?.focus());
+  }
+
+  function applyContainerWorkspace(workspace: ContainerWorkspace<Task>) {
+    activeRead.current++;
+    areaRead.current++;
+    projectRead.current++;
+    containerArchiveRead.current++;
+    setTasks(workspace.tasks);
+    setStatus("ready");
+    setAreas(workspace.areas);
+    setAreaStatus("ready");
+    setProjects(workspace.projects);
+    setProjectStatus("ready");
+    setArchived(workspace.archived);
+    setContainerArchiveStatus("ready");
+  }
+
+  function containerArchived(workspace: ContainerWorkspace<Task>) {
+    applyContainerWorkspace(workspace);
+    setContainerArchiveError("");
+    setSelection(emptySelection);
+    setAnnouncement(`${archivingContainer?.name} archived.`);
+    setArchivingContainer(null);
+    setView("archive");
+    requestAnimationFrame(() => document.getElementById("archive")?.focus());
+  }
+
+  async function restoreContainer({ kind, id, name }: ContainerTarget) {
+    if (containerRestorePending.current) return;
+    containerRestorePending.current = true;
+    setRestoringContainer(id);
+    setContainerArchiveError("");
+    try {
+      applyContainerWorkspace(await invoke<ContainerWorkspace<Task>>("restore_container", { kind, id }));
+      setAnnouncement(`${name} restored.`);
+      requestAnimationFrame(() => document.getElementById("archive")?.focus());
+    } catch (reason) {
+      setContainerArchiveError(typeof reason === "string" ? reason : "Couldn’t restore this item. Try again.");
+    } finally {
+      containerRestorePending.current = false;
+      setRestoringContainer(null);
     }
   }
 
   function projectLink(item: Project, className: string) {
     return <a key={item.id} className={className} href={`#project:${item.id}`}
       aria-current={item.id === projectId ? "page" : undefined}
-      onClick={(event) => navigate(event, `project:${item.id}`)}>{item.title}</a>;
+      onClick={(event) => navigate(event, `project:${item.id}`)}>
+      <span>{item.title}</span>{item.paused && <span className="project-pause-label">Paused</span>}
+    </a>;
   }
 
   const historyDays = view === "logbook" ? historyByDay(history, historyFilter) : new Map<string, Task[]>();
@@ -453,7 +567,7 @@ function App() {
   const activeRow = visibleIds.find((id) => id !== editDraft?.id && id === selection.active)
     ?? visibleIds.find((id) => id !== editDraft?.id);
   const taskWriteBusy = lifecycleBusy || editingBusy || checklistBusy || saving;
-  const historyAvailable = !editDraft && !purgeTargets && (activeView ? status : historyStatus) === "ready";
+  const historyAvailable = !isContainerArchive && !editDraft && !purgeTargets && (activeView ? status : historyStatus) === "ready";
   const selectionContext: SelectionContext = {
     view,
     ids: Array.from(selection.ids),
@@ -468,6 +582,9 @@ function App() {
   function refreshRestoredWorkspace() {
     activeRead.current++;
     historyRead.current++;
+    areaRead.current++;
+    projectRead.current++;
+    containerArchiveRead.current++;
     pendingCapture.current = null;
     checklistHistory.current.clear();
     setBusinessHistory((current) => ({ ...current, canUndo: false, canRedo: false }));
@@ -795,6 +912,11 @@ function App() {
             <span className="nav-mark trash-mark" aria-hidden="true" />
             Trash
           </a>
+          <a className="nav-item" href="#archive" aria-current={isContainerArchive ? "page" : undefined}
+            onClick={(event) => navigate(event, "archive")}>
+            <span className="nav-mark archive-mark" aria-hidden="true" />
+            Archive
+          </a>
         </nav>
         <nav className="areas-navigation" aria-label="Areas">
           <h2>Areas</h2>
@@ -809,7 +931,7 @@ function App() {
               setAreaLoadAttempt((attempt) => attempt + 1);
             }}>Retry loading areas</button>
           ) : (
-            <button type="button" className="nav-item" disabled={areaStatus !== "ready" || areaMoving || taskWriteBusy}
+            <button type="button" className="nav-item" disabled={areaStatus !== "ready" || areaMoving || taskWriteBusy || restoringContainer !== null}
               onClick={(event) => void openAreaEditor("new", event.currentTarget)}>New Area…</button>
           )}
         </nav>
@@ -822,11 +944,12 @@ function App() {
               setProjectLoadAttempt((attempt) => attempt + 1);
             }}>Retry loading projects</button>
           ) : (
-            <button type="button" className="nav-item" disabled={projectStatus !== "ready" || areaStatus !== "ready" || projectMoving || taskWriteBusy}
+            <button type="button" className="nav-item" disabled={projectStatus !== "ready" || areaStatus !== "ready"
+              || projectWorking || taskWriteBusy || restoringContainer !== null}
               onClick={(event) => void openProjectEditor(null, null, event.currentTarget)}>New Project…</button>
           )}
         </nav>
-        <DataTools restoreBlocked={taskWriteBusy || areaMoving || projectMoving || Boolean(editDraft)}
+        <DataTools restoreBlocked={taskWriteBusy || areaMoving || projectWorking || restoringContainer !== null || Boolean(editDraft)}
           onRestored={refreshRestoredWorkspace} />
       </aside>
 
@@ -834,7 +957,7 @@ function App() {
         <div className="content">
           <div className="page-heading">
             <h1 id={view} tabIndex={-1}>{pageTitle}</h1>
-            <div className="history-actions" role="group" aria-label="Task history">
+            {!isContainerArchive && <div className="history-actions" role="group" aria-label="Task history">
               <button id="business-undo" className="secondary" type="button" aria-keyshortcuts="Meta+Z Control+Z"
                 disabled={taskWriteBusy || !historyAvailable || !businessHistory.canUndo} onClick={() => void replayHistory("undo")}>
                 Undo
@@ -843,21 +966,38 @@ function App() {
                 disabled={taskWriteBusy || !historyAvailable || !businessHistory.canRedo} onClick={() => void replayHistory("redo")}>
                 Redo
               </button>
-            </div>
+            </div>}
           </div>
           <div className="sr-only" role="status">{announcement}</div>
+          {isContainerArchive && <>
+            {containerArchiveStatus === "loading" && <p role="status">Opening Archive…</p>}
+            {containerArchiveStatus === "error" && <div role="alert">
+              <p>Archive couldn’t open.</p>
+              <button type="button" onClick={() => void loadContainerArchive()}>Try again</button>
+            </div>}
+            {containerArchiveError && <p className="error" role="alert">{containerArchiveError}</p>}
+            {containerArchiveStatus === "ready" && archived && <ContainerArchiveList containers={archived}
+              restoring={restoringContainer} onRestore={(target) => void restoreContainer(target)} />}
+          </>}
           {projectArea && <a className="project-parent" href={`#area:${projectArea.id}`}
             onClick={(event) => navigate(event, `area:${projectArea.id}`)}>{projectArea.name}</a>}
           {project && (
             <>
               <div className="area-actions" role="group" aria-label="Project actions">
-                <button className="secondary" type="button" disabled={projectMoving || taskWriteBusy || areaStatus !== "ready"}
+                <button className="secondary" type="button" disabled={projectWorking || taskWriteBusy || areaStatus !== "ready"}
                   onClick={(event) => void openProjectEditor(project, project.areaId, event.currentTarget)}>Edit project…</button>
-                <button className="secondary" type="button" aria-disabled={projectMoving || projectIndex === 0}
+                <button className="secondary" type="button" aria-disabled={projectWorking || projectIndex === 0}
                   onClick={() => void moveProject("up")}>Move up</button>
-                <button className="secondary" type="button" aria-disabled={projectMoving || projectIndex === projectSiblings.length - 1}
+                <button className="secondary" type="button" aria-disabled={projectWorking || projectIndex === projectSiblings.length - 1}
                   onClick={() => void moveProject("down")}>Move down</button>
+                <button className="secondary" type="button" aria-disabled={projectWorking || taskWriteBusy}
+                  onClick={() => void toggleProjectPause()}>{project.paused ? "Resume project" : "Pause project"}</button>
+                <button className="secondary" type="button" disabled={projectWorking || taskWriteBusy}
+                  onClick={(event) => void openContainerArchive({ kind: "project", id: project.id, name: project.title }, event.currentTarget)}>
+                  Archive Project…
+                </button>
               </div>
+              {project.paused && <p className="project-pause-state">Project paused</p>}
               {project.notes && <p className="project-notes">{project.notes}</p>}
             </>
           )}
@@ -869,6 +1009,10 @@ function App() {
                 onClick={() => void moveArea("up")}>Move up</button>
               <button className="secondary" type="button" aria-disabled={areaMoving || areaIndex === areas.length - 1}
                 onClick={() => void moveArea("down")}>Move down</button>
+              <button className="secondary" type="button" disabled={areaMoving || projectWorking || taskWriteBusy}
+                onClick={(event) => void openContainerArchive({ kind: "area", id: area.id, name: area.name }, event.currentTarget)}>
+                Archive Area…
+              </button>
             </div>
           )}
           {areaError && <p className="error" role="alert">{areaError}</p>}
@@ -877,6 +1021,8 @@ function App() {
           {projectError && <p className="error" role="alert">{projectError}</p>}
           {projectEditor && <ProjectDialog project={projectEditor.project} defaultArea={projectEditor.defaultArea} areas={areas}
             onClose={closeProjectEditor} onSaved={projectSaved} />}
+          {archivingContainer && <ContainerArchiveDialog target={archivingContainer}
+            onClose={closeContainerArchive} onArchived={containerArchived} />}
           {lifecycleError && <p className="error" role="alert">{lifecycleError}</p>}
           {archiveView && historyStatus === "loading" && <p role="status">Opening {pageTitle}…</p>}
           {archiveView && historyStatus === "error" && (
@@ -1093,7 +1239,7 @@ function App() {
           {area && <section className="area-projects" aria-labelledby="area-projects-title">
             <div className="area-projects-heading">
               <h2 id="area-projects-title">Projects</h2>
-              <button className="secondary" type="button" disabled={projectStatus !== "ready" || projectMoving || taskWriteBusy}
+              <button className="secondary" type="button" disabled={projectStatus !== "ready" || projectWorking || taskWriteBusy}
                 onClick={(event) => void openProjectEditor(null, area.id, event.currentTarget)}>New Project…</button>
             </div>
             {projectStatus === "loading" && <p role="status">Opening projects…</p>}

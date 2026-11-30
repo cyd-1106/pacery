@@ -125,7 +125,7 @@ fn summarize(connection: &Connection, path: &Path) -> Result<BackupSummary, &'st
             "NULL"
         };
         let project_column = if version >= PROJECT_SCHEMA_VERSION {
-            preview.projects = projects::read(connection, true)?.len();
+            preview.projects = projects::read_backup(connection, version)?.len();
             "project_id"
         } else {
             "NULL"
@@ -234,16 +234,17 @@ pub(crate) fn replace_tasks(
     };
     let project_column = if version >= PROJECT_SCHEMA_VERSION {
         let mut insert = transaction.prepare(
-            "INSERT INTO projects (id, title, notes, area_id, position, archived_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+            "INSERT INTO projects (id, title, notes, area_id, position, archived_at, paused) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
         )?;
-        for project in projects::read(&staged.connection, true)? {
+        for project in projects::read_backup(&staged.connection, version)? {
             insert.execute(params![
                 project.id,
                 project.title,
                 project.notes,
                 project.area_id,
                 project.position,
-                project.archived_at
+                project.archived_at,
+                project.paused
             ])?;
         }
         "project_id"
@@ -378,8 +379,8 @@ mod tests {
         source.pragma_update(None, "wal_autocheckpoint", 0).unwrap();
         source.execute_batch(
             r#"INSERT INTO areas (id, name, position) VALUES ('work', '工作', 4);
-                INSERT INTO projects (id, title, notes, position, area_id)
-                  VALUES ('project', '计划', 'note', 3, 'work');
+                INSERT INTO projects (id, title, notes, position, area_id, archived_at, paused)
+                  VALUES ('project', '计划', 'note', 3, 'work', 'archived', 1);
                 INSERT INTO tasks (rowid, id, title, checklist) VALUES
                   (2, 'a', '待办', '[{"id":"check","text":"复核","done":true}]'),
                   (25, 'b', 'Finished', '[]'), (42, 'c', 'Canceled', '[]'), (55, 'd', 'Trash', '[]');
@@ -448,15 +449,18 @@ mod tests {
             [], |row| Ok((row.get(0)?, row.get(1)?)),
         ).unwrap();
         assert_eq!(area, ("工作".to_owned(), 4));
-        let project: (String, String, i64) = restored
+        let project: (String, String, i64, String, bool) = restored
             .query_row(
-                "SELECT projects.notes, projects.area_id, projects.position FROM tasks
+                "SELECT projects.notes, projects.area_id, projects.position, projects.archived_at, projects.paused FROM tasks
              JOIN projects ON tasks.project_id = projects.id WHERE tasks.id = 'b'",
                 [],
-                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?, row.get(4)?)),
             )
             .unwrap();
-        assert_eq!(project, ("note".into(), "work".into(), 3));
+        assert_eq!(
+            project,
+            ("note".into(), "work".into(), 3, "archived".into(), true)
+        );
         let purged: String = saved
             .query_row("SELECT id FROM purged_task_ids", [], |row| row.get(0))
             .unwrap();
@@ -562,6 +566,30 @@ mod tests {
             )
             .unwrap();
         assert_eq!((area.as_str(), project), ("area", None));
+    }
+
+    #[test]
+    fn restores_version_nine_projects_as_unpaused_and_keeps_archive_state() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("version-nine.pacery-backup");
+        let previous = persistence::open(&path).unwrap();
+        previous.execute_batch(
+            "ALTER TABLE projects DROP COLUMN paused;
+             INSERT INTO projects (id,title,position,archived_at) VALUES ('project','Older',3,'archived');",
+        ).unwrap();
+        previous
+            .pragma_update(None, "user_version", PROJECT_SCHEMA_VERSION)
+            .unwrap();
+        seal(previous).unwrap();
+        let (staged, summary) = stage(&path).unwrap();
+        assert_eq!(summary.summary.projects, 1);
+        let mut live = persistence::open(&directory.path().join("live.sqlite3")).unwrap();
+        let transaction = live.transaction().unwrap();
+        replace_tasks(&transaction, &staged).unwrap();
+        transaction.commit().unwrap();
+        let projects = projects::read(&live, true).unwrap();
+        assert!(!projects[0].paused);
+        assert_eq!(projects[0].archived_at.as_deref(), Some("archived"));
     }
 
     #[test]

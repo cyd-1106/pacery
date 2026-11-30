@@ -5,7 +5,8 @@ use rusqlite::{Connection, TransactionBehavior};
 const APPLICATION_ID: i32 = 0x5041_4345;
 pub(crate) const AREA_SCHEMA_VERSION: i32 = 8;
 pub(crate) const PROJECT_SCHEMA_VERSION: i32 = 9;
-pub(crate) const SCHEMA_VERSION: i32 = PROJECT_SCHEMA_VERSION;
+pub(crate) const PROJECT_PAUSE_SCHEMA_VERSION: i32 = 10;
+pub(crate) const SCHEMA_VERSION: i32 = PROJECT_PAUSE_SCHEMA_VERSION;
 
 pub(crate) fn open(path: &Path) -> Result<Connection, Box<dyn std::error::Error>> {
     let mut connection = Connection::open(path)?;
@@ -103,6 +104,11 @@ pub(crate) fn open(path: &Path) -> Result<Connection, Box<dyn std::error::Error>
              ALTER TABLE tasks ADD COLUMN project_id TEXT REFERENCES projects(id) ON DELETE SET NULL
                  CHECK (project_id IS NULL OR area_id IS NULL);
              CREATE INDEX tasks_project_id ON tasks(project_id);",
+        )?;
+    }
+    if version < PROJECT_PAUSE_SCHEMA_VERSION {
+        migration.execute_batch(
+            "ALTER TABLE projects ADD COLUMN paused INTEGER NOT NULL DEFAULT 0 CHECK (paused IN (0, 1));",
         )?;
     }
     if version < SCHEMA_VERSION {

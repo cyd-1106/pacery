@@ -5,6 +5,7 @@ use uuid::Uuid;
 
 use crate::areas::{MoveDirection, adjacent_swap};
 use crate::inbox::{InboxStore, with_connection};
+use crate::persistence::PROJECT_PAUSE_SCHEMA_VERSION;
 
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -15,19 +16,33 @@ pub(crate) struct Project {
     pub(crate) area_id: Option<String>,
     pub(crate) position: i64,
     pub(crate) archived_at: Option<String>,
+    pub(crate) paused: bool,
 }
 
 pub(crate) fn read(
     connection: &Connection,
     include_archived: bool,
 ) -> rusqlite::Result<Vec<Project>> {
+    read_records(connection, include_archived, true)
+}
+
+pub(crate) fn read_backup(connection: &Connection, version: i32) -> rusqlite::Result<Vec<Project>> {
+    read_records(connection, true, version >= PROJECT_PAUSE_SCHEMA_VERSION)
+}
+
+fn read_records(
+    connection: &Connection,
+    include_archived: bool,
+    has_pause: bool,
+) -> rusqlite::Result<Vec<Project>> {
     let table = if include_archived {
         "projects"
     } else {
         "active_projects"
     };
+    let pause_column = if has_pause { "paused" } else { "0" };
     let mut statement = connection.prepare(&format!(
-        "SELECT id, title, notes, area_id, position, archived_at FROM {table} ORDER BY position, id",
+        "SELECT id, title, notes, area_id, position, archived_at, {pause_column} FROM {table} ORDER BY position, id",
     ))?;
     statement
         .query_map([], |row| {
@@ -38,6 +53,7 @@ pub(crate) fn read(
                 area_id: row.get(3)?,
                 position: row.get(4)?,
                 archived_at: row.get(5)?,
+                paused: row.get(6)?,
             })
         })?
         .collect()
@@ -141,6 +157,36 @@ async fn write(
     })
     .await
     .map_err(|_| error.into())
+}
+
+fn set_paused(connection: &Connection, id: &str, paused: bool) -> rusqlite::Result<()> {
+    let count = connection.execute(
+        "UPDATE projects SET paused = ?2 WHERE id = ?1 AND id IN (SELECT id FROM active_projects)",
+        params![id, paused],
+    )?;
+    if count == 1 {
+        Ok(())
+    } else {
+        Err(rusqlite::Error::QueryReturnedNoRows)
+    }
+}
+
+#[tauri::command]
+pub(crate) async fn set_project_paused(
+    store: State<'_, InboxStore>,
+    id: String,
+    paused: bool,
+) -> Result<Vec<Project>, String> {
+    write(
+        store,
+        move |connection| set_paused(connection, &id, paused),
+        if paused {
+            "Couldn’t pause the project. Try again."
+        } else {
+            "Couldn’t resume the project. Try again."
+        },
+    )
+    .await
 }
 
 #[tauri::command]

@@ -118,6 +118,7 @@ body { margin: 0; }
 .nav-count { margin-inline-start: auto; font-variant-numeric: tabular-nums; }
 .logbook-mark { border-width: 1px 1px 1px 3px; height: 12px; }
 .trash-mark { border-width: 2px 1px 1px; height: 11px; }
+.archive-mark { border-width: 3px 1px 1px; height: 11px; }
 
 .page {
   overflow: auto;
@@ -150,7 +151,8 @@ h1 {
 .area-projects p { color: var(--secondary); font-size: 14px; }
 .area-projects-heading { display: flex; flex-wrap: wrap; align-items: center; gap: 12px; justify-content: space-between; }
 .project-link {
-  display: block;
+  display: flex;
+  gap: 10px;
   padding: 10px 8px;
   border-bottom: 1px solid var(--rule);
   color: var(--ink);
@@ -159,6 +161,19 @@ h1 {
 .project-link:hover { background: var(--selection); }
 .project-parent { display: inline-block; margin-block-end: 12px; color: var(--secondary); overflow-wrap: anywhere; }
 .project-notes { white-space: pre-wrap; overflow-wrap: anywhere; margin-block: 0 24px; }
+.project-pause-label { margin-inline-start: auto; flex: none; font-size: 12px; }
+.project-link .project-pause-label, .project-pause-state { color: var(--secondary); }
+.project-pause-state { margin-block: -12px 16px; font-size: 14px; }
+.archive-section + .archive-section { margin-block-start: 24px; }
+.archive-section h2 { font: 21px/1.25 Georgia, "Songti SC", serif; }
+.archive-container-row { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding-block: 8px; }
+.archive-container-row div { min-width: 0; overflow-wrap: anywhere; }
+.archive-container-row .task-status { display: block; }
+.archive-container-row [aria-disabled="true"], .archive-dialog [aria-disabled="true"] { opacity: 0.65; cursor: default; }
+.archive-dialog h2, .archive-project-names { overflow-wrap: anywhere; }
+.archive-impact { display: grid; grid-template-columns: 1fr auto; gap: 8px; }
+.archive-impact dd { margin: 0; font-variant-numeric: tabular-nums; }
+.archive-project-names { padding-inline-start: 20px; color: var(--secondary); }
 .area-name-form { display: grid; gap: 10px; margin-block-start: 16px; }
 .area-name-form .error { margin: 0; }
 
