@@ -1,3 +1,5 @@
+use std::collections::HashSet;
+
 use rusqlite::{Connection, params};
 use serde::Deserialize;
 
@@ -65,6 +67,84 @@ impl Destination {
 pub(crate) struct MoveSource {
     pub(crate) id: String,
     pub(crate) from: Destination,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct Placement {
+    task_id: String,
+    side: PlacementSide,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+enum PlacementSide {
+    Before,
+    After,
+}
+
+pub(crate) fn ordered_ids(
+    connection: &Connection,
+    destination: &Destination,
+) -> rusqlite::Result<Vec<String>> {
+    let (area, project, heading) = destination.columns();
+    connection
+        .prepare(
+            "SELECT id FROM tasks WHERE area_id IS ?1 AND project_id IS ?2 AND heading_id IS ?3
+             AND status = 'pending' AND trashed_at IS NULL
+             ORDER BY coalesce(position, rowid) DESC, rowid DESC",
+        )?
+        .query_map(params![area, project, heading], |row| row.get(0))?
+        .collect()
+}
+
+pub(crate) fn insert(
+    connection: &Connection,
+    sources: &[MoveSource],
+    destination: &Destination,
+    placement: &Placement,
+    original: &[String],
+) -> rusqlite::Result<usize> {
+    if !destination.is_available(connection)? || ordered_ids(connection, destination)? != original {
+        return Err(rusqlite::Error::QueryReturnedNoRows);
+    }
+    for source in sources {
+        let current = Destination::read(connection, &source.id)?;
+        if current != *destination
+            && (current != source.from || !current.is_available(connection)?)
+        {
+            return Err(rusqlite::Error::QueryReturnedNoRows);
+        }
+    }
+    let moving: HashSet<_> = sources.iter().map(|source| source.id.as_str()).collect();
+    let mut ordered: Vec<_> = original
+        .iter()
+        .map(String::as_str)
+        .filter(|id| !moving.contains(id))
+        .collect();
+    let anchor = ordered
+        .iter()
+        .position(|id| *id == placement.task_id)
+        .ok_or(rusqlite::Error::QueryReturnedNoRows)?;
+    let index = anchor + usize::from(matches!(placement.side, PlacementSide::After));
+    ordered.splice(
+        index..index,
+        sources.iter().map(|source| source.id.as_str()),
+    );
+    if ordered == original {
+        return Ok(0);
+    }
+
+    let (area, project, heading) = destination.columns();
+    let mut update = connection.prepare(
+        "UPDATE tasks SET area_id = ?2, project_id = ?3, heading_id = ?4, position = ?5
+         WHERE id = ?1 AND (area_id IS NOT ?2 OR project_id IS NOT ?3 OR heading_id IS NOT ?4 OR position IS NOT ?5)",
+    )?;
+    for (index, id) in ordered.iter().enumerate() {
+        let position = -i64::try_from(index).map_err(|_| rusqlite::Error::InvalidQuery)?;
+        update.execute(params![id, area, project, heading, position])?;
+    }
+    Ok(sources.len())
 }
 
 pub(crate) fn apply(

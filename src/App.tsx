@@ -16,8 +16,8 @@ import { ProjectDialog } from "./ProjectDialog";
 import type { Project } from "./ProjectDialog";
 import { ProjectEndDialog } from "./ProjectEndDialog";
 import type { ProjectEndTarget } from "./ProjectEndDialog";
-import { destinationKey, TaskMoveDialog, useTaskDrag } from "./TaskMove";
-import type { Destination, MoveOption } from "./TaskMove";
+import { destinationKey, TaskDragPreview, TaskMoveDialog, useTaskDrag } from "./TaskMove";
+import type { Destination, MoveOption, Placement } from "./TaskMove";
 import { emptySelection, selectRow, selectionAfterRemoval, selectionAfterReplay } from "./selection";
 import "./App.css";
 
@@ -207,9 +207,9 @@ function App() {
       ];
     }),
   ];
-  const taskDrag = useTaskDrag<Task>((sources, key) => {
+  const taskDrag = useTaskDrag<Task>((sources, key, placement) => {
     const option = moveOptions.find(({ destination }) => destinationKey(destination) === key);
-    if (option) void moveTasks(sources, option).catch((reason) => {
+    if (option) void moveTasks(sources, option, placement).catch((reason) => {
       setLifecycleError(typeof reason === "string" ? reason : "Couldn’t move the tasks. Try again.");
       requestAnimationFrame(() => focusRow(sources[0].id));
     });
@@ -965,7 +965,7 @@ function App() {
     requestAnimationFrame(() => taskMoveTrigger.current?.focus());
   }
 
-  async function moveTasks(sources: Task[], option: MoveOption) {
+  async function moveTasks(sources: Task[], option: MoveOption, placement: Placement | null = null) {
     if (!canMoveTasks() || editDraft || !sources.length) return;
     lifecycleNow.current = true;
     setLifecycleBusy(true);
@@ -975,6 +975,7 @@ function App() {
       const { value, history } = await invoke<TaskWrite<{ moved: number; projection: TaskProjection }>>("move_tasks", {
         sources: sources.map((task) => ({ id: task.id, from: taskDestination(task) })),
         destination: option.destination,
+        placement,
         selection: selectionContext,
       });
       const activeTasks = applyTaskProjection(value.projection);
@@ -987,7 +988,8 @@ function App() {
       const next = selectionAfterReplay(selection, visibleIds, ordered.map(({ id }) => id), sources.map(({ id }) => id), null);
       setSelection(next);
       const subject = value.moved === 1 ? "Task" : `${value.moved} tasks`;
-      setAnnouncement(value.moved ? `${subject} moved to ${option.label}.` : "Tasks are already at that destination.");
+      setAnnouncement(value.moved ? `${subject} moved to ${option.label}.`
+        : placement ? "Tasks are already in that position." : "Tasks are already at that destination.");
       requestAnimationFrame(() => {
         const control = next.active ? document.getElementById(`edit-${next.active}`) : null;
         (control ?? input.current)?.focus();
@@ -1222,7 +1224,8 @@ function App() {
 
   function renderActiveTask(task: Task) {
     return (
-      <li key={task.id} data-selected={selection.ids.has(task.id)}>
+      <li key={task.id} data-selected={selection.ids.has(task.id)} data-move-row={task.id}
+        data-move-title={task.title} data-move-target={destinationKey(taskDestination(task))}>
         {task.id === editDraft?.id ? (
           <div className="task-editor">
             <form
@@ -1291,7 +1294,7 @@ function App() {
             onPointerDown={(event) => {
               if (!editDraft && canMoveTasks()) {
                 const sources = selection.ids.has(task.id) ? selectedTasks : [task];
-                taskDrag.start(event, sources);
+                taskDrag.start(event, sources, new Set(sources.map((source) => destinationKey(taskDestination(source)))));
               }
             }}
             onDoubleClick={(event) => {
@@ -1314,6 +1317,7 @@ function App() {
           taskDrag.suppressClick.current = false;
         }
       }}>
+      {taskDrag.preview && <TaskDragPreview preview={taskDrag.preview} options={moveOptions} />}
       <aside className="sidebar">
         <div className="wordmark">
           <span className="brand-mark" aria-hidden="true" />

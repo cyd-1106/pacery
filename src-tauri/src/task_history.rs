@@ -167,16 +167,18 @@ struct Entry {
     project: Option<ProjectChange>,
     deleted_heading: Option<Heading>,
     selection: Option<SelectionContext>,
+    moved_ids: Option<Vec<String>>,
 }
 
 impl Entry {
     fn response<T>(&self, projection: T) -> Replayed<T> {
         Replayed {
-            ids: self
-                .changes
-                .iter()
-                .map(|change| change.id.clone())
-                .collect(),
+            ids: self.moved_ids.clone().unwrap_or_else(|| {
+                self.changes
+                    .iter()
+                    .map(|change| change.id.clone())
+                    .collect()
+            }),
             selection: self.selection.clone(),
             project_id: self.project.as_ref().map(|change| change.id.clone()),
             projection,
@@ -221,6 +223,7 @@ struct ProjectChange {
 }
 
 enum RelatedChange<'a> {
+    TaskInsertion(&'a [String]),
     Project(&'a str),
     HeadingDeletion(&'a str),
 }
@@ -310,6 +313,23 @@ impl TaskHistory {
         )
     }
 
+    pub(crate) fn record_task_insertion<T>(
+        &mut self,
+        connection: &mut Connection,
+        ids: &[String],
+        moved_ids: &[String],
+        selection: Option<SelectionContext>,
+        apply: impl FnOnce(&Connection) -> rusqlite::Result<T>,
+    ) -> rusqlite::Result<WriteResult<T>> {
+        self.record_changes(
+            connection,
+            ids,
+            Some(RelatedChange::TaskInsertion(moved_ids)),
+            selection,
+            apply,
+        )
+    }
+
     fn record_changes<T>(
         &mut self,
         connection: &mut Connection,
@@ -366,6 +386,10 @@ impl TaskHistory {
                 project,
                 deleted_heading,
                 selection,
+                moved_ids: match related {
+                    Some(RelatedChange::TaskInsertion(ids)) => Some(ids.to_vec()),
+                    _ => None,
+                },
             });
             if self.entries.len() > LIMIT {
                 self.entries.pop_front();

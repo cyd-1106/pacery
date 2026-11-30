@@ -13,7 +13,7 @@ use crate::projects::{self, Project};
 use crate::task_history::{
     Direction, HistoryState, Replayed, SelectionContext, TaskHistory, WriteResult,
 };
-use crate::task_move::{self, Destination, MoveSource};
+use crate::task_move::{self, Destination, MoveSource, Placement};
 
 pub(crate) struct InboxStore(Arc<Mutex<Store>>);
 
@@ -646,19 +646,42 @@ fn apply_move(
     mut sources: Vec<MoveSource>,
     destination: &Destination,
     selection: Option<SelectionContext>,
+    placement: Option<&Placement>,
 ) -> rusqlite::Result<WriteResult<MoveResult>> {
     let mut seen = HashSet::with_capacity(sources.len());
     sources.retain(|source| seen.insert(source.id.clone()));
     let ids: Vec<_> = sources.iter().map(|source| source.id.clone()).collect();
-    store
-        .history
-        .record(&mut store.connection, &ids, selection, |connection| {
-            let moved = task_move::apply(connection, &sources, destination)?;
-            Ok(MoveResult {
-                moved,
-                projection: TaskProjection::read(connection, None)?,
-            })
+    let result = |connection: &Connection, moved| {
+        Ok(MoveResult {
+            moved,
+            projection: TaskProjection::read(connection, None)?,
         })
+    };
+    if let Some(placement) = placement {
+        let original = task_move::ordered_ids(&store.connection, destination)?;
+        let mut affected = ids.clone();
+        affected.extend(original.iter().filter(|id| !seen.contains(*id)).cloned());
+        store.history.record_task_insertion(
+            &mut store.connection,
+            &affected,
+            &ids,
+            selection,
+            |connection| {
+                let moved =
+                    task_move::insert(connection, &sources, destination, placement, &original)?;
+                result(connection, moved)
+            },
+        )
+    } else {
+        store
+            .history
+            .record(&mut store.connection, &ids, selection, |connection| {
+                result(
+                    connection,
+                    task_move::apply(connection, &sources, destination)?,
+                )
+            })
+    }
 }
 
 #[tauri::command]
@@ -667,9 +690,10 @@ pub(crate) async fn move_tasks(
     sources: Vec<MoveSource>,
     destination: Destination,
     selection: Option<SelectionContext>,
+    placement: Option<Placement>,
 ) -> Result<WriteResult<MoveResult>, String> {
     with_store(store, move |store| {
-        apply_move(store, sources, &destination, selection)
+        apply_move(store, sources, &destination, selection, placement.as_ref())
     })
     .await
     .map_err(|_| {
@@ -947,7 +971,8 @@ mod tests {
                     id: "other".into(),
                     heading_id: Some("first".into())
                 },
-                None
+                None,
+                None,
             )
             .is_err()
         );
@@ -955,7 +980,7 @@ mod tests {
             "CREATE TRIGGER fail_second_move BEFORE UPDATE OF heading_id ON tasks WHEN old.id='one'
              BEGIN SELECT RAISE(ABORT, 'second write failed'); END;",
         ).unwrap();
-        assert!(apply_move(&mut store, batch(), &destination, None).is_err());
+        assert!(apply_move(&mut store, batch(), &destination, None, None).is_err());
         assert_eq!(
             read_tasks(&store.connection)
                 .unwrap()
@@ -969,7 +994,7 @@ mod tests {
             .connection
             .execute_batch("DROP TRIGGER fail_second_move;")
             .unwrap();
-        let result = apply_move(&mut store, batch(), &destination, None).unwrap();
+        let result = apply_move(&mut store, batch(), &destination, None, None).unwrap();
         assert_eq!(result.value.moved, 2);
         let existing_order = |connection: &Connection| -> Vec<String> {
             read_active_tasks(connection, false)
@@ -983,7 +1008,7 @@ mod tests {
             existing_order(&store.connection),
             ["existing", "two", "one"]
         );
-        let retry = apply_move(&mut store, batch(), &destination, None).unwrap();
+        let retry = apply_move(&mut store, batch(), &destination, None, None).unwrap();
         assert_eq!(retry.value.moved, 0);
         assert_eq!(retry.history.revision, result.history.revision);
         assert!(
@@ -991,7 +1016,8 @@ mod tests {
                 &mut store,
                 batch(),
                 &Destination::Area { id: "area".into() },
-                None
+                None,
+                None,
             )
             .is_err()
         );
@@ -1036,7 +1062,7 @@ mod tests {
             id: "project".into(),
             heading_id: Some("second".into()),
         };
-        apply_move(&mut store, one(), &in_project, None).unwrap();
+        apply_move(&mut store, one(), &in_project, None, None).unwrap();
         apply_move(
             &mut store,
             vec![MoveSource {
@@ -1044,6 +1070,7 @@ mod tests {
                 from: in_project,
             }],
             &Destination::Area { id: "area".into() },
+            None,
             None,
         )
         .unwrap();
@@ -1059,6 +1086,153 @@ mod tests {
             )
             .unwrap();
         assert_eq!(row, (10, "area".into(), None, None));
+    }
+
+    #[test]
+    fn positioned_moves_keep_batch_order_replay_positions_and_update_progress() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("pacery.sqlite3");
+        let mut store = session(&path);
+        store.connection.execute_batch(
+            "INSERT INTO projects (id,title,position) VALUES ('project','Project',0);
+             INSERT INTO headings (id,project_id,title,position) VALUES ('heading','project','Section',0);
+             INSERT INTO tasks (rowid,id,title) VALUES (10,'one','One'),(20,'two','Two');
+             INSERT INTO tasks (rowid,id,title,project_id,heading_id) VALUES
+                (30,'lower','Lower','project','heading'),(40,'upper','Upper','project','heading');",
+        ).unwrap();
+        let destination = Destination::Project {
+            id: "project".into(),
+            heading_id: Some("heading".into()),
+        };
+        let batch = |from: &Destination| {
+            ["two", "one"]
+                .into_iter()
+                .map(|id| MoveSource {
+                    id: id.into(),
+                    from: from.clone(),
+                })
+                .collect()
+        };
+        let placement = |id: &str, side: &str| -> Placement {
+            serde_json::from_value(serde_json::json!({"taskId":id,"side":side})).unwrap()
+        };
+        let positions = |store: &Store| {
+            let mut statement = store.connection.prepare(
+                "SELECT id, position FROM tasks ORDER BY coalesce(position,rowid) DESC, rowid DESC"
+            ).unwrap();
+            statement
+                .query_map([], |row| {
+                    Ok((row.get::<_, String>(0)?, row.get::<_, Option<i64>>(1)?))
+                })
+                .unwrap()
+                .collect::<rusqlite::Result<Vec<_>>>()
+                .unwrap()
+        };
+        let progress = |projects: &[Project]| {
+            let progress = projects.first().unwrap().progress.as_ref().unwrap();
+            (progress.completed, progress.total)
+        };
+        let original = positions(&store);
+        assert!(
+            apply_move(
+                &mut store,
+                batch(&Destination::Inbox),
+                &destination,
+                None,
+                Some(&placement("two", "before"))
+            )
+            .is_err()
+        );
+        assert_eq!(positions(&store), original);
+        assert!(!store.history.state().can_undo);
+
+        store.connection.execute_batch(
+            "CREATE TRIGGER reject_anchor_position BEFORE UPDATE OF position ON tasks WHEN OLD.id='lower'
+             BEGIN SELECT RAISE(ABORT, 'anchor position write failed'); END;",
+        ).unwrap();
+        assert!(
+            apply_move(
+                &mut store,
+                batch(&Destination::Inbox),
+                &destination,
+                None,
+                Some(&placement("lower", "before")),
+            )
+            .is_err()
+        );
+        assert_eq!(positions(&store), original);
+        assert!(!store.history.state().can_undo);
+        store
+            .connection
+            .execute_batch("DROP TRIGGER reject_anchor_position")
+            .unwrap();
+
+        let inserted = apply_move(
+            &mut store,
+            batch(&Destination::Inbox),
+            &destination,
+            None,
+            Some(&placement("lower", "before")),
+        )
+        .unwrap();
+        assert_eq!(progress(&inserted.value.projection.projects), (0, 4));
+        let order =
+            |store: &Store| task_move::ordered_ids(&store.connection, &destination).unwrap();
+        assert_eq!(order(&store), ["upper", "two", "one", "lower"]);
+        let inserted_positions = positions(&store);
+        let replay = |store: &mut Store, direction, revision| {
+            store
+                .history
+                .replay(&mut store.connection, direction, revision, |_| Ok(()))
+                .unwrap()
+        };
+        let undone = replay(&mut store, Direction::Undo, inserted.history.revision);
+        assert_eq!(positions(&store), original);
+        assert_eq!(
+            serde_json::to_value(&undone.value).unwrap()["ids"],
+            serde_json::json!(["two", "one"])
+        );
+        replay(&mut store, Direction::Redo, undone.history.revision);
+        assert_eq!(positions(&store), inserted_positions);
+
+        let reordered = apply_move(
+            &mut store,
+            batch(&destination),
+            &destination,
+            None,
+            Some(&placement("lower", "after")),
+        )
+        .unwrap();
+        assert_eq!(order(&store), ["upper", "lower", "two", "one"]);
+        let retry = apply_move(
+            &mut store,
+            batch(&destination),
+            &destination,
+            None,
+            Some(&placement("lower", "after")),
+        )
+        .unwrap();
+        assert_eq!(retry.value.moved, 0);
+        assert_eq!(retry.history.revision, reordered.history.revision);
+
+        for (id, action, expected) in [
+            ("upper", TaskAction::Complete, (1, 4)),
+            ("lower", TaskAction::Cancel, (1, 3)),
+            ("two", TaskAction::Trash, (1, 2)),
+            ("two", TaskAction::RestoreFromTrash, (1, 3)),
+            ("upper", TaskAction::Trash, (0, 2)),
+            ("upper", TaskAction::RestoreFromTrash, (1, 3)),
+        ] {
+            let result = apply_task_batch(&mut store, vec![id.into()], action, None).unwrap();
+            assert_eq!(progress(&result.projects), expected);
+        }
+        drop(store);
+        let store = session(&path);
+        assert_eq!(order(&store), ["two", "one"]);
+        assert_eq!(
+            progress(&projects::read(&store.connection, false).unwrap()),
+            (1, 3)
+        );
     }
 
     #[test]

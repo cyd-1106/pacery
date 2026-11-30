@@ -80,25 +80,110 @@ export function TaskMoveDialog({ options, count, onClose, onMove }: DialogProps)
   );
 }
 
+export type Placement = { taskId: string; side: "before" | "after" };
+
+type DropTarget = {
+  element: HTMLElement;
+  key: string;
+  placement: Placement | null;
+  title: string | undefined;
+  reason: string | null;
+};
+
+type DragPreview = { x: number; y: number; count: number; target: DropTarget | null };
+type DragTask = { id: string };
+
 type Gesture<T> = {
   id: number;
   x: number;
   y: number;
   sources: T[];
+  ids: Set<string>;
+  destinations: Set<string>;
   active: boolean;
 };
 
-export function useTaskDrag<T>(onDrop: (sources: T[], target: string) => void) {
+function hitTest(under: Element | null, y: number, current: Gesture<DragTask>): DropTarget | null {
+  const element = under?.closest<HTMLElement>("[data-move-target]");
+  const key = element?.dataset.moveTarget;
+  if (!element || !key) return null;
+  const taskId = element.dataset.moveRow;
+  if (!taskId) return {
+    element, key, placement: null, title: undefined,
+    reason: current.destinations.size === 1 && current.destinations.has(key) ? "Already in this destination" : null,
+  };
+  const bounds = element.getBoundingClientRect();
+  const side = y < bounds.top + bounds.height / 2 ? "before" : "after";
+  return {
+    element, key, placement: { taskId, side }, title: element.dataset.moveTitle,
+    reason: current.ids.has(taskId) ? "This task is part of the drag" : null,
+  };
+}
+
+function scrollAtEdge(under: Element | null, y: number) {
+  const pane = under?.closest<HTMLElement>(".page, .sidebar");
+  if (!pane) return;
+  const { top, bottom } = pane.getBoundingClientRect();
+  const edge = Math.min(48, (bottom - top) / 2);
+  const distance = y < top + edge ? y - top - edge : Math.max(0, y - bottom + edge);
+  if (distance) pane.scrollTop += Math.sign(distance) * Math.ceil(Math.abs(distance) / 4);
+}
+
+export function TaskDragPreview({ preview, options }: { preview: DragPreview; options: MoveOption[] }) {
+  const { x, y, count, target } = preview;
+  const option = target && options.find(({ destination }) => destinationKey(destination) === target.key);
+  const reason = target?.reason ?? (option ? null : "Drop on a task or destination");
+
+  useEffect(() => {
+    if (!target || reason) return;
+    target.element.dataset.dropActive = target.placement?.side ?? "destination";
+    return () => { delete target.element.dataset.dropActive; };
+  }, [target, reason]);
+
+  return (
+    <div className="task-drag-preview" data-invalid={Boolean(reason)} aria-hidden="true"
+      style={{ left: Math.max(8, Math.min(x + 14, window.innerWidth - 272)),
+        top: y > window.innerHeight - 112 ? Math.max(8, y - 12) : Math.max(8, y + 14),
+        transform: y > window.innerHeight - 112 ? "translateY(-100%)" : undefined }}>
+      <strong>{count} {count === 1 ? "task" : "tasks"}</strong>
+      {option && <span>{option.label}</span>}
+      {reason ? <span>{reason}</span> : target?.placement && <span>
+        {target.placement.side === "before" ? "Before" : "After"} {target.title}
+      </span>}
+    </div>
+  );
+}
+
+export function useTaskDrag<T extends DragTask>(onDrop: (sources: T[], target: string, placement: Placement | null) => void) {
   const gesture = useRef<Gesture<T> | null>(null);
   const canceledPointer = useRef<number | null>(null);
   const suppressClick = useRef(false);
-  const [dragging, setDragging] = useState(false);
+  const [preview, setPreview] = useState<DragPreview | null>(null);
   const drop = useEffectEvent(onDrop);
 
   useEffect(() => {
+    let frame = 0;
     function clear() {
+      cancelAnimationFrame(frame);
       gesture.current = null;
-      setDragging(false);
+      setPreview(null);
+    }
+
+    function updatePreview() {
+      const current = gesture.current;
+      if (!current?.active) return;
+      const { x, y } = current;
+      const under = document.elementFromPoint(x, y);
+      scrollAtEdge(under, y);
+      const target = hitTest(document.elementFromPoint(x, y), y, current);
+      setPreview((previous) => {
+        if (previous?.x === x && previous.y === y && previous.target?.element === target?.element
+            && previous.target?.key === target?.key && previous.target?.title === target?.title
+            && previous.target?.placement?.side === target?.placement?.side
+            && previous.target?.reason === target?.reason) return previous;
+        return { x, y, target, count: current.sources.length };
+      });
+      frame = requestAnimationFrame(updatePreview);
     }
 
     function move(event: PointerEvent) {
@@ -108,10 +193,12 @@ export function useTaskDrag<T>(onDrop: (sources: T[], target: string) => void) {
         clear();
         return;
       }
+      if (!current.active && Math.hypot(event.clientX - current.x, event.clientY - current.y) < 7) return;
+      current.x = event.clientX;
+      current.y = event.clientY;
       if (!current.active) {
-        if (Math.hypot(event.clientX - current.x, event.clientY - current.y) < 7) return;
         current.active = true;
-        setDragging(true);
+        updatePreview();
       }
       event.preventDefault();
     }
@@ -128,9 +215,8 @@ export function useTaskDrag<T>(onDrop: (sources: T[], target: string) => void) {
       suppressClick.current = true;
       window.setTimeout(() => { suppressClick.current = false; }, 0);
       if (!current?.active) return;
-      const target = document.elementFromPoint(event.clientX, event.clientY)
-        ?.closest<HTMLElement>("[data-move-target]")?.dataset.moveTarget;
-      if (target) drop(current.sources, target);
+      const target = hitTest(document.elementFromPoint(event.clientX, event.clientY), event.clientY, current);
+      if (target && !target.reason) drop(current.sources, target.key, target.placement);
     }
 
     function cancel(event: PointerEvent) {
@@ -157,16 +243,20 @@ export function useTaskDrag<T>(onDrop: (sources: T[], target: string) => void) {
       window.removeEventListener("pointercancel", cancel);
       window.removeEventListener("blur", clear);
       window.removeEventListener("keydown", escape, true);
+      cancelAnimationFrame(frame);
       gesture.current = null;
     };
   }, []);
 
-  function start(event: ReactPointerEvent, sources: T[]) {
+  function start(event: ReactPointerEvent, sources: T[], destinations: Set<string>) {
     if (gesture.current || event.button !== 0 || !event.isPrimary || event.pointerType === "touch"
         || event.shiftKey || event.metaKey || event.ctrlKey || event.altKey) return;
     canceledPointer.current = null;
-    gesture.current = { id: event.pointerId, x: event.clientX, y: event.clientY, sources, active: false };
+    gesture.current = {
+      id: event.pointerId, x: event.clientX, y: event.clientY, sources, destinations,
+      ids: new Set(sources.map(({ id }) => id)), active: false,
+    };
   }
 
-  return { dragging, start, suppressClick };
+  return { dragging: preview !== null, preview, start, suppressClick };
 }
