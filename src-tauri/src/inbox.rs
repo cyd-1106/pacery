@@ -6,7 +6,25 @@ use serde::{Deserialize, Serialize};
 use tauri::State;
 use uuid::Uuid;
 
-pub(crate) struct InboxStore(pub Arc<Mutex<Connection>>);
+use crate::task_history::{
+    Direction, HistoryState, Replayed, SelectionContext, TaskHistory, WriteResult,
+};
+
+pub(crate) struct InboxStore(Arc<Mutex<Store>>);
+
+struct Store {
+    connection: Connection,
+    history: TaskHistory,
+}
+
+impl InboxStore {
+    pub(crate) fn new(connection: Connection) -> Self {
+        Self(Arc::new(Mutex::new(Store {
+            connection,
+            history: TaskHistory::default(),
+        })))
+    }
+}
 
 #[derive(Debug, Deserialize, PartialEq, Serialize)]
 pub(crate) struct ChecklistItem {
@@ -102,12 +120,12 @@ fn write_checklist(
 
 async fn with_store<T: Send + 'static>(
     store: State<'_, InboxStore>,
-    operation: impl FnOnce(&mut Connection) -> rusqlite::Result<T> + Send + 'static,
+    operation: impl FnOnce(&mut Store) -> rusqlite::Result<T> + Send + 'static,
 ) -> Result<T, String> {
     let store = Arc::clone(&store.0);
     tauri::async_runtime::spawn_blocking(move || {
-        let mut connection = store.lock().map_err(|_| "Inbox storage is unavailable")?;
-        operation(&mut connection).map_err(|error| {
+        let mut store = store.lock().map_err(|_| "Inbox storage is unavailable")?;
+        operation(&mut store).map_err(|error| {
             eprintln!("Inbox database operation failed: {error}");
             "Inbox storage is unavailable".to_owned()
         })
@@ -123,21 +141,18 @@ fn read_tasks(connection: &Connection) -> rusqlite::Result<Vec<Task>> {
     statement.query_map([], Task::read)?.collect()
 }
 
-fn capture(connection: &mut Connection, id: &str, title: &str) -> rusqlite::Result<Task> {
-    let transaction = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
-    transaction.execute(
+fn capture(connection: &Connection, id: &str, title: &str) -> rusqlite::Result<Task> {
+    connection.execute(
         "INSERT INTO tasks (id, title)
          SELECT ?1, ?2 WHERE NOT EXISTS (SELECT 1 FROM purged_task_ids WHERE id = ?1)
          ON CONFLICT(id) DO NOTHING",
         params![id, title],
     )?;
-    let task = transaction.query_row(
+    connection.query_row(
         "SELECT id, title, notes, status, ended_at, trashed_at, checklist FROM tasks WHERE id = ?1",
         [id],
         Task::read,
-    )?;
-    transaction.commit()?;
-    Ok(task)
+    )
 }
 
 fn edit(connection: &Connection, id: &str, title: &str, notes: &str) -> rusqlite::Result<Task> {
@@ -220,7 +235,11 @@ pub(crate) struct PurgeTarget {
     trashed_at: String,
 }
 
-fn purge(connection: &mut Connection, targets: &[PurgeTarget]) -> rusqlite::Result<()> {
+fn purge(
+    connection: &mut Connection,
+    targets: &[PurgeTarget],
+) -> rusqlite::Result<HashSet<String>> {
+    let mut removed = HashSet::new();
     let transaction = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
     for target in targets {
         let deleted = transaction.execute(
@@ -230,6 +249,7 @@ fn purge(connection: &mut Connection, targets: &[PurgeTarget]) -> rusqlite::Resu
         if deleted == 1 {
             // Keep only the opaque ID so a delayed capture reply cannot recreate this task.
             transaction.execute("INSERT INTO purged_task_ids (id) VALUES (?1)", [&target.id])?;
+            removed.insert(target.id.clone());
         } else {
             let already_purged: bool = transaction.query_row(
                 "SELECT EXISTS(SELECT 1 FROM purged_task_ids WHERE id = ?1)",
@@ -241,7 +261,8 @@ fn purge(connection: &mut Connection, targets: &[PurgeTarget]) -> rusqlite::Resu
             }
         }
     }
-    transaction.commit()
+    transaction.commit()?;
+    Ok(removed)
 }
 
 fn task_title(title: &str) -> Result<String, String> {
@@ -254,7 +275,7 @@ fn task_title(title: &str) -> Result<String, String> {
 
 #[tauri::command]
 pub(crate) async fn list_inbox(store: State<'_, InboxStore>) -> Result<Vec<Task>, String> {
-    with_store(store, |connection| read_tasks(connection)).await
+    with_store(store, |store| read_tasks(&store.connection)).await
 }
 
 #[tauri::command]
@@ -262,12 +283,21 @@ pub(crate) async fn capture_task(
     store: State<'_, InboxStore>,
     request_id: String,
     title: String,
-) -> Result<Task, String> {
+    selection: Option<SelectionContext>,
+) -> Result<WriteResult<Task>, String> {
     let id = Uuid::parse_str(&request_id)
         .map_err(|_| "Invalid task capture request")?
         .to_string();
     let title = task_title(&title)?;
-    with_store(store, move |connection| capture(connection, &id, &title)).await
+    with_store(store, move |store| {
+        store.history.record(
+            &mut store.connection,
+            std::slice::from_ref(&id),
+            selection,
+            |connection| capture(connection, &id, &title),
+        )
+    })
+    .await
 }
 
 #[tauri::command]
@@ -276,10 +306,16 @@ pub(crate) async fn edit_task(
     id: String,
     title: String,
     notes: String,
-) -> Result<Task, String> {
+    selection: Option<SelectionContext>,
+) -> Result<WriteResult<Task>, String> {
     let title = task_title(&title)?;
-    with_store(store, move |connection| {
-        edit(connection, &id, &title, &notes)
+    with_store(store, move |store| {
+        store.history.record(
+            &mut store.connection,
+            std::slice::from_ref(&id),
+            selection,
+            |connection| edit(connection, &id, &title, &notes),
+        )
     })
     .await
 }
@@ -292,26 +328,27 @@ pub(crate) async fn save_task_checklist(
     mut items: Vec<ChecklistItem>,
 ) -> Result<Task, String> {
     validate_checklist(&mut items)?;
-    with_store(store, move |connection| {
-        write_checklist(connection, &id, &expected, &items)
+    with_store(store, move |store| {
+        write_checklist(&mut store.connection, &id, &expected, &items)
     })
     .await
 }
 
 fn apply_task_batch(
-    connection: &mut Connection,
-    ids: &[String],
+    store: &mut Store,
+    mut ids: Vec<String>,
     action: TaskAction,
-) -> rusqlite::Result<Vec<Task>> {
-    let transaction = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    selection: Option<SelectionContext>,
+) -> rusqlite::Result<WriteResult<Vec<Task>>> {
     let mut seen = HashSet::with_capacity(ids.len());
-    let tasks = ids
-        .iter()
-        .filter(|id| seen.insert(id.as_str()))
-        .map(|id| apply_task_action(&transaction, id, action))
-        .collect::<rusqlite::Result<Vec<_>>>()?;
-    transaction.commit()?;
-    Ok(tasks)
+    ids.retain(|id| seen.insert(id.clone()));
+    store
+        .history
+        .record(&mut store.connection, &ids, selection, |connection| {
+            ids.iter()
+                .map(|id| apply_task_action(connection, id, action))
+                .collect()
+        })
 }
 
 #[tauri::command]
@@ -319,29 +356,85 @@ pub(crate) async fn change_tasks(
     store: State<'_, InboxStore>,
     ids: Vec<String>,
     action: TaskAction,
-) -> Result<Vec<Task>, String> {
-    with_store(store, move |connection| {
-        apply_task_batch(connection, &ids, action)
+    selection: Option<SelectionContext>,
+) -> Result<WriteResult<Vec<Task>>, String> {
+    with_store(store, move |store| {
+        apply_task_batch(store, ids, action, selection)
+    })
+    .await
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) enum Archive {
+    Logbook,
+    Trash,
+}
+
+#[derive(Serialize)]
+pub(crate) struct TaskProjection {
+    inbox: Vec<Task>,
+    archive: Option<Vec<Task>>,
+}
+
+#[tauri::command]
+pub(crate) async fn task_history_state(
+    store: State<'_, InboxStore>,
+) -> Result<HistoryState, String> {
+    with_store(store, |store| Ok(store.history.state())).await
+}
+
+#[tauri::command]
+pub(crate) async fn replay_task_history(
+    store: State<'_, InboxStore>,
+    direction: Direction,
+    revision: u64,
+    archive: Option<Archive>,
+) -> Result<WriteResult<Replayed<TaskProjection>>, String> {
+    with_store(store, move |store| {
+        store
+            .history
+            .replay(&mut store.connection, direction, revision, |connection| {
+                let archive = match archive {
+                    Some(Archive::Logbook) => Some(read_history(connection)?),
+                    Some(Archive::Trash) => Some(read_trash(connection)?),
+                    None => None,
+                };
+                Ok(TaskProjection {
+                    inbox: read_tasks(connection)?,
+                    archive,
+                })
+            })
     })
     .await
 }
 
 #[tauri::command]
 pub(crate) async fn list_task_history(store: State<'_, InboxStore>) -> Result<Vec<Task>, String> {
-    with_store(store, |connection| read_history(connection)).await
+    with_store(store, |store| read_history(&store.connection)).await
 }
 
 #[tauri::command]
 pub(crate) async fn list_trash(store: State<'_, InboxStore>) -> Result<Vec<Task>, String> {
-    with_store(store, |connection| read_trash(connection)).await
+    with_store(store, |store| read_trash(&store.connection)).await
+}
+
+fn apply_purge(store: &mut Store, targets: &[PurgeTarget]) -> rusqlite::Result<()> {
+    let removed = purge(&mut store.connection, targets)?;
+    store.history.forget_purged(removed);
+    Ok(())
 }
 
 #[tauri::command]
 pub(crate) async fn purge_trashed_tasks(
     store: State<'_, InboxStore>,
     targets: Vec<PurgeTarget>,
-) -> Result<(), String> {
-    with_store(store, move |connection| purge(connection, &targets)).await
+) -> Result<HistoryState, String> {
+    with_store(store, move |store| {
+        apply_purge(store, &targets)?;
+        Ok(store.history.state())
+    })
+    .await
 }
 
 #[cfg(test)]
@@ -353,14 +446,14 @@ mod tests {
     fn repeated_capture_preserves_one_task_after_restart() {
         let directory = tempfile::tempdir().unwrap();
         let path = directory.path().join("pacery.sqlite3");
-        let mut store = persistence::open(&path).unwrap();
+        let store = persistence::open(&path).unwrap();
         assert!(read_tasks(&store).unwrap().is_empty());
-        capture(&mut store, "first", "寄样品").unwrap();
-        capture(&mut store, "second", "Review notes").unwrap();
+        capture(&store, "first", "寄样品").unwrap();
+        capture(&store, "second", "Review notes").unwrap();
         drop(store);
 
-        let mut reopened = persistence::open(&path).unwrap();
-        let retry = capture(&mut reopened, "first", "寄样品").unwrap();
+        let reopened = persistence::open(&path).unwrap();
+        let retry = capture(&reopened, "first", "寄样品").unwrap();
         assert_eq!(
             (retry.id.as_str(), retry.title.as_str()),
             ("first", "寄样品")
@@ -374,14 +467,14 @@ mod tests {
     #[test]
     fn failed_write_leaves_no_row_and_can_be_retried() {
         let directory = tempfile::tempdir().unwrap();
-        let mut store = persistence::open(&directory.path().join("pacery.sqlite3")).unwrap();
+        let store = persistence::open(&directory.path().join("pacery.sqlite3")).unwrap();
         store
             .execute_batch("CREATE TRIGGER reject_capture BEFORE INSERT ON tasks BEGIN SELECT RAISE(ABORT, 'test failure'); END;")
             .unwrap();
-        assert!(capture(&mut store, "first", "Capture").is_err());
+        assert!(capture(&store, "first", "Capture").is_err());
         assert!(read_tasks(&store).unwrap().is_empty());
         store.execute_batch("DROP TRIGGER reject_capture;").unwrap();
-        capture(&mut store, "first", "Capture").unwrap();
+        capture(&store, "first", "Capture").unwrap();
         assert_eq!(read_tasks(&store).unwrap().len(), 1);
     }
 
@@ -389,9 +482,9 @@ mod tests {
     fn edits_title_and_multiline_notes_without_moving_the_task() {
         let directory = tempfile::tempdir().unwrap();
         let path = directory.path().join("pacery.sqlite3");
-        let mut store = persistence::open(&path).unwrap();
-        capture(&mut store, "first", "Draft").unwrap();
-        capture(&mut store, "second", "Newer capture").unwrap();
+        let store = persistence::open(&path).unwrap();
+        capture(&store, "first", "Draft").unwrap();
+        capture(&store, "second", "Newer capture").unwrap();
 
         let notes = "第一行\nSecond line\nhttps://example.com";
         edit(&store, "first", "新标题", notes).unwrap();
@@ -415,16 +508,16 @@ mod tests {
     fn distinguishes_completion_cancellation_and_restoration() {
         let directory = tempfile::tempdir().unwrap();
         let path = directory.path().join("pacery.sqlite3");
-        let mut store = persistence::open(&path).unwrap();
-        capture(&mut store, "first", "Complete this").unwrap();
-        capture(&mut store, "second", "Cancel this").unwrap();
+        let store = persistence::open(&path).unwrap();
+        capture(&store, "first", "Complete this").unwrap();
+        capture(&store, "second", "Cancel this").unwrap();
 
         let finished = apply_task_action(&store, "first", TaskAction::Complete).unwrap();
         let retried = apply_task_action(&store, "first", TaskAction::Complete).unwrap();
         assert_eq!(finished.status, "completed");
         assert!(finished.ended_at.is_some());
         assert_eq!(finished.ended_at, retried.ended_at);
-        let original_capture = capture(&mut store, "first", "Complete this").unwrap();
+        let original_capture = capture(&store, "first", "Complete this").unwrap();
         assert_eq!(original_capture.status, "completed");
         assert!(apply_task_action(&store, "first", TaskAction::Cancel).is_err());
         apply_task_action(&store, "second", TaskAction::Cancel).unwrap();
@@ -453,9 +546,9 @@ mod tests {
     fn trash_restores_original_order_and_lifecycle_after_restart() {
         let directory = tempfile::tempdir().unwrap();
         let path = directory.path().join("pacery.sqlite3");
-        let mut store = persistence::open(&path).unwrap();
+        let store = persistence::open(&path).unwrap();
         for id in ["a", "b", "c", "finished"] {
-            capture(&mut store, id, id).unwrap();
+            capture(&store, id, id).unwrap();
         }
         edit(&store, "b", "b", "Keep this note").unwrap();
         let finished = apply_task_action(&store, "finished", TaskAction::Complete).unwrap();
@@ -495,11 +588,12 @@ mod tests {
     fn batch_rolls_back_when_the_second_task_write_fails() {
         let directory = tempfile::tempdir().unwrap();
         let path = directory.path().join("pacery.sqlite3");
-        let mut store = persistence::open(&path).unwrap();
+        let mut store = session(&path);
         for id in ["first", "second", "untargeted"] {
-            capture(&mut store, id, id).unwrap();
+            capture(&store.connection, id, id).unwrap();
         }
         store
+            .connection
             .execute_batch(
                 "CREATE TRIGGER refuse_second_write
                  BEFORE UPDATE OF trashed_at ON tasks
@@ -508,19 +602,24 @@ mod tests {
             )
             .unwrap();
 
-        let ids = ["first", "first", "second"].map(str::to_owned);
-        let error = apply_task_batch(&mut store, &ids, TaskAction::Trash)
+        let ids = Vec::from(["first", "first", "second"].map(str::to_owned));
+        let error = apply_task_batch(&mut store, ids.clone(), TaskAction::Trash, None)
             .err()
             .unwrap();
         assert!(error.to_string().contains("injected write failure"));
-        assert!(read_trash(&store).unwrap().is_empty());
-        assert_eq!(read_tasks(&store).unwrap().len(), 3);
+        assert!(read_trash(&store.connection).unwrap().is_empty());
+        assert_eq!(read_tasks(&store.connection).unwrap().len(), 3);
 
         store
+            .connection
             .execute_batch("DROP TRIGGER refuse_second_write")
             .unwrap();
-        let trashed = apply_task_batch(&mut store, &ids, TaskAction::Trash).unwrap();
-        let replay = apply_task_batch(&mut store, &ids, TaskAction::Trash).unwrap();
+        let trashed = apply_task_batch(&mut store, ids.clone(), TaskAction::Trash, None)
+            .unwrap()
+            .value;
+        let replay = apply_task_batch(&mut store, ids.clone(), TaskAction::Trash, None)
+            .unwrap()
+            .value;
         assert_eq!(
             trashed
                 .iter()
@@ -530,14 +629,14 @@ mod tests {
         );
         assert_eq!(trashed[0].trashed_at, replay[0].trashed_at);
         assert_eq!(trashed[1].trashed_at, replay[1].trashed_at);
-        assert_eq!(read_tasks(&store).unwrap()[0].id, "untargeted");
+        assert_eq!(read_tasks(&store.connection).unwrap()[0].id, "untargeted");
 
         drop(store);
-        let mut store = persistence::open(&path).unwrap();
-        assert_eq!(read_trash(&store).unwrap().len(), 2);
-        apply_task_batch(&mut store, &ids, TaskAction::RestoreFromTrash).unwrap();
+        let mut store = session(&path);
+        assert_eq!(read_trash(&store.connection).unwrap().len(), 2);
+        apply_task_batch(&mut store, ids, TaskAction::RestoreFromTrash, None).unwrap();
         assert_eq!(
-            read_tasks(&store)
+            read_tasks(&store.connection)
                 .unwrap()
                 .iter()
                 .map(|task| task.id.as_str())
@@ -546,13 +645,270 @@ mod tests {
         );
     }
 
+    fn session(path: &std::path::Path) -> Store {
+        Store {
+            connection: persistence::open(path).unwrap(),
+            history: TaskHistory::default(),
+        }
+    }
+
+    fn record_capture(store: &mut Store, id: &str) -> rusqlite::Result<WriteResult<Task>> {
+        store.history.record(
+            &mut store.connection,
+            &[id.to_owned()],
+            None,
+            |connection| capture(connection, id, id),
+        )
+    }
+
+    #[test]
+    fn history_retains_100_actions_and_only_a_new_write_clears_redo() {
+        let directory = tempfile::tempdir().unwrap();
+        let mut store = session(&directory.path().join("pacery.sqlite3"));
+        capture(&store.connection, "task", "0").unwrap();
+        let ids = ["task".to_owned()];
+        for number in 1..=101 {
+            store
+                .history
+                .record(&mut store.connection, &ids, None, |connection| {
+                    edit(connection, "task", &number.to_string(), "")
+                })
+                .unwrap();
+        }
+
+        for number in (1..=100).rev() {
+            let revision = store.history.state().revision;
+            let undo = store
+                .history
+                .replay(&mut store.connection, Direction::Undo, revision, |_| Ok(()))
+                .unwrap();
+            assert_eq!(undo.history.can_undo, number > 1);
+            assert_eq!(
+                read_tasks(&store.connection).unwrap()[0].title,
+                number.to_string()
+            );
+        }
+        assert!(store.history.state().can_redo);
+        let revision = store.history.state().revision;
+        let no_op = store
+            .history
+            .record(&mut store.connection, &ids, None, |connection| {
+                edit(connection, "task", "1", "")
+            })
+            .unwrap()
+            .history;
+        assert_eq!(no_op.revision, revision);
+        assert!(no_op.can_redo);
+        assert!(
+            store
+                .history
+                .record(&mut store.connection, &ids, None, |connection| {
+                    edit(connection, "missing", "Failure", "")
+                })
+                .is_err()
+        );
+        assert_eq!(store.history.state().revision, revision);
+
+        for number in 2..=101 {
+            let revision = store.history.state().revision;
+            let redo = store
+                .history
+                .replay(&mut store.connection, Direction::Redo, revision, |_| Ok(()))
+                .unwrap();
+            assert_eq!(redo.history.can_redo, number < 101);
+            assert_eq!(
+                read_tasks(&store.connection).unwrap()[0].title,
+                number.to_string()
+            );
+        }
+        let revision = store.history.state().revision;
+        store
+            .history
+            .replay(&mut store.connection, Direction::Undo, revision, |_| Ok(()))
+            .unwrap();
+        let new_write = store
+            .history
+            .record(&mut store.connection, &ids, None, |connection| {
+                edit(connection, "task", "New branch", "备注")
+            })
+            .unwrap()
+            .history;
+        assert!(new_write.can_undo);
+        assert!(!new_write.can_redo);
+    }
+
+    #[test]
+    fn batch_replay_rolls_back_and_preserves_order_timestamps_and_retry() {
+        let directory = tempfile::tempdir().unwrap();
+        let mut store = session(&directory.path().join("pacery.sqlite3"));
+        for id in ["first", "second", "untargeted"] {
+            record_capture(&mut store, id).unwrap();
+        }
+        let ids = Vec::from(["first", "second"].map(str::to_owned));
+        let finished = apply_task_batch(&mut store, ids, TaskAction::Complete, None).unwrap();
+        store
+            .connection
+            .execute_batch(
+                "CREATE TRIGGER reject_second_undo BEFORE UPDATE OF status ON tasks
+             WHEN OLD.id = 'second' AND NEW.status = 'pending'
+             BEGIN SELECT RAISE(ABORT, 'undo write failed'); END;",
+            )
+            .unwrap();
+
+        let revision = finished.history.revision;
+        let result =
+            store
+                .history
+                .replay(&mut store.connection, Direction::Undo, revision, read_tasks);
+        assert!(
+            result
+                .err()
+                .unwrap()
+                .to_string()
+                .contains("undo write failed")
+        );
+        assert_eq!(read_tasks(&store.connection).unwrap().len(), 1);
+        assert_eq!(read_history(&store.connection).unwrap().len(), 2);
+        assert_eq!(store.history.state().revision, revision);
+        assert!(!store.history.state().can_redo);
+
+        store
+            .connection
+            .execute_batch("DROP TRIGGER reject_second_undo")
+            .unwrap();
+        let undo = store
+            .history
+            .replay(&mut store.connection, Direction::Undo, revision, read_tasks)
+            .unwrap();
+        let retry = store
+            .history
+            .replay(&mut store.connection, Direction::Undo, revision, read_tasks)
+            .unwrap();
+        assert_eq!(undo.history.revision, retry.history.revision);
+        let inbox = read_tasks(&store.connection).unwrap();
+        assert_eq!(
+            inbox
+                .iter()
+                .map(|task| task.id.as_str())
+                .collect::<Vec<_>>(),
+            ["untargeted", "second", "first"]
+        );
+        store
+            .history
+            .replay(
+                &mut store.connection,
+                Direction::Redo,
+                undo.history.revision,
+                read_history,
+            )
+            .unwrap();
+        let history = read_history(&store.connection).unwrap();
+        assert_eq!(history[0].ended_at, finished.value[1].ended_at);
+        assert_eq!(history[1].ended_at, finished.value[0].ended_at);
+    }
+
+    #[test]
+    fn capture_replay_preserves_checklist_and_deduplicates_after_restart() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("pacery.sqlite3");
+        let mut store = session(&path);
+        let capture = record_capture(&mut store, "task").unwrap();
+        let item = ChecklistItem {
+            id: Uuid::nil().to_string(),
+            text: "寄样品".into(),
+            done: true,
+        };
+        write_checklist(&mut store.connection, "task", &[], &[item]).unwrap();
+        let undo = store
+            .history
+            .replay(
+                &mut store.connection,
+                Direction::Undo,
+                capture.history.revision,
+                read_tasks,
+            )
+            .unwrap();
+        assert!(read_tasks(&store.connection).unwrap().is_empty());
+        assert!(record_capture(&mut store, "task").is_err());
+        let redo = store
+            .history
+            .replay(
+                &mut store.connection,
+                Direction::Redo,
+                undo.history.revision,
+                read_tasks,
+            )
+            .unwrap();
+        let restored = read_tasks(&store.connection).unwrap();
+        assert_eq!(restored[0].checklist[0].text, "寄样品");
+        assert!(restored[0].checklist[0].done);
+        store
+            .history
+            .replay(
+                &mut store.connection,
+                Direction::Undo,
+                redo.history.revision,
+                read_tasks,
+            )
+            .unwrap();
+        drop(store);
+        let mut reopened = session(&path);
+        assert!(!reopened.history.state().can_undo);
+        assert!(!reopened.history.state().can_redo);
+        assert!(read_tasks(&reopened.connection).unwrap().is_empty());
+        assert!(record_capture(&mut reopened, "task").is_err());
+    }
+
+    #[test]
+    fn permanent_purge_forgets_dependent_history_and_keeps_independent_actions() {
+        let directory = tempfile::tempdir().unwrap();
+        let mut store = session(&directory.path().join("pacery.sqlite3"));
+        for id in ["first", "second", "untargeted", "redo_candidate"] {
+            record_capture(&mut store, id).unwrap();
+        }
+        let revision = store.history.state().revision;
+        store
+            .history
+            .replay(&mut store.connection, Direction::Undo, revision, |_| Ok(()))
+            .unwrap();
+        let ids = Vec::from(["first", "second"].map(str::to_owned));
+        let trashed = apply_task_batch(&mut store, ids, TaskAction::Trash, None).unwrap();
+        let target = PurgeTarget {
+            id: "first".into(),
+            trashed_at: trashed.value[0].trashed_at.clone().unwrap(),
+        };
+        record_capture(&mut store, "later").unwrap();
+        let revision = store.history.state().revision;
+        let undo = store
+            .history
+            .replay(&mut store.connection, Direction::Undo, revision, |_| Ok(()))
+            .unwrap();
+        assert!(undo.history.can_redo);
+        apply_purge(&mut store, &[target]).unwrap();
+        let history = store.history.state();
+        assert!(!history.can_redo);
+        let undo = store
+            .history
+            .replay(
+                &mut store.connection,
+                Direction::Undo,
+                history.revision,
+                |_| Ok(()),
+            )
+            .unwrap();
+        assert!(!undo.history.can_undo);
+        assert_eq!(read_trash(&store.connection).unwrap()[0].id, "second");
+        assert!(read_tasks(&store.connection).unwrap().is_empty());
+        assert!(record_capture(&mut store, "first").is_err());
+    }
+
     #[test]
     fn purge_is_atomic_for_the_confirmed_trash_snapshot() {
         let directory = tempfile::tempdir().unwrap();
         let path = directory.path().join("pacery.sqlite3");
         let mut store = persistence::open(&path).unwrap();
         for id in ["first", "second", "untargeted"] {
-            capture(&mut store, id, id).unwrap();
+            capture(&store, id, id).unwrap();
         }
         let targets: Vec<_> = ["first", "second"]
             .iter()
@@ -576,7 +932,7 @@ mod tests {
         drop(store);
         let mut store = persistence::open(&path).unwrap();
         purge(&mut store, &targets[..1]).unwrap();
-        assert!(capture(&mut store, "first", "Replay cannot restore this").is_err());
+        assert!(capture(&store, "first", "Replay cannot restore this").is_err());
         assert!(set_trashed(&store, "first", false).is_err());
         assert_eq!(read_trash(&store).unwrap()[0].id, "untargeted");
     }
@@ -586,7 +942,7 @@ mod tests {
         let directory = tempfile::tempdir().unwrap();
         let path = directory.path().join("pacery.sqlite3");
         let mut store = persistence::open(&path).unwrap();
-        capture(&mut store, "task", "Task").unwrap();
+        capture(&store, "task", "Task").unwrap();
         let mut items = vec![
             ChecklistItem {
                 id: "019a0000-0000-7000-8000-000000000001".into(),

@@ -1,19 +1,37 @@
-use std::sync::{Arc, Mutex};
-
 use tauri::Manager;
 
 mod inbox;
 mod persistence;
+mod task_history;
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
-    tauri::Builder::default()
+    let builder = tauri::Builder::default();
+    #[cfg(target_os = "macos")]
+    let builder = builder.menu(history_menu).on_menu_event(|app, event| {
+        use tauri::{Emitter, EventTarget};
+
+        let direction = match event.id().as_ref() {
+            "task-undo" => "undo",
+            "task-redo" => "redo",
+            _ => return,
+        };
+        if let Err(error) = app.emit_to(
+            EventTarget::webview_window("main"),
+            "task-history-menu",
+            direction,
+        ) {
+            eprintln!("Could not forward the Edit menu action: {error}");
+        }
+    });
+
+    builder
         .plugin(tauri_plugin_opener::init())
         .setup(|app| {
             let directory = app.path().app_data_dir()?;
             std::fs::create_dir_all(&directory)?;
             let connection = persistence::open(&directory.join("pacery.sqlite3"))?;
-            app.manage(inbox::InboxStore(Arc::new(Mutex::new(connection))));
+            app.manage(inbox::InboxStore::new(connection));
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
@@ -24,8 +42,36 @@ pub fn run() {
             inbox::change_tasks,
             inbox::list_task_history,
             inbox::list_trash,
-            inbox::purge_trashed_tasks
+            inbox::purge_trashed_tasks,
+            inbox::task_history_state,
+            inbox::replay_task_history
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");
+}
+
+#[cfg(target_os = "macos")]
+fn history_menu(app: &tauri::AppHandle) -> tauri::Result<tauri::menu::Menu<tauri::Wry>> {
+    use tauri::menu::{Menu, MenuItem, MenuItemKind};
+
+    let menu = Menu::default(app)?;
+    for item in menu.items()? {
+        let MenuItemKind::Submenu(edit) = item else {
+            continue;
+        };
+        if edit.text()? != "Edit" {
+            continue;
+        }
+
+        // Tauri's default Edit menu starts with native Undo and Redo. Route their
+        // shortcuts through the webview so the focused control owns the action.
+        edit.remove_at(0)?;
+        edit.remove_at(0)?;
+        edit.prepend_items(&[
+            &MenuItem::with_id(app, "task-undo", "Undo", true, Some("Cmd+Z"))?,
+            &MenuItem::with_id(app, "task-redo", "Redo", true, Some("Cmd+Shift+Z"))?,
+        ])?;
+        break;
+    }
+    Ok(menu)
 }

@@ -1,0 +1,303 @@
+use std::collections::{HashSet, VecDeque};
+
+use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
+use serde::{Deserialize, Serialize};
+
+const LIMIT: usize = 100;
+
+#[derive(Clone, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct SelectionContext {
+    view: String,
+    ids: Vec<String>,
+    anchor: Option<String>,
+    active: Option<String>,
+}
+
+#[derive(Clone, Copy, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub(crate) enum Direction {
+    Undo,
+    Redo,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct HistoryState {
+    pub(crate) revision: u64,
+    pub(crate) can_undo: bool,
+    pub(crate) can_redo: bool,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct WriteResult<T> {
+    pub(crate) value: T,
+    pub(crate) history: HistoryState,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct Replayed<T> {
+    ids: Vec<String>,
+    selection: Option<SelectionContext>,
+    projection: T,
+}
+
+#[derive(Clone, PartialEq)]
+struct RowState {
+    rowid: i64,
+    created_at: String,
+    title: String,
+    notes: String,
+    status: String,
+    ended_at: Option<String>,
+    trashed_at: Option<String>,
+}
+
+impl RowState {
+    fn read(connection: &Connection, id: &str) -> rusqlite::Result<Option<Self>> {
+        connection
+            .query_row(
+                "SELECT rowid, created_at, title, notes, status, ended_at, trashed_at
+                 FROM tasks WHERE id = ?1",
+                [id],
+                |row| {
+                    Ok(Self {
+                        rowid: row.get(0)?,
+                        created_at: row.get(1)?,
+                        title: row.get(2)?,
+                        notes: row.get(3)?,
+                        status: row.get(4)?,
+                        ended_at: row.get(5)?,
+                        trashed_at: row.get(6)?,
+                    })
+                },
+            )
+            .optional()
+    }
+}
+
+#[derive(Clone)]
+struct Change {
+    id: String,
+    before: Option<RowState>,
+    after: Option<RowState>,
+    checklist_on_removal: Option<String>,
+}
+
+impl Change {
+    fn replay(&mut self, connection: &Connection, direction: Direction) -> rusqlite::Result<()> {
+        let (expected, target) = match direction {
+            Direction::Undo => (&self.after, &self.before),
+            Direction::Redo => (&self.before, &self.after),
+        };
+        if RowState::read(connection, &self.id)? != *expected {
+            return Err(rusqlite::Error::QueryReturnedNoRows);
+        }
+        match (expected, target) {
+            (Some(_), Some(row)) => {
+                let updated = connection.execute(
+                    "UPDATE tasks SET title = ?2, notes = ?3, status = ?4, ended_at = ?5,
+                        trashed_at = ?6 WHERE id = ?1",
+                    params![
+                        self.id,
+                        row.title,
+                        row.notes,
+                        row.status,
+                        row.ended_at,
+                        row.trashed_at
+                    ],
+                )?;
+                if updated != 1 {
+                    return Err(rusqlite::Error::QueryReturnedNoRows);
+                }
+            }
+            (Some(_), None) => {
+                self.checklist_on_removal = Some(connection.query_row(
+                    "DELETE FROM tasks WHERE id = ?1 RETURNING checklist",
+                    [&self.id],
+                    |row| row.get(0),
+                )?);
+                // An old capture request must stay deduplicated, even after the session ends.
+                connection.execute("INSERT INTO purged_task_ids (id) VALUES (?1)", [&self.id])?;
+            }
+            (None, Some(row)) => {
+                if connection.execute("DELETE FROM purged_task_ids WHERE id = ?1", [&self.id])? != 1
+                {
+                    return Err(rusqlite::Error::QueryReturnedNoRows);
+                }
+                let checklist = self
+                    .checklist_on_removal
+                    .as_deref()
+                    .ok_or(rusqlite::Error::QueryReturnedNoRows)?;
+                let inserted = connection.execute(
+                    "INSERT INTO tasks (rowid, id, created_at, title, notes, status, ended_at, trashed_at, checklist)
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
+                    params![row.rowid, self.id, row.created_at, row.title, row.notes, row.status, row.ended_at, row.trashed_at, checklist],
+                )?;
+                if inserted != 1 {
+                    return Err(rusqlite::Error::QueryReturnedNoRows);
+                }
+            }
+            (None, None) => return Err(rusqlite::Error::QueryReturnedNoRows),
+        }
+        Ok(())
+    }
+}
+
+#[derive(Clone)]
+struct Entry {
+    changes: Vec<Change>,
+    selection: Option<SelectionContext>,
+}
+
+impl Entry {
+    fn response<T>(&self, projection: T) -> Replayed<T> {
+        Replayed {
+            ids: self
+                .changes
+                .iter()
+                .map(|change| change.id.clone())
+                .collect(),
+            selection: self.selection.clone(),
+            projection,
+        }
+    }
+}
+
+#[derive(Default)]
+pub(crate) struct TaskHistory {
+    entries: VecDeque<Entry>,
+    cursor: usize,
+    revision: u64,
+    last_replay: Option<(Direction, usize)>,
+}
+
+impl TaskHistory {
+    pub(crate) fn state(&self) -> HistoryState {
+        HistoryState {
+            revision: self.revision,
+            can_undo: self.cursor > 0,
+            can_redo: self.cursor < self.entries.len(),
+        }
+    }
+
+    pub(crate) fn record<T>(
+        &mut self,
+        connection: &mut Connection,
+        ids: &[String],
+        selection: Option<SelectionContext>,
+        apply: impl FnOnce(&Connection) -> rusqlite::Result<T>,
+    ) -> rusqlite::Result<WriteResult<T>> {
+        let transaction = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let before = ids
+            .iter()
+            .map(|id| RowState::read(&transaction, id))
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        let value = apply(&transaction)?;
+        let mut changes = Vec::new();
+        for (id, before) in ids.iter().zip(before) {
+            let after = RowState::read(&transaction, id)?;
+            if before != after {
+                changes.push(Change {
+                    id: id.clone(),
+                    before,
+                    after,
+                    checklist_on_removal: None,
+                });
+            }
+        }
+        transaction.commit()?;
+        if !changes.is_empty() {
+            self.entries.truncate(self.cursor);
+            self.entries.push_back(Entry { changes, selection });
+            if self.entries.len() > LIMIT {
+                self.entries.pop_front();
+            }
+            self.cursor = self.entries.len();
+            self.revision += 1;
+            self.last_replay = None;
+        }
+        Ok(WriteResult {
+            value,
+            history: self.state(),
+        })
+    }
+
+    pub(crate) fn replay<T>(
+        &mut self,
+        connection: &mut Connection,
+        direction: Direction,
+        revision: u64,
+        read: impl FnOnce(&Connection) -> rusqlite::Result<T>,
+    ) -> rusqlite::Result<WriteResult<Replayed<T>>> {
+        if revision.checked_add(1) == Some(self.revision)
+            && let Some((last, index)) = self.last_replay
+            && direction == last
+        {
+            let value = self.entries[index].response(read(connection)?);
+            return Ok(WriteResult {
+                value,
+                history: self.state(),
+            });
+        }
+        if revision != self.revision {
+            return Err(rusqlite::Error::QueryReturnedNoRows);
+        }
+        let index = match direction {
+            Direction::Undo => self
+                .cursor
+                .checked_sub(1)
+                .ok_or(rusqlite::Error::QueryReturnedNoRows)?,
+            Direction::Redo => self.cursor,
+        };
+        let mut entry = self
+            .entries
+            .get(index)
+            .ok_or(rusqlite::Error::QueryReturnedNoRows)?
+            .clone();
+        let transaction = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        for change in &mut entry.changes {
+            change.replay(&transaction, direction)?;
+        }
+        let value = entry.response(read(&transaction)?);
+        transaction.commit()?;
+        self.entries[index] = entry;
+        self.cursor = match direction {
+            Direction::Undo => index,
+            Direction::Redo => index + 1,
+        };
+        self.revision += 1;
+        self.last_replay = Some((direction, index));
+        Ok(WriteResult {
+            value,
+            history: self.state(),
+        })
+    }
+
+    pub(crate) fn forget_purged(&mut self, mut ids: HashSet<String>) {
+        if ids.is_empty() {
+            return;
+        }
+        self.entries.truncate(self.cursor);
+        // Skipping a batch leaves its changes on disk. Earlier entries for those
+        // rows can no longer be replayed against the state they originally wrote.
+        self.entries = self
+            .entries
+            .drain(..)
+            .rev()
+            .filter(|entry| {
+                if entry.changes.iter().any(|change| ids.contains(&change.id)) {
+                    ids.extend(entry.changes.iter().map(|change| change.id.clone()));
+                    return false;
+                }
+                true
+            })
+            .collect();
+        self.entries.make_contiguous().reverse();
+        self.cursor = self.entries.len();
+        self.revision += 1;
+        self.last_replay = None;
+    }
+}

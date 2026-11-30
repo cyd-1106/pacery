@@ -113,8 +113,19 @@ body { margin: 0; }
 
 .content { max-width: 680px; margin: 0 auto; }
 
+.page-heading {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  margin-block-end: 32px;
+}
+
+.history-actions { display: flex; flex-wrap: wrap; gap: 8px; }
+
 h1 {
-  margin: 0 0 32px;
+  margin: 0;
   font: 48px/1.12 Georgia, "Songti SC", serif;
 }
 

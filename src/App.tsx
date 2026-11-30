@@ -1,10 +1,11 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useEffectEvent, useRef, useState } from "react";
 import type { FormEvent, KeyboardEvent, MouseEvent } from "react";
 import { invoke } from "@tauri-apps/api/core";
+import { listen } from "@tauri-apps/api/event";
 import { openUrl } from "@tauri-apps/plugin-opener";
 import { Checklist } from "./Checklist";
 import type { ChecklistHistory, ChecklistItem } from "./Checklist";
-import { emptySelection, selectRow, selectionAfterRemoval } from "./selection";
+import { emptySelection, selectRow, selectionAfterRemoval, selectionAfterReplay } from "./selection";
 import "./App.css";
 
 type Task = {
@@ -22,7 +23,21 @@ type View = "inbox" | ArchiveView;
 type TaskAction = "complete" | "cancel" | "restore" | "trash" | "restoreFromTrash";
 type HistoryFilter = "completed" | "canceled" | "all";
 type PurgeTarget = { id: string; trashedAt: string };
+type HistoryDirection = "undo" | "redo";
+type BusinessHistory = { revision: number; canUndo: boolean; canRedo: boolean };
+type TaskWrite<T> = { value: T; history: BusinessHistory };
+type SelectionContext = { view: View; ids: string[]; anchor: string | null; active: string | null };
+type Replay = {
+  ids: string[];
+  selection: SelectionContext | null;
+  projection: { inbox: Task[]; archive: Task[] | null };
+};
+const initialBusinessHistory: BusinessHistory = { revision: 0, canUndo: false, canRedo: false };
 const viewTitle = { inbox: "Inbox", logbook: "Logbook", trash: "Trash" };
+
+function isTextControl(target: EventTarget | null) {
+  return target instanceof Element && Boolean(target.closest("input, textarea, select, [contenteditable]"));
+}
 
 function noteLinks(notes: string) {
   const links = notes.match(/https?:\/\/[^\s<>"“”。，、；！？]+/gi) ?? [];
@@ -43,6 +58,7 @@ function historyByDay(tasks: Task[], filter: HistoryFilter) {
 }
 
 function App() {
+  const [businessHistory, setBusinessHistory] = useState(initialBusinessHistory);
   const [selection, setSelection] = useState(emptySelection);
   const [tasks, setTasks] = useState<Task[]>([]);
   const [status, setStatus] = useState<LoadStatus>("loading");
@@ -73,25 +89,55 @@ function App() {
   const checklistHistory = useRef(new Map<string, ChecklistHistory>());
   const lifecycleNow = useRef(false);
   const historyRead = useRef(0);
+  const inboxRead = useRef(0);
   const composing = useRef(false);
   const compositionEndAt = useRef(-Infinity);
 
   useEffect(() => {
-    let active = true;
+    const read = ++inboxRead.current;
     invoke<Task[]>("list_inbox")
       .then((result) => {
-        if (active) {
+        if (inboxRead.current === read) {
           setTasks(result);
           setStatus("ready");
         }
       })
       .catch(() => {
-        if (active) setStatus("error");
+        if (inboxRead.current === read) setStatus("error");
       });
     return () => {
-      active = false;
+      if (inboxRead.current === read) inboxRead.current++;
     };
   }, [loadAttempt]);
+
+  useEffect(() => {
+    void invoke<BusinessHistory>("task_history_state").then(updateBusinessHistory).catch(() => {
+      // Writes also return the current history state.
+    });
+  }, []);
+
+  const onHistoryMenu = useEffectEvent((direction: HistoryDirection) => {
+    if (composing.current || performance.now() - compositionEndAt.current < 35) return;
+    if (isTextControl(document.activeElement)) {
+      // The macOS menu owns this shortcut, so ask WebKit to use its editing history.
+      document.execCommand(direction);
+    } else {
+      void replayHistory(direction);
+    }
+  });
+
+  useEffect(() => {
+    let active = true;
+    const listening = listen<HistoryDirection>("task-history-menu", ({ payload }) => {
+      if (active) onHistoryMenu(payload);
+    }, { target: { kind: "WebviewWindow", label: "main" } }).catch((error) => {
+      console.error("Couldn’t connect the Edit menu.", error);
+    });
+    return () => {
+      active = false;
+      void listening.then((unlisten) => unlisten?.());
+    };
+  }, []);
 
   useEffect(() => {
     if (status === "ready" && view === "inbox") input.current?.focus();
@@ -166,7 +212,13 @@ function App() {
     setEditError("");
     try {
       if (original?.title !== title || original?.notes !== editDraft.notes) {
-        const updated = await invoke<Task>("edit_task", { ...editDraft, title });
+        const { value: updated, history } = await invoke<TaskWrite<Task>>("edit_task", {
+          id: editDraft.id,
+          title,
+          notes: editDraft.notes,
+          selection: selectionContext,
+        });
+        updateBusinessHistory(history);
         setTasks((current) => current.map((task) => updated.id === task.id ? updated : task));
         setAnnouncement("Task updated.");
       }
@@ -233,6 +285,74 @@ function App() {
   const activeRow = visibleIds.find((id) => id !== editDraft?.id && id === selection.active)
     ?? visibleIds.find((id) => id !== editDraft?.id);
   const taskWriteBusy = lifecycleBusy || editingBusy || checklistBusy || saving;
+  const historyAvailable = !editDraft && !purgeTargets && (view === "inbox" ? status : historyStatus) === "ready";
+  const selectionContext: SelectionContext = {
+    view,
+    ids: Array.from(selection.ids),
+    anchor: selection.anchor,
+    active: selection.active,
+  };
+
+  function updateBusinessHistory(next: BusinessHistory) {
+    setBusinessHistory((current) => next.revision >= current.revision ? next : current);
+  }
+
+  async function replayHistory(direction: HistoryDirection) {
+    const allowed = direction === "undo" ? businessHistory.canUndo : businessHistory.canRedo;
+    if (!allowed || !historyAvailable || lifecycleNow.current || editingNow.current || checklistNow.current || savingNow.current) return;
+    lifecycleNow.current = true;
+    setLifecycleBusy(true);
+    setLifecycleError("");
+    setAnnouncement("");
+    try {
+      const { value, history } = await invoke<TaskWrite<Replay>>("replay_task_history", {
+        direction,
+        revision: businessHistory.revision,
+        archive: view === "inbox" ? null : view,
+      });
+      const { projection } = value;
+      inboxRead.current++;
+      setTasks(projection.inbox);
+      setStatus("ready");
+      if (projection.archive) {
+        historyRead.current++;
+        setHistory(projection.archive);
+      }
+      updateBusinessHistory(history);
+
+      const visible = view === "inbox" ? projection.inbox : projection.archive ?? [];
+      const ordered = view === "logbook" ? Array.from(historyByDay(visible, historyFilter).values()).flat() : visible;
+      const original = direction === "undo" && value.selection?.view === view
+        ? { ...value.selection, ids: new Set(value.selection.ids) } : null;
+      const next = selectionAfterReplay(selection, visibleIds, ordered.map(({ id }) => id), value.ids, original);
+      setSelection(next);
+      setAnnouncement(direction === "undo" ? "Task action undone." : "Task action redone.");
+      requestAnimationFrame(() => {
+        const target = next.active && document.getElementById(`edit-${next.active}`);
+        (target || document.getElementById(view))?.focus();
+      });
+    } catch {
+      setLifecycleError(direction === "undo"
+        ? "Couldn’t undo the task action. Try again."
+        : "Couldn’t redo the task action. Try again.");
+      requestAnimationFrame(() => document.getElementById(`business-${direction}`)?.focus());
+    } finally {
+      lifecycleNow.current = false;
+      setLifecycleBusy(false);
+    }
+  }
+
+  function historyKeys(event: KeyboardEvent<HTMLDivElement>) {
+    if (
+      event.defaultPrevented || event.altKey || !(event.metaKey || event.ctrlKey) ||
+      event.key.toLowerCase() !== "z" || event.nativeEvent.isComposing || event.nativeEvent.keyCode === 229 ||
+      composing.current || performance.now() - compositionEndAt.current < 35 ||
+      isTextControl(event.target) ||
+      !historyAvailable
+    ) return;
+    event.preventDefault();
+    if (!event.repeat) void replayHistory(event.shiftKey ? "redo" : "undo");
+  }
 
   function focusRow(id: string) {
     (document.getElementById(`edit-${id}`) ?? document.getElementById("edit-title"))?.focus();
@@ -318,7 +438,10 @@ function App() {
     const ids = targets.map(({ id }) => id);
     try {
       if (editDraft && !await saveEdit(undefined, false)) return;
-      const updated = await invoke<Task[]>("change_tasks", { ids, action });
+      const { value: updated, history } = await invoke<TaskWrite<Task[]>>("change_tasks", {
+        ids, action, selection: selectionContext,
+      });
+      updateBusinessHistory(history);
       const removed = new Set(updated.map(({ id }) => id));
       const clearTasks = (current: Task[]) => current.filter(({ id }) => !removed.has(id));
       if (view === "inbox") setTasks(clearTasks);
@@ -376,7 +499,7 @@ function App() {
     setPurgeError("");
     setAnnouncement("");
     try {
-      await invoke("purge_trashed_tasks", { targets: purgeTargets });
+      updateBusinessHistory(await invoke<BusinessHistory>("purge_trashed_tasks", { targets: purgeTargets }));
       const removed = new Set(purgeTargets.map(({ id }) => id));
       for (const id of removed) checklistHistory.current.delete(id);
       setHistory((current) => current.filter(({ id }) => !removed.has(id)));
@@ -428,13 +551,16 @@ function App() {
     setAnnouncement("");
 
     try {
-      const task = await invoke<Task>("capture_task", {
+      const { value: task, history } = await invoke<TaskWrite<Task>>("capture_task", {
         requestId: request.id,
         title: request.title,
+        selection: selectionContext,
       });
+      updateBusinessHistory(history);
       setTasks((current) => {
-        const remaining = current.filter(({ id }) => id !== task.id);
-        return task.status === "pending" && !task.trashedAt ? [task, ...remaining] : remaining;
+        if (task.status !== "pending" || task.trashedAt) return current.filter(({ id }) => id !== task.id);
+        if (current.some(({ id }) => id === task.id)) return current.map((row) => row.id === task.id ? task : row);
+        return [task, ...current];
       });
       setTitle("");
       setAnnouncement(task.status === "pending" && !task.trashedAt ? "Task added to Inbox." : "Task already saved.");
@@ -449,7 +575,7 @@ function App() {
   }
 
   return (
-    <div className="workspace">
+    <div className="workspace" onKeyDown={historyKeys}>
       <aside className="sidebar">
         <div className="wordmark">
           <span className="brand-mark" aria-hidden="true" />
@@ -474,7 +600,19 @@ function App() {
 
       <main className="page">
         <div className="content">
-          <h1 id={view} tabIndex={-1}>{viewTitle[view]}</h1>
+          <div className="page-heading">
+            <h1 id={view} tabIndex={-1}>{viewTitle[view]}</h1>
+            <div className="history-actions" role="group" aria-label="Task history">
+              <button id="business-undo" className="secondary" type="button" aria-keyshortcuts="Meta+Z Control+Z"
+                disabled={taskWriteBusy || !historyAvailable || !businessHistory.canUndo} onClick={() => void replayHistory("undo")}>
+                Undo
+              </button>
+              <button id="business-redo" className="secondary" type="button" aria-keyshortcuts="Meta+Shift+Z Control+Shift+Z"
+                disabled={taskWriteBusy || !historyAvailable || !businessHistory.canRedo} onClick={() => void replayHistory("redo")}>
+                Redo
+              </button>
+            </div>
+          </div>
           <div className="sr-only" role="status">{announcement}</div>
           {lifecycleError && <p className="error" role="alert">{lifecycleError}</p>}
           {view !== "inbox" && historyStatus === "loading" && <p role="status">Opening {viewTitle[view]}…</p>}
