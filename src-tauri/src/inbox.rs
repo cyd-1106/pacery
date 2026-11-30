@@ -458,6 +458,28 @@ pub(crate) async fn list_active_tasks(store: State<'_, InboxStore>) -> Result<Ve
     with_store(store, |store| read_active_tasks(&store.connection, false)).await
 }
 
+#[derive(Serialize)]
+pub(crate) struct TaskWrite<T> {
+    value: T,
+    history: HistoryState,
+    projects: Vec<Project>,
+}
+
+impl<T> From<WriteResult<(T, Vec<Project>)>> for TaskWrite<T> {
+    fn from(
+        WriteResult {
+            value: (value, projects),
+            history,
+        }: WriteResult<(T, Vec<Project>)>,
+    ) -> Self {
+        Self {
+            value,
+            history,
+            projects,
+        }
+    }
+}
+
 #[tauri::command]
 pub(crate) async fn capture_task(
     store: State<'_, InboxStore>,
@@ -467,27 +489,31 @@ pub(crate) async fn capture_task(
     project_id: Option<String>,
     heading_id: Option<String>,
     selection: Option<SelectionContext>,
-) -> Result<WriteResult<Task>, String> {
+) -> Result<TaskWrite<Task>, String> {
     let id = Uuid::parse_str(&request_id)
         .map_err(|_| "Invalid task capture request")?
         .to_string();
     let title = task_title(&title)?;
     with_store(store, move |store| {
-        store.history.record(
-            &mut store.connection,
-            std::slice::from_ref(&id),
-            selection,
-            |connection| {
-                capture_at_heading(
-                    connection,
-                    &id,
-                    &title,
-                    area_id.as_deref(),
-                    project_id.as_deref(),
-                    heading_id.as_deref(),
-                )
-            },
-        )
+        store
+            .history
+            .record(
+                &mut store.connection,
+                std::slice::from_ref(&id),
+                selection,
+                |connection| {
+                    let task = capture_at_heading(
+                        connection,
+                        &id,
+                        &title,
+                        area_id.as_deref(),
+                        project_id.as_deref(),
+                        heading_id.as_deref(),
+                    )?;
+                    Ok((task, projects::read(connection, false)?))
+                },
+            )
+            .map(Into::into)
     })
     .await
 }
@@ -531,16 +557,19 @@ fn apply_task_batch(
     mut ids: Vec<String>,
     action: TaskAction,
     selection: Option<SelectionContext>,
-) -> rusqlite::Result<WriteResult<Vec<Task>>> {
+) -> rusqlite::Result<TaskWrite<Vec<Task>>> {
     let mut seen = HashSet::with_capacity(ids.len());
     ids.retain(|id| seen.insert(id.clone()));
     store
         .history
         .record(&mut store.connection, &ids, selection, |connection| {
-            ids.iter()
+            let tasks = ids
+                .iter()
                 .map(|id| apply_task_action(connection, id, action))
-                .collect()
+                .collect::<rusqlite::Result<_>>()?;
+            Ok((tasks, projects::read(connection, false)?))
         })
+        .map(Into::into)
 }
 
 #[tauri::command]
@@ -549,7 +578,7 @@ pub(crate) async fn change_tasks(
     ids: Vec<String>,
     action: TaskAction,
     selection: Option<SelectionContext>,
-) -> Result<WriteResult<Vec<Task>>, String> {
+) -> Result<TaskWrite<Vec<Task>>, String> {
     with_store(store, move |store| {
         apply_task_batch(store, ids, action, selection)
     })

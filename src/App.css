@@ -190,6 +190,17 @@ h1 {
 .workspace[data-task-dragging] { cursor: grabbing; }
 .workspace[data-task-dragging] [data-move-target]:hover { outline: 2px solid var(--focus); outline-offset: -2px; }
 .workspace[data-task-dragging] .sidebar [data-move-target]:hover { outline-color: #b5dfbe; }
+.project-progress {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 12px;
+  margin-block-end: 20px;
+  color: var(--secondary);
+  font-size: 14px;
+  font-variant-numeric: tabular-nums;
+}
+.project-progress progress { width: min(160px, 100%); accent-color: var(--focus); }
 .drag-destinations { margin-block-start: 16px; min-width: 0; }
 .drag-destinations h2 { margin: 0 10px 4px; font-size: 13px; }
 .drag-destinations .nav-item { overflow-wrap: anywhere; }

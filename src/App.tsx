@@ -42,6 +42,7 @@ type PurgeTarget = { id: string; trashedAt: string };
 type HistoryDirection = "undo" | "redo";
 type BusinessHistory = { revision: number; canUndo: boolean; canRedo: boolean };
 type TaskWrite<T> = { value: T; history: BusinessHistory };
+type TaskWriteWithProjects<T> = TaskWrite<T> & { projects: Project[] };
 type SelectionContext = { view: View; ids: string[]; anchor: string | null; active: string | null };
 type ProjectLog = { id: string; title: string; status: "completed" | "canceled"; endedAt: string; canReopen: boolean };
 type TaskProjection = {
@@ -592,7 +593,7 @@ function App() {
 
   async function moveProject(direction: "up" | "down") {
     const neighbor = projectSiblings[projectIndex + (direction === "up" ? -1 : 1)];
-    if (!project || !neighbor || projectWritePending.current) return;
+    if (!project || !neighbor || projectWritePending.current || lifecycleNow.current || savingNow.current) return;
     projectWritePending.current = true;
     setProjectWorking(true);
     setProjectError("");
@@ -744,15 +745,19 @@ function App() {
     requestAnimationFrame(() => projectEndTrigger.current?.focus());
   }
 
+  function applyProjects(result: Project[]) {
+    projectRead.current++;
+    setProjects(result);
+    setProjectStatus("ready");
+  }
+
   function applyTaskProjection(projection: TaskProjection) {
     activeRead.current++;
-    projectRead.current++;
     headingRead.current++;
     const activeTasks = [...projection.inbox, ...projection.areaTasks, ...projection.projectTasks];
     setTasks(activeTasks);
     setStatus("ready");
-    setProjects(projection.projects);
-    setProjectStatus("ready");
+    applyProjects(projection.projects);
     setHeadings(projection.headings);
     setHeadingStatus("ready");
     if (projection.archive) {
@@ -1057,7 +1062,8 @@ function App() {
     action: TaskAction,
     trigger?: HTMLButtonElement,
   ) {
-    if (!targets.length || lifecycleNow.current || editingNow.current || checklistNow.current || savingNow.current) return;
+    if (!targets.length || lifecycleNow.current || editingNow.current || checklistNow.current || savingNow.current
+        || projectWritePending.current || areaMovePending.current || containerRestorePending.current) return;
     lifecycleNow.current = true;
     setLifecycleBusy(true);
     setLifecycleError("");
@@ -1065,10 +1071,11 @@ function App() {
     const ids = targets.map(({ id }) => id);
     try {
       if (editDraft && !await saveEdit(undefined, false)) return;
-      const { value: updated, history } = await invoke<TaskWrite<Task[]>>("change_tasks", {
+      const { value: updated, history, projects } = await invoke<TaskWriteWithProjects<Task[]>>("change_tasks", {
         ids, action, selection: selectionContext,
       });
       updateBusinessHistory(history);
+      applyProjects(projects);
       const removed = new Set(updated.map(({ id }) => id));
       const clearTasks = (current: Task[]) => current.filter(({ id }) => !removed.has(id));
       if (activeView) setTasks(clearTasks);
@@ -1165,6 +1172,9 @@ function App() {
       !trimmed ||
       savingNow.current ||
       lifecycleNow.current ||
+      projectWritePending.current ||
+      areaMovePending.current ||
+      containerRestorePending.current ||
       composing.current ||
       performance.now() - compositionEndAt.current < 35
     ) {
@@ -1183,7 +1193,7 @@ function App() {
     setAnnouncement("");
 
     try {
-      const { value: task, history } = await invoke<TaskWrite<Task>>("capture_task", {
+      const { value: task, history, projects } = await invoke<TaskWriteWithProjects<Task>>("capture_task", {
         requestId: request.id,
         title: request.title,
         areaId: request.areaId,
@@ -1192,6 +1202,7 @@ function App() {
         selection: selectionContext,
       });
       updateBusinessHistory(history);
+      applyProjects(projects);
       setTasks((current) => {
         if (task.status !== "pending" || task.trashedAt) return current.filter(({ id }) => id !== task.id);
         if (current.some(({ id }) => id === task.id)) return current.map((row) => row.id === task.id ? task : row);
@@ -1423,6 +1434,10 @@ function App() {
               </div>
               {project.paused && <p className="project-pause-state">Project paused</p>}
               {project.notes && <p className="project-notes">{project.notes}</p>}
+              <div className="project-progress">
+                <progress aria-label="Project progress" value={project.progress.completed} max={project.progress.total || 1} />
+                <span>{project.progress.completed} of {project.progress.total} tasks complete</span>
+              </div>
             </>
           )}
           {area && (

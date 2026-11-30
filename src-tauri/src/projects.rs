@@ -21,6 +21,14 @@ pub(crate) struct Project {
     pub(crate) paused: bool,
     pub(crate) status: String,
     pub(crate) ended_at: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) progress: Option<ProjectProgress>,
+}
+
+#[derive(Serialize)]
+pub(crate) struct ProjectProgress {
+    pub(crate) completed: i64,
+    pub(crate) total: i64,
 }
 
 pub(crate) fn read(
@@ -54,12 +62,26 @@ fn read_records(
     } else {
         "'pending', NULL"
     };
+    let progress_columns = if include_archived {
+        "NULL, NULL"
+    } else {
+        "(SELECT count(*) FROM tasks WHERE project_id = container.id AND trashed_at IS NULL AND status = 'completed'),
+         (SELECT count(*) FROM tasks WHERE project_id = container.id AND trashed_at IS NULL AND status IN ('pending', 'completed'))"
+    };
     let mut statement = connection.prepare(&format!(
-        "SELECT id, title, notes, area_id, position, archived_at, {pause_column}, {lifecycle_columns}
-         FROM {table} ORDER BY position, id",
+        "SELECT id, title, notes, area_id, position, archived_at, {pause_column}, {lifecycle_columns}, {progress_columns}
+         FROM {table} AS container ORDER BY position, id",
     ))?;
     statement
         .query_map([], |row| {
+            let progress = if include_archived {
+                None
+            } else {
+                Some(ProjectProgress {
+                    completed: row.get(9)?,
+                    total: row.get(10)?,
+                })
+            };
             Ok(Project {
                 id: row.get(0)?,
                 title: row.get(1)?,
@@ -70,6 +92,7 @@ fn read_records(
                 paused: row.get(6)?,
                 status: row.get(7)?,
                 ended_at: row.get(8)?,
+                progress,
             })
         })?
         .collect()
