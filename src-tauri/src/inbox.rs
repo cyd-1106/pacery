@@ -57,7 +57,9 @@ fn read_tasks(connection: &Connection) -> rusqlite::Result<Vec<Task>> {
 fn capture(connection: &mut Connection, id: &str, title: &str) -> rusqlite::Result<Task> {
     let transaction = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
     transaction.execute(
-        "INSERT INTO tasks (id, title) VALUES (?1, ?2) ON CONFLICT(id) DO NOTHING",
+        "INSERT INTO tasks (id, title)
+         SELECT ?1, ?2 WHERE NOT EXISTS (SELECT 1 FROM purged_task_ids WHERE id = ?1)
+         ON CONFLICT(id) DO NOTHING",
         params![id, title],
     )?;
     let task = transaction.query_row(
@@ -138,6 +140,37 @@ fn set_trashed(connection: &Connection, id: &str, trashed: bool) -> rusqlite::Re
     )
 }
 
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct PurgeTarget {
+    id: String,
+    trashed_at: String,
+}
+
+fn purge(connection: &mut Connection, targets: &[PurgeTarget]) -> rusqlite::Result<()> {
+    let transaction = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    for target in targets {
+        let deleted = transaction.execute(
+            "DELETE FROM tasks WHERE id = ?1 AND trashed_at = ?2",
+            params![target.id, target.trashed_at],
+        )?;
+        if deleted == 1 {
+            // Keep only the opaque ID so a delayed capture reply cannot recreate this task.
+            transaction.execute("INSERT INTO purged_task_ids (id) VALUES (?1)", [&target.id])?;
+        } else {
+            let already_purged: bool = transaction.query_row(
+                "SELECT EXISTS(SELECT 1 FROM purged_task_ids WHERE id = ?1)",
+                [&target.id],
+                |row| row.get(0),
+            )?;
+            if !already_purged {
+                return Err(rusqlite::Error::QueryReturnedNoRows);
+            }
+        }
+    }
+    transaction.commit()
+}
+
 fn task_title(title: &str) -> Result<String, String> {
     let title = title.trim();
     if title.is_empty() {
@@ -210,6 +243,14 @@ pub(crate) async fn change_task_trash(
         set_trashed(connection, &id, trashed)
     })
     .await
+}
+
+#[tauri::command]
+pub(crate) async fn purge_trashed_tasks(
+    store: State<'_, InboxStore>,
+    targets: Vec<PurgeTarget>,
+) -> Result<(), String> {
+    with_store(store, move |connection| purge(connection, &targets)).await
 }
 
 #[cfg(test)]
@@ -357,5 +398,40 @@ mod tests {
             ["c", "b", "a"]
         );
         assert_eq!(read_history(&store).unwrap()[0].id, "finished");
+    }
+
+    #[test]
+    fn purge_is_atomic_for_the_confirmed_trash_snapshot() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("pacery.sqlite3");
+        let mut store = persistence::open(&path).unwrap();
+        for id in ["first", "second", "untargeted"] {
+            capture(&mut store, id, id).unwrap();
+        }
+        let targets: Vec<_> = ["first", "second"]
+            .iter()
+            .map(|id| PurgeTarget {
+                id: (*id).into(),
+                trashed_at: set_trashed(&store, id, true).unwrap().trashed_at.unwrap(),
+            })
+            .collect();
+        set_trashed(&store, "untargeted", true).unwrap();
+        set_trashed(&store, "second", false).unwrap();
+        assert!(purge(&mut store, &targets).is_err());
+        assert!(
+            read_trash(&store)
+                .unwrap()
+                .iter()
+                .any(|task| task.id == "first")
+        );
+        assert_eq!(read_tasks(&store).unwrap()[0].id, "second");
+
+        purge(&mut store, &targets[..1]).unwrap();
+        drop(store);
+        let mut store = persistence::open(&path).unwrap();
+        purge(&mut store, &targets[..1]).unwrap();
+        assert!(capture(&mut store, "first", "Replay cannot restore this").is_err());
+        assert!(set_trashed(&store, "first", false).is_err());
+        assert_eq!(read_trash(&store).unwrap()[0].id, "untargeted");
     }
 }

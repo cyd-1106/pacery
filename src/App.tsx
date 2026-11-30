@@ -17,6 +17,7 @@ type ArchiveView = "logbook" | "trash";
 type View = "inbox" | ArchiveView;
 type TaskAction = "complete" | "cancel" | "restore" | "trash" | "restoreFromTrash";
 type HistoryFilter = "completed" | "canceled" | "all";
+type PurgeTarget = { id: string; trashedAt: string };
 const viewTitle = { inbox: "Inbox", logbook: "Logbook", trash: "Trash" };
 
 function noteLinks(notes: string) {
@@ -46,6 +47,8 @@ function App() {
   const [historyFilter, setHistoryFilter] = useState<HistoryFilter>("completed");
   const [lifecycleBusy, setLifecycleBusy] = useState(false);
   const [lifecycleError, setLifecycleError] = useState("");
+  const [purgeTargets, setPurgeTargets] = useState<PurgeTarget[] | null>(null);
+  const [purgeError, setPurgeError] = useState("");
   const [loadAttempt, setLoadAttempt] = useState(0);
   const [title, setTitle] = useState("");
   const [saving, setSaving] = useState(false);
@@ -55,6 +58,8 @@ function App() {
   const [editError, setEditError] = useState("");
   const [editingBusy, setEditingBusy] = useState(false);
   const input = useRef<HTMLInputElement>(null);
+  const purgeDialog = useRef<HTMLDialogElement>(null);
+  const purgeTrigger = useRef<HTMLButtonElement>(null);
   const pendingCapture = useRef<{ id: string; title: string } | null>(null);
   const savingNow = useRef(false);
   const editingNow = useRef(false);
@@ -83,6 +88,11 @@ function App() {
   useEffect(() => {
     if (status === "ready" && view === "inbox") input.current?.focus();
   }, [status, view]);
+
+  useEffect(() => {
+    const dialog = purgeDialog.current;
+    if (dialog && !dialog.open) dialog.showModal();
+  }, [purgeTargets]);
 
   useEffect(() => {
     if (view !== "inbox" || status !== "ready") return;
@@ -238,6 +248,41 @@ function App() {
     }
   }
 
+  function confirmPurge(tasks: Task[], trigger: HTMLButtonElement) {
+    const targets = tasks.flatMap(({ id, trashedAt }) => trashedAt ? [{ id, trashedAt }] : []);
+    if (lifecycleNow.current || targets.length === 0) return;
+    purgeTrigger.current = trigger;
+    setPurgeError("");
+    setPurgeTargets(targets);
+  }
+
+  function cancelPurge() {
+    if (lifecycleNow.current) return;
+    setPurgeTargets(null);
+    requestAnimationFrame(() => purgeTrigger.current?.focus());
+  }
+
+  async function purgeConfirmed() {
+    if (!purgeTargets || lifecycleNow.current) return;
+    lifecycleNow.current = true;
+    setLifecycleBusy(true);
+    setPurgeError("");
+    setAnnouncement("");
+    try {
+      await invoke("purge_trashed_tasks", { targets: purgeTargets });
+      const removed = new Set(purgeTargets.map(({ id }) => id));
+      setHistory((current) => current.filter(({ id }) => !removed.has(id)));
+      setPurgeTargets(null);
+      setAnnouncement(purgeTargets.length === 1 ? "Task permanently deleted." : `${purgeTargets.length} tasks permanently deleted.`);
+      requestAnimationFrame(() => document.getElementById("trash")?.focus());
+    } catch {
+      setPurgeError("Couldn’t confirm deletion. Try again or reopen Trash to refresh the list.");
+    } finally {
+      lifecycleNow.current = false;
+      setLifecycleBusy(false);
+    }
+  }
+
   function editKeys(event: KeyboardEvent<HTMLFormElement>) {
     if (guardComposition(event)) return;
     if (event.key === "Escape" && editDraft && !editingNow.current) {
@@ -366,20 +411,46 @@ function App() {
           )}
           {view === "trash" && historyStatus === "ready" && (
             history.length === 0 ? <p className="empty">Trash is empty.</p> : (
-              <ul className="task-list" aria-label="Trashed tasks">
+              <>
+                <button className="secondary" type="button" disabled={lifecycleBusy} onClick={(event) => confirmPurge(history, event.currentTarget)}>
+                  Empty Trash
+                </button>
+                <ul className="task-list" aria-label="Trashed tasks">
                 {history.map((task) => {
                   const destination = task.status === "pending" ? "Inbox" : "Logbook";
                   return (
                     <li className="history-row" key={task.id}>
                       <div><div>{task.title}</div><span className="task-status">Restores to {destination}</span></div>
-                      <button className="secondary" id={`lifecycle-${task.id}`} type="button" aria-label={`Restore ${task.title} to ${destination}`} disabled={lifecycleBusy} onClick={() => void changeLifecycle(task, "restoreFromTrash")}>
-                        Restore
-                      </button>
+                      <div className="row-actions">
+                        <button className="secondary" id={`lifecycle-${task.id}`} type="button" aria-label={`Restore ${task.title} to ${destination}`} disabled={lifecycleBusy} onClick={() => void changeLifecycle(task, "restoreFromTrash")}>
+                          Restore
+                        </button>
+                        <button className="task-cancel" type="button" aria-label={`Permanently delete ${task.title}`} disabled={lifecycleBusy} onClick={(event) => confirmPurge([task], event.currentTarget)}>
+                          Delete permanently
+                        </button>
+                      </div>
                     </li>
                   );
                 })}
-              </ul>
+                </ul>
+              </>
             )
+          )}
+          {purgeTargets && (
+            <dialog ref={purgeDialog} aria-labelledby="purge-title" aria-describedby="purge-description" onCancel={(event) => {
+              event.preventDefault();
+              cancelPurge();
+            }}>
+              <h2 id="purge-title">{purgeTargets.length === 1 ? "Permanently delete 1 task?" : `Permanently delete ${purgeTargets.length} tasks?`}</h2>
+              <p id="purge-description">Deleted tasks can no longer be restored.</p>
+              {purgeError && <p className="error" role="alert">{purgeError}</p>}
+              <div className="edit-actions">
+                <button className="secondary" type="button" autoFocus disabled={lifecycleBusy} onClick={cancelPurge}>Cancel</button>
+                <button className="danger-button" type="button" disabled={lifecycleBusy} onClick={() => void purgeConfirmed()}>
+                  {lifecycleBusy ? "Deleting…" : "Delete permanently"}
+                </button>
+              </div>
+            </dialog>
           )}
           {view === "inbox" && status === "loading" && <p role="status">Opening Inbox…</p>}
           {view === "inbox" && status === "error" && (

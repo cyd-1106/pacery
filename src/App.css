@@ -228,6 +228,21 @@ button:disabled {
 .row-actions { display: flex; flex-wrap: wrap; justify-content: end; gap: 6px; }
 .task-status { color: var(--secondary); font-size: 13px; }
 
+dialog {
+  width: min(420px, calc(100% - 32px));
+  padding: 24px;
+  background: var(--surface);
+  color: var(--ink);
+  border: 1px solid var(--input-border);
+  border-radius: 12px;
+}
+
+dialog::backdrop { background: rgb(0 0 0 / 48%); }
+dialog h2 { margin: 0; font: 25px/1.25 Georgia, "Songti SC", serif; }
+dialog p { color: var(--secondary); }
+dialog p.error { color: var(--danger); }
+.danger-button { background: var(--danger); color: var(--accent-ink); }
+
 .note-link {
   justify-self: start;
   padding-inline: 2px;
