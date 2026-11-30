@@ -234,7 +234,8 @@ pub(crate) fn replace_tasks(
     };
     let project_column = if version >= PROJECT_SCHEMA_VERSION {
         let mut insert = transaction.prepare(
-            "INSERT INTO projects (id, title, notes, area_id, position, archived_at, paused) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+            "INSERT INTO projects (id, title, notes, area_id, position, archived_at, paused, status, ended_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
         )?;
         for project in projects::read_backup(&staged.connection, version)? {
             insert.execute(params![
@@ -244,7 +245,9 @@ pub(crate) fn replace_tasks(
                 project.area_id,
                 project.position,
                 project.archived_at,
-                project.paused
+                project.paused,
+                project.status,
+                project.ended_at
             ])?;
         }
         "project_id"
@@ -379,8 +382,8 @@ mod tests {
         source.pragma_update(None, "wal_autocheckpoint", 0).unwrap();
         source.execute_batch(
             r#"INSERT INTO areas (id, name, position) VALUES ('work', '工作', 4);
-                INSERT INTO projects (id, title, notes, position, area_id, archived_at, paused)
-                  VALUES ('project', '计划', 'note', 3, 'work', 'archived', 1);
+                INSERT INTO projects (id, title, notes, position, area_id, archived_at, paused, status, ended_at)
+                  VALUES ('project', '计划', 'note', 3, 'work', 'archived', 1, 'completed', '2026-11-30T00:00:00.000Z');
                 INSERT INTO tasks (rowid, id, title, checklist) VALUES
                   (2, 'a', '待办', '[{"id":"check","text":"复核","done":true}]'),
                   (25, 'b', 'Finished', '[]'), (42, 'c', 'Canceled', '[]'), (55, 'd', 'Trash', '[]');
@@ -460,6 +463,12 @@ mod tests {
         assert_eq!(
             project,
             ("note".into(), "work".into(), 3, "archived".into(), true)
+        );
+        let completed = projects::read(&restored, true).unwrap().remove(0);
+        assert_eq!(completed.status, "completed");
+        assert_eq!(
+            completed.ended_at.as_deref(),
+            Some("2026-11-30T00:00:00.000Z")
         );
         let purged: String = saved
             .query_row("SELECT id FROM purged_task_ids", [], |row| row.get(0))
@@ -590,6 +599,40 @@ mod tests {
         let projects = projects::read(&live, true).unwrap();
         assert!(!projects[0].paused);
         assert_eq!(projects[0].archived_at.as_deref(), Some("archived"));
+    }
+
+    #[test]
+    fn restores_version_ten_project_availability_without_end_fields() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("version-ten.pacery-backup");
+        let previous = persistence::open(&path).unwrap();
+        previous
+            .execute_batch(
+                "DROP VIEW active_projects;
+             ALTER TABLE projects DROP COLUMN ended_at;
+             ALTER TABLE projects DROP COLUMN status;
+             INSERT INTO projects (id,title,position,paused) VALUES ('project','Older',2,1);",
+            )
+            .unwrap();
+        previous
+            .pragma_update(
+                None,
+                "user_version",
+                crate::persistence::PROJECT_PAUSE_SCHEMA_VERSION,
+            )
+            .unwrap();
+        seal(previous).unwrap();
+        let (staged, _) = stage(&path).unwrap();
+        let mut live = persistence::open(&directory.path().join("live.sqlite3")).unwrap();
+        let transaction = live.transaction().unwrap();
+        replace_tasks(&transaction, &staged).unwrap();
+        transaction.commit().unwrap();
+        let projects = projects::read(&live, false).unwrap();
+        assert!(projects[0].paused);
+        assert_eq!(
+            (projects[0].status.as_str(), projects[0].ended_at.as_ref()),
+            ("pending", None)
+        );
     }
 
     #[test]

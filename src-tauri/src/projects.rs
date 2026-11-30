@@ -5,7 +5,9 @@ use uuid::Uuid;
 
 use crate::areas::{MoveDirection, adjacent_swap};
 use crate::inbox::{InboxStore, with_connection};
-use crate::persistence::PROJECT_PAUSE_SCHEMA_VERSION;
+use crate::persistence::{
+    PROJECT_LIFECYCLE_SCHEMA_VERSION, PROJECT_PAUSE_SCHEMA_VERSION, SCHEMA_VERSION,
+};
 
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -17,32 +19,44 @@ pub(crate) struct Project {
     pub(crate) position: i64,
     pub(crate) archived_at: Option<String>,
     pub(crate) paused: bool,
+    pub(crate) status: String,
+    pub(crate) ended_at: Option<String>,
 }
 
 pub(crate) fn read(
     connection: &Connection,
     include_archived: bool,
 ) -> rusqlite::Result<Vec<Project>> {
-    read_records(connection, include_archived, true)
+    read_records(connection, include_archived, SCHEMA_VERSION)
 }
 
 pub(crate) fn read_backup(connection: &Connection, version: i32) -> rusqlite::Result<Vec<Project>> {
-    read_records(connection, true, version >= PROJECT_PAUSE_SCHEMA_VERSION)
+    read_records(connection, true, version)
 }
 
 fn read_records(
     connection: &Connection,
     include_archived: bool,
-    has_pause: bool,
+    version: i32,
 ) -> rusqlite::Result<Vec<Project>> {
     let table = if include_archived {
         "projects"
     } else {
         "active_projects"
     };
-    let pause_column = if has_pause { "paused" } else { "0" };
+    let pause_column = if version >= PROJECT_PAUSE_SCHEMA_VERSION {
+        "paused"
+    } else {
+        "0"
+    };
+    let lifecycle_columns = if version >= PROJECT_LIFECYCLE_SCHEMA_VERSION {
+        "status, ended_at"
+    } else {
+        "'pending', NULL"
+    };
     let mut statement = connection.prepare(&format!(
-        "SELECT id, title, notes, area_id, position, archived_at, {pause_column} FROM {table} ORDER BY position, id",
+        "SELECT id, title, notes, area_id, position, archived_at, {pause_column}, {lifecycle_columns}
+         FROM {table} ORDER BY position, id",
     ))?;
     statement
         .query_map([], |row| {
@@ -54,6 +68,8 @@ fn read_records(
                 position: row.get(4)?,
                 archived_at: row.get(5)?,
                 paused: row.get(6)?,
+                status: row.get(7)?,
+                ended_at: row.get(8)?,
             })
         })?
         .collect()

@@ -6,7 +6,8 @@ const APPLICATION_ID: i32 = 0x5041_4345;
 pub(crate) const AREA_SCHEMA_VERSION: i32 = 8;
 pub(crate) const PROJECT_SCHEMA_VERSION: i32 = 9;
 pub(crate) const PROJECT_PAUSE_SCHEMA_VERSION: i32 = 10;
-pub(crate) const SCHEMA_VERSION: i32 = PROJECT_PAUSE_SCHEMA_VERSION;
+pub(crate) const PROJECT_LIFECYCLE_SCHEMA_VERSION: i32 = 11;
+pub(crate) const SCHEMA_VERSION: i32 = PROJECT_LIFECYCLE_SCHEMA_VERSION;
 
 pub(crate) fn open(path: &Path) -> Result<Connection, Box<dyn std::error::Error>> {
     let mut connection = Connection::open(path)?;
@@ -109,6 +110,19 @@ pub(crate) fn open(path: &Path) -> Result<Connection, Box<dyn std::error::Error>
     if version < PROJECT_PAUSE_SCHEMA_VERSION {
         migration.execute_batch(
             "ALTER TABLE projects ADD COLUMN paused INTEGER NOT NULL DEFAULT 0 CHECK (paused IN (0, 1));",
+        )?;
+    }
+    if version < PROJECT_LIFECYCLE_SCHEMA_VERSION {
+        migration.execute_batch(
+            "ALTER TABLE projects ADD COLUMN status TEXT NOT NULL DEFAULT 'pending'
+                CHECK (status IN ('pending', 'completed', 'canceled'));
+             ALTER TABLE projects ADD COLUMN ended_at TEXT CHECK ((status = 'pending') = (ended_at IS NULL));
+             DROP VIEW active_projects;
+             CREATE VIEW active_projects AS
+                 SELECT p.* FROM projects p WHERE p.status = 'pending' AND p.archived_at IS NULL
+                 AND (p.area_id IS NULL OR EXISTS (
+                     SELECT 1 FROM areas a WHERE a.id = p.area_id AND a.archived_at IS NULL
+                 ));",
         )?;
     }
     if version < SCHEMA_VERSION {

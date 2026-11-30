@@ -6,6 +6,7 @@ mod backup;
 mod export;
 mod inbox;
 mod persistence;
+mod project_lifecycle;
 mod projects;
 mod task_history;
 
@@ -54,6 +55,10 @@ pub fn run() {
             projects::edit_project,
             projects::move_project,
             projects::set_project_paused,
+            inbox::preview_project_end,
+            inbox::end_project,
+            inbox::reopen_project,
+            inbox::list_logbook,
             backup::create_backup,
             backup::preview_backup,
             inbox::restore_backup,

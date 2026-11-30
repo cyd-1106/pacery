@@ -12,6 +12,8 @@ import type { ArchivedContainers, ContainerTarget, ContainerWorkspace } from "./
 import { DataTools } from "./DataTools";
 import { ProjectDialog } from "./ProjectDialog";
 import type { Project } from "./ProjectDialog";
+import { ProjectEndDialog } from "./ProjectEndDialog";
+import type { ProjectEndTarget } from "./ProjectEndDialog";
 import { emptySelection, selectRow, selectionAfterRemoval, selectionAfterReplay } from "./selection";
 import "./App.css";
 
@@ -36,10 +38,16 @@ type HistoryDirection = "undo" | "redo";
 type BusinessHistory = { revision: number; canUndo: boolean; canRedo: boolean };
 type TaskWrite<T> = { value: T; history: BusinessHistory };
 type SelectionContext = { view: View; ids: string[]; anchor: string | null; active: string | null };
+type ProjectLog = { id: string; title: string; status: "completed" | "canceled"; endedAt: string; canReopen: boolean };
+type TaskProjection = {
+  inbox: Task[]; areaTasks: Task[]; projectTasks: Task[]; archive: Task[] | null;
+  projects: Project[]; projectHistory: ProjectLog[] | null;
+};
 type Replay = {
   ids: string[];
   selection: SelectionContext | null;
-  projection: { inbox: Task[]; areaTasks: Task[]; projectTasks: Task[]; archive: Task[] | null };
+  projectId: string | null;
+  projection: TaskProjection;
 };
 const initialBusinessHistory: BusinessHistory = { revision: 0, canUndo: false, canRedo: false };
 const viewTitle = { inbox: "Inbox", logbook: "Logbook", trash: "Trash", archive: "Archive" };
@@ -53,8 +61,8 @@ function noteLinks(notes: string) {
   return Array.from(new Set(links.map((link) => link.replace(/[),.;!?]+$/, ""))));
 }
 
-function historyByDay(tasks: Task[], filter: HistoryFilter) {
-  const days = new Map<string, Task[]>();
+function historyByDay<T extends { endedAt: string | null; status: string }>(tasks: T[], filter: HistoryFilter) {
+  const days = new Map<string, T[]>();
   const format = new Intl.DateTimeFormat(undefined, { dateStyle: "full" });
   for (const task of tasks) {
     if (!task.endedAt || (filter !== "all" && task.status !== filter)) continue;
@@ -84,6 +92,8 @@ function App() {
   const [projectEditor, setProjectEditor] = useState<{ project: Project | null; defaultArea: string | null } | null>(null);
   const [projectWorking, setProjectWorking] = useState(false);
   const [projectError, setProjectError] = useState("");
+  const [endingProject, setEndingProject] = useState<ProjectEndTarget | null>(null);
+  const [projectHistory, setProjectHistory] = useState<ProjectLog[]>([]);
   const [archivingContainer, setArchivingContainer] = useState<ContainerTarget | null>(null);
   const [archived, setArchived] = useState<ArchivedContainers | null>(null);
   const [containerArchiveStatus, setContainerArchiveStatus] = useState<LoadStatus>("loading");
@@ -106,6 +116,7 @@ function App() {
   const [editingBusy, setEditingBusy] = useState(false);
   const [checklistBusy, setChecklistBusy] = useState(false);
   const input = useRef<HTMLInputElement>(null);
+  const navigationFocus = useRef<string | null>(null);
   const purgeDialog = useRef<HTMLDialogElement>(null);
   const purgeTrigger = useRef<HTMLButtonElement>(null);
   const pendingCapture = useRef<{ id: string; title: string; areaId: string | null; projectId: string | null } | null>(null);
@@ -113,6 +124,7 @@ function App() {
   const areaMovePending = useRef(false);
   const projectEditorTrigger = useRef<HTMLButtonElement>(null);
   const projectWritePending = useRef(false);
+  const projectEndTrigger = useRef<HTMLButtonElement>(null);
   const archiveTrigger = useRef<HTMLButtonElement>(null);
   const containerRestorePending = useRef(false);
   const savingNow = useRef(false);
@@ -220,7 +232,12 @@ function App() {
   }, []);
 
   useEffect(() => {
-    if (status === "ready" && activeView) input.current?.focus();
+    if (status === "ready" && activeView) {
+      const pending = navigationFocus.current;
+      navigationFocus.current = null;
+      const control = pending ? document.getElementById(pending) : null;
+      (control ?? input.current)?.focus();
+    }
   }, [status, activeView, view]);
 
   useEffect(() => {
@@ -336,9 +353,12 @@ function App() {
     const read = ++historyRead.current;
     setHistoryStatus("loading");
     try {
-      const result = await invoke<Task[]>(target === "logbook" ? "list_task_history" : "list_trash");
+      const result = target === "logbook"
+        ? await invoke<{ tasks: Task[]; projects: ProjectLog[] }>("list_logbook")
+        : { tasks: await invoke<Task[]>("list_trash"), projects: [] };
       if (historyRead.current === read) {
-        setHistory(result);
+        setHistory(result.tasks);
+        setProjectHistory(result.projects);
         setHistoryStatus("ready");
       }
     } catch {
@@ -559,9 +579,11 @@ function App() {
     </a>;
   }
 
-  const historyDays = view === "logbook" ? historyByDay(history, historyFilter) : new Map<string, Task[]>();
+  const historyDays = view === "logbook"
+    ? historyByDay([...history, ...projectHistory].sort((a, b) => (b.endedAt ?? "").localeCompare(a.endedAt ?? "")), historyFilter)
+    : new Map<string, (Task | ProjectLog)[]>();
   const visibleTasks = activeView ? tasks.filter(matchesActiveView)
-    : view === "trash" ? history : Array.from(historyDays.values()).flat();
+    : view === "trash" ? history : Array.from(historyDays.values()).flat().filter((entry): entry is Task => !("canReopen" in entry));
   const visibleIds = visibleTasks.map(({ id }) => id);
   const selectedTasks = visibleTasks.filter(({ id }) => selection.ids.has(id));
   const activeRow = visibleIds.find((id) => id !== editDraft?.id && id === selection.active)
@@ -577,6 +599,71 @@ function App() {
 
   function updateBusinessHistory(next: BusinessHistory) {
     setBusinessHistory((current) => next.revision >= current.revision ? next : current);
+  }
+
+  async function openProjectEnd(action: ProjectEndTarget["action"], trigger: HTMLButtonElement) {
+    if (!project || lifecycleNow.current || editingNow.current || checklistNow.current || savingNow.current
+        || projectWritePending.current || areaMovePending.current) return;
+    if (editDraft && !await saveEdit(undefined, false)) return;
+    projectEndTrigger.current = trigger;
+    setEndingProject({ id: project.id, title: project.title, action });
+  }
+
+  function closeProjectEnd() {
+    setEndingProject(null);
+    requestAnimationFrame(() => projectEndTrigger.current?.focus());
+  }
+
+  function applyTaskProjection(projection: TaskProjection) {
+    activeRead.current++;
+    projectRead.current++;
+    const activeTasks = [...projection.inbox, ...projection.areaTasks, ...projection.projectTasks];
+    setTasks(activeTasks);
+    setStatus("ready");
+    setProjects(projection.projects);
+    setProjectStatus("ready");
+    if (projection.archive) {
+      historyRead.current++;
+      setHistory(projection.archive);
+      setHistoryStatus("ready");
+    }
+    if (projection.projectHistory) setProjectHistory(projection.projectHistory);
+    return activeTasks;
+  }
+
+  function projectEnded(projection: TaskProjection, historyState: BusinessHistory) {
+    if (!endingProject) return;
+    applyTaskProjection(projection);
+    updateBusinessHistory(historyState);
+    setSelection(emptySelection);
+    const status = endingProject.action === "complete" ? "completed" : "canceled";
+    setHistoryFilter(status);
+    setLifecycleError("");
+    setView("logbook");
+    setAnnouncement(`Project ${status}.`);
+    setEndingProject(null);
+    requestAnimationFrame(() => document.getElementById(`log-project-${endingProject.id}`)?.focus());
+  }
+
+  async function reopenProject(entry: ProjectLog, trigger: HTMLButtonElement) {
+    if (lifecycleNow.current || !entry.canReopen) return;
+    lifecycleNow.current = true;
+    setLifecycleBusy(true);
+    setLifecycleError("");
+    try {
+      const { value, history: historyState } = await invoke<TaskWrite<TaskProjection>>("reopen_project", { id: entry.id });
+      applyTaskProjection(value);
+      updateBusinessHistory(historyState);
+      setSelection(emptySelection);
+      setView(`project:${entry.id}`);
+      setAnnouncement("Project reopened.");
+    } catch (reason) {
+      setLifecycleError(typeof reason === "string" ? reason : "Couldn’t reopen the project. Try again.");
+      requestAnimationFrame(() => trigger.focus());
+    } finally {
+      lifecycleNow.current = false;
+      setLifecycleBusy(false);
+    }
   }
 
   function refreshRestoredWorkspace() {
@@ -597,6 +684,7 @@ function App() {
     setProjectStatus("loading");
     setProjectLoadAttempt((attempt) => attempt + 1);
     setHistory([]);
+    setProjectHistory([]);
     setStatus("loading");
     setView("inbox");
     setLifecycleError("");
@@ -607,7 +695,8 @@ function App() {
 
   async function replayHistory(direction: HistoryDirection) {
     const allowed = direction === "undo" ? businessHistory.canUndo : businessHistory.canRedo;
-    if (!allowed || !historyAvailable || lifecycleNow.current || editingNow.current || checklistNow.current || savingNow.current) return;
+    if (!allowed || !historyAvailable || lifecycleNow.current || editingNow.current || checklistNow.current || savingNow.current
+        || projectWritePending.current || areaMovePending.current) return;
     lifecycleNow.current = true;
     setLifecycleBusy(true);
     setLifecycleError("");
@@ -619,31 +708,45 @@ function App() {
         archive: archiveView,
       });
       const { projection } = value;
-      activeRead.current++;
-      const activeTasks = [...projection.inbox, ...projection.areaTasks, ...projection.projectTasks];
-      setTasks(activeTasks);
-      setStatus("ready");
-      if (projection.archive) {
-        historyRead.current++;
-        setHistory(projection.archive);
-      }
+      const activeTasks = applyTaskProjection(projection);
       updateBusinessHistory(history);
 
-      const visible = activeView ? activeTasks.filter(matchesActiveView) : projection.archive ?? [];
-      const ordered = view === "logbook" ? Array.from(historyByDay(visible, historyFilter).values()).flat() : visible;
-      const original = direction === "undo" && value.selection?.view === view
+      const replayedProjectView = value.projectId ? `project:${value.projectId}` as const : null;
+      const projectIsActive = projection.projects.some(({ id }) => id === value.projectId);
+      if (replayedProjectView === view && !projectIsActive) {
+        setView("logbook");
+        setHistoryFilter("all");
+        setSelection(emptySelection);
+        void loadArchive("logbook");
+        setAnnouncement(direction === "undo" ? "Project action undone." : "Project action redone.");
+        requestAnimationFrame(() => document.getElementById("logbook")?.focus());
+        return;
+      }
+      const returnToProject = Boolean(replayedProjectView && projectIsActive && direction === "undo"
+        && view === "logbook" && value.selection?.view === replayedProjectView);
+      const nextView = returnToProject && replayedProjectView ? replayedProjectView : view;
+      const visible = returnToProject ? activeTasks.filter((task) => task.projectId === value.projectId)
+        : activeView ? activeTasks.filter(matchesActiveView) : projection.archive ?? [];
+      const ordered = nextView === "logbook" ? Array.from(historyByDay(visible, historyFilter).values()).flat() : visible;
+      const original = direction === "undo" && value.selection?.view === nextView
         ? { ...value.selection, ids: new Set(value.selection.ids) } : null;
       const next = selectionAfterReplay(selection, visibleIds, ordered.map(({ id }) => id), value.ids, original);
       setSelection(next);
-      setAnnouncement(direction === "undo" ? "Task action undone." : "Task action redone.");
-      requestAnimationFrame(() => {
-        const target = next.active && document.getElementById(`edit-${next.active}`);
-        (target || document.getElementById(view))?.focus();
-      });
+      const subject = value.projectId ? "Project" : "Task";
+      setAnnouncement(direction === "undo" ? `${subject} action undone.` : `${subject} action redone.`);
+      if (returnToProject) {
+        navigationFocus.current = next.active ? `edit-${next.active}` : nextView;
+        setView(nextView);
+      } else {
+        requestAnimationFrame(() => {
+          const target = next.active && document.getElementById(`edit-${next.active}`);
+          (target || document.getElementById(nextView))?.focus();
+        });
+      }
     } catch {
       setLifecycleError(direction === "undo"
-        ? "Couldn’t undo the task action. Try again."
-        : "Couldn’t redo the task action. Try again.");
+        ? "Couldn’t undo the last action. Try again."
+        : "Couldn’t redo the last action. Try again.");
       requestAnimationFrame(() => document.getElementById(`business-${direction}`)?.focus());
     } finally {
       lifecycleNow.current = false;
@@ -993,6 +1096,10 @@ function App() {
                 <button className="secondary" type="button" aria-disabled={projectWorking || taskWriteBusy}
                   onClick={() => void toggleProjectPause()}>{project.paused ? "Resume project" : "Pause project"}</button>
                 <button className="secondary" type="button" disabled={projectWorking || taskWriteBusy}
+                  onClick={(event) => void openProjectEnd("complete", event.currentTarget)}>Complete Project…</button>
+                <button className="task-cancel" type="button" disabled={projectWorking || taskWriteBusy}
+                  onClick={(event) => void openProjectEnd("cancel", event.currentTarget)}>Cancel Project…</button>
+                <button className="secondary" type="button" disabled={projectWorking || taskWriteBusy}
                   onClick={(event) => void openContainerArchive({ kind: "project", id: project.id, name: project.title }, event.currentTarget)}>
                   Archive Project…
                 </button>
@@ -1021,6 +1128,8 @@ function App() {
           {projectError && <p className="error" role="alert">{projectError}</p>}
           {projectEditor && <ProjectDialog project={projectEditor.project} defaultArea={projectEditor.defaultArea} areas={areas}
             onClose={closeProjectEditor} onSaved={projectSaved} />}
+          {endingProject && <ProjectEndDialog target={endingProject} selection={selectionContext}
+            onClose={closeProjectEnd} onFinished={projectEnded} />}
           {archivingContainer && <ContainerArchiveDialog target={archivingContainer}
             onClose={closeContainerArchive} onArchived={containerArchived} />}
           {lifecycleError && <p className="error" role="alert">{lifecycleError}</p>}
@@ -1048,8 +1157,21 @@ function App() {
                 <section className="history-day" key={day}>
                   <h2>{day}</h2>
                   <ul className="task-list" aria-label={day}>
-                    {entries.map((task) => (
-                      <li className="history-row" key={task.id} data-selected={selection.ids.has(task.id)}>
+                    {entries.map((task) => "canReopen" in task ? (
+                      <li className="history-row project-history-row" key={`project:${task.id}`}
+                        id={`log-project-${task.id}`} tabIndex={-1}>
+                        <div>
+                          <strong>{task.title}</strong>
+                          <span className="task-status">Project · {task.status === "completed" ? "Completed" : "Canceled"}</span>
+                        </div>
+                        <button className="secondary" type="button" aria-label={`Reopen ${task.title}`}
+                          disabled={lifecycleBusy || !task.canReopen} onClick={(event) => void reopenProject(task, event.currentTarget)}>
+                          Reopen project
+                        </button>
+                        {!task.canReopen && <span className="task-status">Restore from Archive first.</span>}
+                      </li>
+                    ) : (
+                      <li className="history-row" key={`task:${task.id}`} data-selected={selection.ids.has(task.id)}>
                         <div><button className="task-title" type="button" {...selectionControl(task)}>{task.title}</button><span className="task-status">{task.status === "completed" ? "Completed" : "Canceled"}</span></div>
                         <div className="row-actions">
                           <button className="secondary" id={`lifecycle-${task.id}`} type="button" aria-label={`Restore ${task.title} to ${activeDestination(task)}`} disabled={lifecycleBusy} onClick={() => void changeLifecycle([task], "restore")}>

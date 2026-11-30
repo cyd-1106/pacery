@@ -7,6 +7,8 @@ use tauri::State;
 use uuid::Uuid;
 
 use crate::backup::{self, StagedBackup};
+use crate::project_lifecycle::{self, ProjectEnd, ProjectEndImpact, ProjectLog};
+use crate::projects::{self, Project};
 use crate::task_history::{
     Direction, HistoryState, Replayed, SelectionContext, TaskHistory, WriteResult,
 };
@@ -518,7 +520,7 @@ pub(crate) async fn change_tasks(
     .await
 }
 
-#[derive(Deserialize)]
+#[derive(Clone, Copy, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) enum Archive {
     Logbook,
@@ -532,6 +534,148 @@ pub(crate) struct TaskProjection {
     area_tasks: Vec<Task>,
     project_tasks: Vec<Task>,
     archive: Option<Vec<Task>>,
+    projects: Vec<Project>,
+    project_history: Option<Vec<ProjectLog>>,
+}
+
+impl TaskProjection {
+    fn read(connection: &Connection, archive: Option<Archive>) -> rusqlite::Result<Self> {
+        let history = match archive {
+            Some(Archive::Logbook) => Some(read_history(connection)?),
+            Some(Archive::Trash) => Some(read_trash(connection)?),
+            None => None,
+        };
+        let project_history = match archive {
+            Some(Archive::Logbook) => Some(project_lifecycle::history(connection)?),
+            _ => None,
+        };
+        let mut projection = Self {
+            inbox: Vec::new(),
+            area_tasks: Vec::new(),
+            project_tasks: Vec::new(),
+            archive: history,
+            projects: projects::read(connection, false)?,
+            project_history,
+        };
+        for task in read_active_tasks(connection, false)? {
+            match (&task.area_id, &task.project_id) {
+                (_, Some(_)) => projection.project_tasks.push(task),
+                (Some(_), None) => projection.area_tasks.push(task),
+                (None, None) => projection.inbox.push(task),
+            }
+        }
+        Ok(projection)
+    }
+}
+
+#[derive(Serialize)]
+#[serde(tag = "status", rename_all = "camelCase")]
+pub(crate) enum ProjectEndResult {
+    Applied { projection: TaskProjection },
+    Changed { impact: ProjectEndImpact },
+}
+
+fn apply_project_end(
+    store: &mut Store,
+    id: &str,
+    action: ProjectEnd,
+    expected: &ProjectEndImpact,
+    selection: Option<SelectionContext>,
+) -> rusqlite::Result<WriteResult<ProjectEndResult>> {
+    let ids: Vec<_> = expected.tasks.iter().map(|task| task.id.clone()).collect();
+    store.history.record_with_project(
+        &mut store.connection,
+        &ids,
+        Some(id),
+        selection,
+        |connection| {
+            let status: String =
+                connection.query_row("SELECT status FROM projects WHERE id = ?1", [id], |row| {
+                    row.get(0)
+                })?;
+            if status != action.status() {
+                let current = project_lifecycle::impact(connection, id)?;
+                if current != *expected {
+                    return Ok(ProjectEndResult::Changed { impact: current });
+                }
+                project_lifecycle::end(connection, id, action.status())?;
+            }
+            Ok(ProjectEndResult::Applied {
+                projection: TaskProjection::read(connection, Some(Archive::Logbook))?,
+            })
+        },
+    )
+}
+
+#[tauri::command]
+pub(crate) async fn preview_project_end(
+    store: State<'_, InboxStore>,
+    id: String,
+) -> Result<ProjectEndImpact, String> {
+    with_connection(store, move |connection| {
+        let transaction = connection.transaction()?;
+        let impact = project_lifecycle::impact(&transaction, &id)?;
+        transaction.commit()?;
+        Ok(impact)
+    })
+    .await
+    .map_err(|_| "Couldn’t check the project. Try again.".into())
+}
+
+#[tauri::command]
+pub(crate) async fn end_project(
+    store: State<'_, InboxStore>,
+    id: String,
+    action: ProjectEnd,
+    expected: ProjectEndImpact,
+    selection: Option<SelectionContext>,
+) -> Result<WriteResult<ProjectEndResult>, String> {
+    with_store(store, move |store| {
+        apply_project_end(store, &id, action, &expected, selection)
+    })
+    .await
+    .map_err(|_| "Couldn’t update the project. Try again.".into())
+}
+
+#[tauri::command]
+pub(crate) async fn reopen_project(
+    store: State<'_, InboxStore>,
+    id: String,
+) -> Result<WriteResult<TaskProjection>, String> {
+    with_store(store, move |store| {
+        store.history.record_with_project(
+            &mut store.connection,
+            &[],
+            Some(&id),
+            None,
+            |connection| {
+                project_lifecycle::reopen(connection, &id)?;
+                TaskProjection::read(connection, Some(Archive::Logbook))
+            },
+        )
+    })
+    .await
+    .map_err(|_| "Couldn’t reopen the project. Check that its area is active and try again.".into())
+}
+
+#[derive(Serialize)]
+pub(crate) struct Logbook {
+    tasks: Vec<Task>,
+    projects: Vec<ProjectLog>,
+}
+
+#[tauri::command]
+pub(crate) async fn list_logbook(store: State<'_, InboxStore>) -> Result<Logbook, String> {
+    with_connection(store, |connection| {
+        let transaction = connection.transaction()?;
+        let result = Logbook {
+            tasks: read_history(&transaction)?,
+            projects: project_lifecycle::history(&transaction)?,
+        };
+        transaction.commit()?;
+        Ok(result)
+    })
+    .await
 }
 
 #[tauri::command]
@@ -552,25 +696,7 @@ pub(crate) async fn replay_task_history(
         store
             .history
             .replay(&mut store.connection, direction, revision, |connection| {
-                let archive = match archive {
-                    Some(Archive::Logbook) => Some(read_history(connection)?),
-                    Some(Archive::Trash) => Some(read_trash(connection)?),
-                    None => None,
-                };
-                let mut projection = TaskProjection {
-                    inbox: Vec::new(),
-                    area_tasks: Vec::new(),
-                    project_tasks: Vec::new(),
-                    archive,
-                };
-                for task in read_active_tasks(connection, false)? {
-                    match (&task.area_id, &task.project_id) {
-                        (_, Some(_)) => projection.project_tasks.push(task),
-                        (Some(_), None) => projection.area_tasks.push(task),
-                        (None, None) => projection.inbox.push(task),
-                    }
-                }
-                Ok(projection)
+                TaskProjection::read(connection, archive)
             })
     })
     .await
@@ -620,6 +746,146 @@ mod tests {
 
     fn capture(connection: &Connection, id: &str, title: &str) -> rusqlite::Result<Task> {
         capture_in_area(connection, id, title, None)
+    }
+
+    #[test]
+    fn project_end_revalidates_the_batch_and_replays_project_and_tasks_together() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("pacery.sqlite3");
+        let mut store = session(&path);
+        store.connection.execute_batch(
+            "INSERT INTO projects (id,title,position,paused) VALUES ('project','Project',0,1);
+             INSERT INTO tasks (rowid,id,title,project_id) VALUES
+                (11,'first','First','project'), (22,'second','Second','project'),
+                (33,'ended','Historical','project'), (44,'trash','Trashed','project');
+             UPDATE tasks SET status='completed', ended_at='2020-01-01T00:00:00.000Z' WHERE id='ended';
+             UPDATE tasks SET trashed_at=created_at WHERE id='trash';",
+        ).unwrap();
+        let status = |connection: &Connection, id: &str| -> (String, Option<String>) {
+            connection
+                .query_row(
+                    "SELECT status, ended_at FROM tasks WHERE id=?1",
+                    [id],
+                    |row| Ok((row.get(0)?, row.get(1)?)),
+                )
+                .unwrap()
+        };
+        let preview = project_lifecycle::impact(&store.connection, "project").unwrap();
+        assert_eq!(
+            preview
+                .tasks
+                .iter()
+                .map(|task| task.id.as_str())
+                .collect::<Vec<_>>(),
+            ["second", "first"]
+        );
+        store
+            .connection
+            .execute("UPDATE tasks SET title='Renamed' WHERE id='second'", [])
+            .unwrap();
+        let stale =
+            apply_project_end(&mut store, "project", ProjectEnd::Complete, &preview, None).unwrap();
+        let ProjectEndResult::Changed { impact: updated } = stale.value else {
+            panic!("changed preview accepted");
+        };
+        assert_eq!(stale.history.revision, 0);
+        store
+            .connection
+            .execute_batch(
+                "CREATE TRIGGER fail_task_end BEFORE UPDATE OF status ON tasks WHEN new.id='second'
+             BEGIN SELECT RAISE(ABORT, 'second task failed'); END;",
+            )
+            .unwrap();
+        assert!(
+            apply_project_end(&mut store, "project", ProjectEnd::Complete, &updated, None).is_err()
+        );
+        assert_eq!(status(&store.connection, "first"), ("pending".into(), None));
+        assert_eq!(
+            projects::read(&store.connection, false).unwrap()[0].status,
+            "pending"
+        );
+        assert_eq!(store.history.state().revision, 0);
+        store
+            .connection
+            .execute_batch("DROP TRIGGER fail_task_end;")
+            .unwrap();
+        let ended =
+            apply_project_end(&mut store, "project", ProjectEnd::Complete, &updated, None).unwrap();
+        assert!(matches!(ended.value, ProjectEndResult::Applied { .. }));
+        assert!(projects::read(&store.connection, false).unwrap().is_empty());
+        let finished = projects::read(&store.connection, true).unwrap().remove(0);
+        let timestamp = finished.ended_at.clone();
+        assert_eq!(
+            status(&store.connection, "first"),
+            ("completed".into(), timestamp.clone())
+        );
+        assert_eq!(
+            status(&store.connection, "second"),
+            ("completed".into(), timestamp.clone())
+        );
+        assert!(finished.paused);
+        assert_eq!(
+            status(&store.connection, "ended").1.as_deref(),
+            Some("2020-01-01T00:00:00.000Z")
+        );
+        assert_eq!(status(&store.connection, "trash"), ("pending".into(), None));
+        let retry =
+            apply_project_end(&mut store, "project", ProjectEnd::Complete, &updated, None).unwrap();
+        assert_eq!(retry.history.revision, ended.history.revision);
+        let undone = store
+            .history
+            .replay(
+                &mut store.connection,
+                Direction::Undo,
+                retry.history.revision,
+                |connection| TaskProjection::read(connection, Some(Archive::Logbook)),
+            )
+            .unwrap();
+        assert_eq!(
+            projects::read(&store.connection, false).unwrap()[0].status,
+            "pending"
+        );
+        assert_eq!(status(&store.connection, "first"), ("pending".into(), None));
+        let redone = store
+            .history
+            .replay(
+                &mut store.connection,
+                Direction::Redo,
+                undone.history.revision,
+                |_| Ok(()),
+            )
+            .unwrap();
+        assert_eq!(status(&store.connection, "first").1, timestamp);
+        store
+            .history
+            .replay(
+                &mut store.connection,
+                Direction::Undo,
+                redone.history.revision,
+                |_| Ok(()),
+            )
+            .unwrap();
+        let canceled =
+            apply_project_end(&mut store, "project", ProjectEnd::Cancel, &updated, None).unwrap();
+        assert!(!canceled.history.can_redo);
+        drop(store);
+
+        let store = session(&path);
+        assert_eq!(
+            projects::read(&store.connection, true).unwrap()[0].status,
+            "canceled"
+        );
+        assert_eq!(status(&store.connection, "first").0, "canceled");
+        assert_eq!(
+            project_lifecycle::history(&store.connection).unwrap().len(),
+            1
+        );
+        project_lifecycle::reopen(&store.connection, "project").unwrap();
+        assert_eq!(
+            projects::read(&store.connection, false).unwrap()[0].status,
+            "pending"
+        );
+        assert_eq!(status(&store.connection, "first").0, "canceled");
     }
 
     #[test]

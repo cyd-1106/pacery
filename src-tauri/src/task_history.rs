@@ -41,6 +41,7 @@ pub(crate) struct WriteResult<T> {
 pub(crate) struct Replayed<T> {
     ids: Vec<String>,
     selection: Option<SelectionContext>,
+    project_id: Option<String>,
     projection: T,
 }
 
@@ -155,6 +156,7 @@ impl Change {
 #[derive(Clone)]
 struct Entry {
     changes: Vec<Change>,
+    project: Option<ProjectChange>,
     selection: Option<SelectionContext>,
 }
 
@@ -167,6 +169,7 @@ impl Entry {
                 .map(|change| change.id.clone())
                 .collect(),
             selection: self.selection.clone(),
+            project_id: self.project.as_ref().map(|change| change.id.clone()),
             projection,
         }
     }
@@ -178,6 +181,51 @@ pub(crate) struct TaskHistory {
     cursor: usize,
     revision: u64,
     last_replay: Option<(Direction, usize)>,
+}
+
+#[derive(Clone, PartialEq)]
+struct ProjectState {
+    status: String,
+    ended_at: Option<String>,
+}
+
+impl ProjectState {
+    fn read(connection: &Connection, id: &str) -> rusqlite::Result<Self> {
+        connection.query_row(
+            "SELECT status, ended_at FROM projects WHERE id = ?1",
+            [id],
+            |row| {
+                Ok(Self {
+                    status: row.get(0)?,
+                    ended_at: row.get(1)?,
+                })
+            },
+        )
+    }
+}
+
+#[derive(Clone)]
+struct ProjectChange {
+    id: String,
+    before: ProjectState,
+    after: ProjectState,
+}
+
+impl ProjectChange {
+    fn replay(&self, connection: &Connection, direction: Direction) -> rusqlite::Result<()> {
+        let (expected, target) = match direction {
+            Direction::Undo => (&self.after, &self.before),
+            Direction::Redo => (&self.before, &self.after),
+        };
+        if ProjectState::read(connection, &self.id)? != *expected {
+            return Err(rusqlite::Error::QueryReturnedNoRows);
+        }
+        connection.execute(
+            "UPDATE projects SET status = ?2, ended_at = ?3 WHERE id = ?1",
+            params![self.id, target.status, target.ended_at],
+        )?;
+        Ok(())
+    }
 }
 
 impl TaskHistory {
@@ -203,12 +251,36 @@ impl TaskHistory {
         selection: Option<SelectionContext>,
         apply: impl FnOnce(&Connection) -> rusqlite::Result<T>,
     ) -> rusqlite::Result<WriteResult<T>> {
+        self.record_with_project(connection, ids, None, selection, apply)
+    }
+
+    pub(crate) fn record_with_project<T>(
+        &mut self,
+        connection: &mut Connection,
+        ids: &[String],
+        project_id: Option<&str>,
+        selection: Option<SelectionContext>,
+        apply: impl FnOnce(&Connection) -> rusqlite::Result<T>,
+    ) -> rusqlite::Result<WriteResult<T>> {
         let transaction = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let project_before = project_id
+            .map(|id| ProjectState::read(&transaction, id))
+            .transpose()?;
         let before = ids
             .iter()
             .map(|id| RowState::read(&transaction, id))
             .collect::<rusqlite::Result<Vec<_>>>()?;
         let value = apply(&transaction)?;
+        let project = if let Some((id, before)) = project_id.zip(project_before) {
+            let after = ProjectState::read(&transaction, id)?;
+            (before != after).then(|| ProjectChange {
+                id: id.to_owned(),
+                before,
+                after,
+            })
+        } else {
+            None
+        };
         let mut changes = Vec::new();
         for (id, before) in ids.iter().zip(before) {
             let after = RowState::read(&transaction, id)?;
@@ -222,9 +294,13 @@ impl TaskHistory {
             }
         }
         transaction.commit()?;
-        if !changes.is_empty() {
+        if !changes.is_empty() || project.is_some() {
             self.entries.truncate(self.cursor);
-            self.entries.push_back(Entry { changes, selection });
+            self.entries.push_back(Entry {
+                changes,
+                project,
+                selection,
+            });
             if self.entries.len() > LIMIT {
                 self.entries.pop_front();
             }
@@ -274,6 +350,9 @@ impl TaskHistory {
         for change in &mut entry.changes {
             change.replay(&transaction, direction)?;
         }
+        if let Some(project) = &entry.project {
+            project.replay(&transaction, direction)?;
+        }
         let value = entry.response(read(&transaction)?);
         transaction.commit()?;
         self.entries[index] = entry;
@@ -294,6 +373,7 @@ impl TaskHistory {
             return;
         }
         self.entries.truncate(self.cursor);
+        let mut projects = HashSet::new();
         // Skipping a batch leaves its changes on disk. Earlier entries for those
         // rows can no longer be replayed against the state they originally wrote.
         self.entries = self
@@ -301,8 +381,14 @@ impl TaskHistory {
             .drain(..)
             .rev()
             .filter(|entry| {
-                if entry.changes.iter().any(|change| ids.contains(&change.id)) {
+                if entry.changes.iter().any(|change| ids.contains(&change.id))
+                    || entry
+                        .project
+                        .as_ref()
+                        .is_some_and(|change| projects.contains(&change.id))
+                {
                     ids.extend(entry.changes.iter().map(|change| change.id.clone()));
+                    projects.extend(entry.project.iter().map(|change| change.id.clone()));
                     return false;
                 }
                 true
