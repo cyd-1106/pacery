@@ -20,6 +20,7 @@ pub fn run() {
             inbox::list_inbox,
             inbox::capture_task,
             inbox::edit_task,
+            inbox::save_task_checklist,
             inbox::change_task_lifecycle,
             inbox::list_task_history,
             inbox::list_trash,

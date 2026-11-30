@@ -1,3 +1,4 @@
+use std::collections::HashSet;
 use std::sync::{Arc, Mutex};
 
 use rusqlite::{Connection, TransactionBehavior, params};
@@ -6,6 +7,13 @@ use tauri::State;
 use uuid::Uuid;
 
 pub(crate) struct InboxStore(pub Arc<Mutex<Connection>>);
+
+#[derive(Debug, Deserialize, PartialEq, Serialize)]
+pub(crate) struct ChecklistItem {
+    id: String,
+    text: String,
+    done: bool,
+}
 
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -16,6 +24,7 @@ pub(crate) struct Task {
     status: String,
     ended_at: Option<String>,
     trashed_at: Option<String>,
+    checklist: Vec<ChecklistItem>,
 }
 
 impl Task {
@@ -27,8 +36,68 @@ impl Task {
             status: row.get(3)?,
             ended_at: row.get(4)?,
             trashed_at: row.get(5)?,
+            checklist: read_checklist(row, 6)?,
         })
     }
+}
+
+fn read_checklist(row: &rusqlite::Row<'_>, column: usize) -> rusqlite::Result<Vec<ChecklistItem>> {
+    let raw: String = row.get(column)?;
+    serde_json::from_str(&raw).map_err(|error| {
+        rusqlite::Error::FromSqlConversionFailure(
+            column,
+            rusqlite::types::Type::Text,
+            Box::new(error),
+        )
+    })
+}
+
+fn validate_checklist(items: &mut [ChecklistItem]) -> Result<(), String> {
+    let mut ids = HashSet::with_capacity(items.len());
+    for item in items {
+        item.id = Uuid::parse_str(&item.id)
+            .map_err(|_| "Invalid checklist item ID")?
+            .to_string();
+        if !ids.insert(&item.id) {
+            return Err("Duplicate checklist item ID".into());
+        }
+        item.text = item.text.trim().to_owned();
+        if item.text.is_empty() {
+            return Err("Enter text for each checklist item".into());
+        }
+    }
+    Ok(())
+}
+
+fn write_checklist(
+    connection: &mut Connection,
+    id: &str,
+    expected: &[ChecklistItem],
+    items: &[ChecklistItem],
+) -> rusqlite::Result<Task> {
+    let transaction = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    let current = transaction.query_row(
+        "SELECT id, title, notes, status, ended_at, trashed_at, checklist FROM tasks
+         WHERE id = ?1 AND status = 'pending' AND trashed_at IS NULL",
+        [id],
+        Task::read,
+    )?;
+    if current.checklist == items {
+        return Ok(current);
+    }
+    if current.checklist != expected {
+        return Err(rusqlite::Error::QueryReturnedNoRows);
+    }
+    let json = serde_json::to_string(items)
+        .map_err(|error| rusqlite::Error::ToSqlConversionFailure(Box::new(error)))?;
+    let updated = transaction.query_row(
+        "UPDATE tasks SET checklist = ?2 WHERE id = ?1
+         RETURNING id, title, notes, status, ended_at, trashed_at, checklist",
+        params![id, json],
+        Task::read,
+    )?;
+    transaction.commit()?;
+    Ok(updated)
 }
 
 async fn with_store<T: Send + 'static>(
@@ -49,7 +118,7 @@ async fn with_store<T: Send + 'static>(
 
 fn read_tasks(connection: &Connection) -> rusqlite::Result<Vec<Task>> {
     let mut statement = connection.prepare(
-        "SELECT id, title, notes, status, ended_at, trashed_at FROM tasks WHERE status = 'pending' AND trashed_at IS NULL ORDER BY rowid DESC",
+        "SELECT id, title, notes, status, ended_at, trashed_at, checklist FROM tasks WHERE status = 'pending' AND trashed_at IS NULL ORDER BY rowid DESC",
     )?;
     statement.query_map([], Task::read)?.collect()
 }
@@ -63,7 +132,7 @@ fn capture(connection: &mut Connection, id: &str, title: &str) -> rusqlite::Resu
         params![id, title],
     )?;
     let task = transaction.query_row(
-        "SELECT id, title, notes, status, ended_at, trashed_at FROM tasks WHERE id = ?1",
+        "SELECT id, title, notes, status, ended_at, trashed_at, checklist FROM tasks WHERE id = ?1",
         [id],
         Task::read,
     )?;
@@ -74,7 +143,7 @@ fn capture(connection: &mut Connection, id: &str, title: &str) -> rusqlite::Resu
 fn edit(connection: &Connection, id: &str, title: &str, notes: &str) -> rusqlite::Result<Task> {
     connection.query_row(
         "UPDATE tasks SET title = ?2, notes = ?3 WHERE id = ?1 AND status = 'pending' AND trashed_at IS NULL
-         RETURNING id, title, notes, status, ended_at, trashed_at",
+         RETURNING id, title, notes, status, ended_at, trashed_at, checklist",
         params![id, title, notes],
         Task::read,
     )
@@ -106,7 +175,7 @@ fn change_status(
                  ELSE coalesce(ended_at, strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))
              END
          WHERE id = ?1 AND trashed_at IS NULL AND (status = 'pending' OR status = ?2 OR ?2 = 'pending')
-         RETURNING id, title, notes, status, ended_at, trashed_at",
+         RETURNING id, title, notes, status, ended_at, trashed_at, checklist",
         params![id, status],
         Task::read,
     )
@@ -114,7 +183,7 @@ fn change_status(
 
 fn read_history(connection: &Connection) -> rusqlite::Result<Vec<Task>> {
     let mut statement = connection.prepare(
-        "SELECT id, title, notes, status, ended_at, trashed_at FROM tasks
+        "SELECT id, title, notes, status, ended_at, trashed_at, checklist FROM tasks
          WHERE status IN ('completed', 'canceled') AND trashed_at IS NULL ORDER BY ended_at DESC, rowid DESC",
     )?;
     statement.query_map([], Task::read)?.collect()
@@ -122,7 +191,7 @@ fn read_history(connection: &Connection) -> rusqlite::Result<Vec<Task>> {
 
 fn read_trash(connection: &Connection) -> rusqlite::Result<Vec<Task>> {
     let mut statement = connection.prepare(
-        "SELECT id, title, notes, status, ended_at, trashed_at FROM tasks
+        "SELECT id, title, notes, status, ended_at, trashed_at, checklist FROM tasks
          WHERE trashed_at IS NOT NULL ORDER BY trashed_at DESC, rowid DESC",
     )?;
     statement.query_map([], Task::read)?.collect()
@@ -134,7 +203,7 @@ fn set_trashed(connection: &Connection, id: &str, trashed: bool) -> rusqlite::Re
              WHEN ?2 THEN coalesce(trashed_at, strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))
              ELSE NULL
          END WHERE id = ?1
-         RETURNING id, title, notes, status, ended_at, trashed_at",
+         RETURNING id, title, notes, status, ended_at, trashed_at, checklist",
         params![id, trashed],
         Task::read,
     )
@@ -207,6 +276,20 @@ pub(crate) async fn edit_task(
     let title = task_title(&title)?;
     with_store(store, move |connection| {
         edit(connection, &id, &title, &notes)
+    })
+    .await
+}
+
+#[tauri::command]
+pub(crate) async fn save_task_checklist(
+    store: State<'_, InboxStore>,
+    id: String,
+    expected: Vec<ChecklistItem>,
+    mut items: Vec<ChecklistItem>,
+) -> Result<Task, String> {
+    validate_checklist(&mut items)?;
+    with_store(store, move |connection| {
+        write_checklist(connection, &id, &expected, &items)
     })
     .await
 }
@@ -433,5 +516,47 @@ mod tests {
         assert!(capture(&mut store, "first", "Replay cannot restore this").is_err());
         assert!(set_trashed(&store, "first", false).is_err());
         assert_eq!(read_trash(&store).unwrap()[0].id, "untargeted");
+    }
+
+    #[test]
+    fn checklist_persists_order_and_supports_independent_reversal() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("pacery.sqlite3");
+        let mut store = persistence::open(&path).unwrap();
+        capture(&mut store, "task", "Task").unwrap();
+        let mut items = vec![
+            ChecklistItem {
+                id: "019a0000-0000-7000-8000-000000000001".into(),
+                text: "  寄样品  ".into(),
+                done: false,
+            },
+            ChecklistItem {
+                id: "019a0000-0000-7000-8000-000000000002".into(),
+                text: "Pack".into(),
+                done: true,
+            },
+        ];
+        validate_checklist(&mut items).unwrap();
+        items.reverse();
+        write_checklist(&mut store, "task", &[], &items).unwrap();
+        edit(&store, "task", "Renamed", "Notes").unwrap();
+        drop(store);
+
+        let mut store = persistence::open(&path).unwrap();
+        let task = read_tasks(&store).unwrap().pop().unwrap();
+        assert_eq!(task.checklist, items);
+        assert_eq!(task.checklist[1].text, "寄样品");
+        assert!(write_checklist(&mut store, "task", &[], &items[..1]).is_err());
+        write_checklist(&mut store, "task", &[], &items).unwrap();
+        let undone = write_checklist(&mut store, "task", &items, &[]).unwrap();
+        assert!(undone.checklist.is_empty());
+        assert_eq!(
+            (
+                undone.title.as_str(),
+                undone.notes.as_str(),
+                undone.status.as_str()
+            ),
+            ("Renamed", "Notes", "pending")
+        );
     }
 }

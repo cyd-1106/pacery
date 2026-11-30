@@ -2,6 +2,8 @@ import { useEffect, useRef, useState } from "react";
 import type { FormEvent, KeyboardEvent, MouseEvent } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { openUrl } from "@tauri-apps/plugin-opener";
+import { Checklist } from "./Checklist";
+import type { ChecklistHistory, ChecklistItem } from "./Checklist";
 import "./App.css";
 
 type Task = {
@@ -11,6 +13,7 @@ type Task = {
   status: "pending" | "completed" | "canceled";
   endedAt: string | null;
   trashedAt: string | null;
+  checklist: ChecklistItem[];
 };
 type LoadStatus = "loading" | "ready" | "error";
 type ArchiveView = "logbook" | "trash";
@@ -57,12 +60,15 @@ function App() {
   const [editDraft, setEditDraft] = useState<Task | null>(null);
   const [editError, setEditError] = useState("");
   const [editingBusy, setEditingBusy] = useState(false);
+  const [checklistBusy, setChecklistBusy] = useState(false);
   const input = useRef<HTMLInputElement>(null);
   const purgeDialog = useRef<HTMLDialogElement>(null);
   const purgeTrigger = useRef<HTMLButtonElement>(null);
   const pendingCapture = useRef<{ id: string; title: string } | null>(null);
   const savingNow = useRef(false);
   const editingNow = useRef(false);
+  const checklistNow = useRef(false);
+  const checklistHistory = useRef(new Map<string, ChecklistHistory>());
   const lifecycleNow = useRef(false);
   const historyRead = useRef(0);
   const composing = useRef(false);
@@ -142,7 +148,7 @@ function App() {
   }
 
   async function saveEdit(next?: Task, restoreFocus = true) {
-    if (!editDraft || editingNow.current || composing.current || performance.now() - compositionEndAt.current < 35) {
+    if (!editDraft || editingNow.current || checklistNow.current || composing.current || performance.now() - compositionEndAt.current < 35) {
       return false;
     }
     const title = editDraft.title.trim();
@@ -175,6 +181,22 @@ function App() {
     }
   }
 
+  async function saveChecklist(id: string, expected: ChecklistItem[], items: ChecklistItem[]) {
+    if (editingNow.current || checklistNow.current || lifecycleNow.current) {
+      throw new Error("A task write is in progress");
+    }
+    checklistNow.current = true;
+    setChecklistBusy(true);
+    try {
+      const updated = await invoke<Task>("save_task_checklist", { id, expected, items });
+      setTasks((current) => current.map((task) => task.id === id ? updated : task));
+      setEditDraft((current) => current?.id === id ? { ...current, checklist: updated.checklist } : current);
+    } finally {
+      checklistNow.current = false;
+      setChecklistBusy(false);
+    }
+  }
+
   async function loadArchive(target: ArchiveView) {
     const read = ++historyRead.current;
     setHistoryStatus("loading");
@@ -191,7 +213,7 @@ function App() {
 
   async function navigate(event: MouseEvent<HTMLAnchorElement>, next: View) {
     event.preventDefault();
-    if (view === next || lifecycleNow.current || editingNow.current || savingNow.current) return;
+    if (view === next || lifecycleNow.current || editingNow.current || checklistNow.current || savingNow.current) return;
     if (editDraft && !await saveEdit(undefined, false)) return;
     setLifecycleError("");
     setView(next);
@@ -202,7 +224,7 @@ function App() {
   }
 
   async function changeLifecycle(task: Task, action: TaskAction) {
-    if (lifecycleNow.current || editingNow.current || savingNow.current) return;
+    if (lifecycleNow.current || editingNow.current || checklistNow.current || savingNow.current) return;
     lifecycleNow.current = true;
     setLifecycleBusy(true);
     setLifecycleError("");
@@ -271,6 +293,7 @@ function App() {
     try {
       await invoke("purge_trashed_tasks", { targets: purgeTargets });
       const removed = new Set(purgeTargets.map(({ id }) => id));
+      for (const id of removed) checklistHistory.current.delete(id);
       setHistory((current) => current.filter(({ id }) => !removed.has(id)));
       setPurgeTargets(null);
       setAnnouncement(purgeTargets.length === 1 ? "Task permanently deleted." : `${purgeTargets.length} tasks permanently deleted.`);
@@ -283,9 +306,9 @@ function App() {
     }
   }
 
-  function editKeys(event: KeyboardEvent<HTMLFormElement>) {
+  function editKeys(event: KeyboardEvent<HTMLElement>) {
     if (guardComposition(event)) return;
-    if (event.key === "Escape" && editDraft && !editingNow.current) {
+    if (event.key === "Escape" && editDraft && !editingNow.current && !checklistNow.current) {
       event.preventDefault();
       closeEditor(editDraft.id);
     } else if (event.key === "Enter" && (event.metaKey || event.ctrlKey)) {
@@ -416,22 +439,22 @@ function App() {
                   Empty Trash
                 </button>
                 <ul className="task-list" aria-label="Trashed tasks">
-                {history.map((task) => {
-                  const destination = task.status === "pending" ? "Inbox" : "Logbook";
-                  return (
-                    <li className="history-row" key={task.id}>
-                      <div><div>{task.title}</div><span className="task-status">Restores to {destination}</span></div>
-                      <div className="row-actions">
-                        <button className="secondary" id={`lifecycle-${task.id}`} type="button" aria-label={`Restore ${task.title} to ${destination}`} disabled={lifecycleBusy} onClick={() => void changeLifecycle(task, "restoreFromTrash")}>
-                          Restore
-                        </button>
-                        <button className="task-cancel" type="button" aria-label={`Permanently delete ${task.title}`} disabled={lifecycleBusy} onClick={(event) => confirmPurge([task], event.currentTarget)}>
-                          Delete permanently
-                        </button>
-                      </div>
-                    </li>
-                  );
-                })}
+                  {history.map((task) => {
+                    const destination = task.status === "pending" ? "Inbox" : "Logbook";
+                    return (
+                      <li className="history-row" key={task.id}>
+                        <div><div>{task.title}</div><span className="task-status">Restores to {destination}</span></div>
+                        <div className="row-actions">
+                          <button className="secondary" id={`lifecycle-${task.id}`} type="button" aria-label={`Restore ${task.title} to ${destination}`} disabled={lifecycleBusy} onClick={() => void changeLifecycle(task, "restoreFromTrash")}>
+                            Restore
+                          </button>
+                          <button className="task-cancel" type="button" aria-label={`Permanently delete ${task.title}`} disabled={lifecycleBusy} onClick={(event) => confirmPurge([task], event.currentTarget)}>
+                            Delete permanently
+                          </button>
+                        </div>
+                      </li>
+                    );
+                  })}
                 </ul>
               </>
             )
@@ -503,55 +526,71 @@ function App() {
                   {tasks.map((task) => (
                     <li key={task.id}>
                       {task.id === editDraft?.id ? (
-                        <form
-                          className="task-editor"
-                          onSubmit={(event) => { event.preventDefault(); void saveEdit(); }}
-                          onKeyDown={editKeys}
-                          onCompositionStart={() => { composing.current = true; }}
-                          onCompositionEnd={compositionEnded}
-                        >
-                          <label htmlFor="edit-title">Title</label>
-                          <input
-                            id="edit-title"
-                            autoFocus
-                            value={editDraft.title}
-                            readOnly={editingBusy}
-                            onChange={(event) => setEditDraft({ ...editDraft, title: event.target.value })}
+                        <div className="task-editor">
+                          <form
+                            className="task-fields"
+                            id="task-edit-form"
+                            onSubmit={(event) => { event.preventDefault(); void saveEdit(); }}
+                            onKeyDown={editKeys}
+                            onCompositionStart={() => { composing.current = true; }}
+                            onCompositionEnd={compositionEnded}
+                          >
+                            <label htmlFor="edit-title">Title</label>
+                            <input
+                              id="edit-title"
+                              autoFocus
+                              value={editDraft.title}
+                              readOnly={editingBusy}
+                              onChange={(event) => {
+                                const title = event.target.value;
+                                setEditDraft((current) => current && { ...current, title });
+                              }}
+                            />
+                            <label htmlFor="edit-notes">Notes</label>
+                            <textarea
+                              id="edit-notes"
+                              rows={3}
+                              value={editDraft.notes}
+                              readOnly={editingBusy}
+                              onChange={(event) => {
+                                const notes = event.target.value;
+                                setEditDraft((current) => current && { ...current, notes });
+                              }}
+                            />
+                            {noteLinks(editDraft.notes).map((link) => (
+                              <button className="note-link" key={link} type="button" onClick={() => {
+                                void openUrl(link).catch(() => setEditError("The link couldn’t be opened."));
+                              }}>
+                                Open {link}
+                              </button>
+                            ))}
+                            {editError && <p className="error" role="alert">{editError}</p>}
+                          </form>
+                          <Checklist
+                            taskId={task.id}
+                            items={task.checklist}
+                            history={checklistHistory.current}
+                            disabled={editingBusy || lifecycleBusy}
+                            save={(expected, next) => saveChecklist(task.id, expected, next)}
                           />
-                          <label htmlFor="edit-notes">Notes</label>
-                          <textarea
-                            id="edit-notes"
-                            rows={3}
-                            value={editDraft.notes}
-                            readOnly={editingBusy}
-                            onChange={(event) => setEditDraft({ ...editDraft, notes: event.target.value })}
-                          />
-                          {noteLinks(editDraft.notes).map((link) => (
-                            <button className="note-link" key={link} type="button" onClick={() => {
-                              void openUrl(link).catch(() => setEditError("The link couldn’t be opened."));
-                            }}>
-                              Open {link}
-                            </button>
-                          ))}
-                          {editError && <p className="error" role="alert">{editError}</p>}
-                          <div className="edit-actions">
-                            <button type="submit" disabled={editingBusy}>Save changes</button>
-                            <button className="secondary" type="button" disabled={editingBusy || lifecycleBusy} onClick={() => closeEditor(task.id)}>
+                          <div className="edit-actions task-editor-actions" onKeyDown={editKeys}>
+                            <button type="submit" form="task-edit-form" disabled={editingBusy || lifecycleBusy || checklistBusy}>Save changes</button>
+                            <button className="secondary" type="button" disabled={editingBusy || lifecycleBusy || checklistBusy} onClick={() => closeEditor(task.id)}>
                               Discard changes
                             </button>
-                            <button className="task-cancel" type="button" disabled={editingBusy || lifecycleBusy} onClick={() => void changeLifecycle(task, "cancel")}>
+                            <button className="task-cancel" type="button" disabled={editingBusy || lifecycleBusy || checklistBusy} onClick={() => void changeLifecycle(task, "cancel")}>
                               Cancel task
                             </button>
-                            <button className="task-cancel" type="button" disabled={editingBusy || lifecycleBusy} onClick={() => void changeLifecycle(task, "trash")}>
+                            <button className="task-cancel" type="button" disabled={editingBusy || lifecycleBusy || checklistBusy} onClick={() => void changeLifecycle(task, "trash")}>
                               Move to Trash
                             </button>
                           </div>
-                        </form>
+                        </div>
                       ) : (
                         <div className="task-row">
-                          <button className="complete-task" id={`lifecycle-${task.id}`} type="button" aria-label={`Complete ${task.title}`} disabled={lifecycleBusy} onClick={() => void changeLifecycle(task, "complete")} />
+                          <button className="complete-task" id={`lifecycle-${task.id}`} type="button" aria-label={`Complete ${task.title}`} disabled={lifecycleBusy || checklistBusy} onClick={() => void changeLifecycle(task, "complete")} />
                           <button className="task-title" type="button" id={`edit-${task.id}`} onClick={() => {
-                            if (lifecycleNow.current) return;
+                            if (lifecycleNow.current || checklistNow.current) return;
                             if (editDraft) void saveEdit(task);
                             else setEditDraft(task);
                           }}>

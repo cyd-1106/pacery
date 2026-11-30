@@ -3,7 +3,7 @@ use std::path::Path;
 use rusqlite::{Connection, TransactionBehavior};
 
 const APPLICATION_ID: i32 = 0x5041_4345;
-const SCHEMA_VERSION: i32 = 5;
+const SCHEMA_VERSION: i32 = 6;
 
 pub(crate) fn open(path: &Path) -> Result<Connection, Box<dyn std::error::Error>> {
     let mut connection = Connection::open(path)?;
@@ -58,6 +58,12 @@ pub(crate) fn open(path: &Path) -> Result<Connection, Box<dyn std::error::Error>
     if version < 5 {
         migration
             .execute_batch("CREATE TABLE purged_task_ids (id TEXT PRIMARY KEY NOT NULL) STRICT;")?;
+    }
+    if version < 6 {
+        migration.execute_batch(
+            "ALTER TABLE tasks ADD COLUMN checklist TEXT NOT NULL DEFAULT '[]'
+             CHECK (json_valid(checklist) AND json_type(checklist) = 'array');",
+        )?;
     }
     if version < SCHEMA_VERSION {
         migration.pragma_update(None, "user_version", SCHEMA_VERSION)?;
