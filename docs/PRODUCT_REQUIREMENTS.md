@@ -1,40 +1,10 @@
-# Margin 项目功能需求
+# Pacery 产品需求
 
-版本 1.0 草案 · 2026-11-28
+## 1. 首版范围
 
-Margin 是一款桌面优先、本地优先的个人任务应用。首版面向 macOS，覆盖从捕获、整理、排程、执行到回顾的完整个人工作流。Windows 是第二桌面目标。文档中的 P0 为 macOS 1.0 发布范围，P1 为后续桌面版本，P2 为需进一步立项的扩展。
+Pacery 是桌面优先、本地优先的个人任务应用，覆盖捕获、整理、排程、执行与回顾。P0 对应 macOS 1.0，P1 对应后续桌面增强和 Windows，P2 对应需独立立项的扩展。
 
-配套文档见 [UI 设计指南](UI_DESIGN_GUIDE.md) 和 [开发计划表](DEVELOPMENT_PLAN.md)。技术起点见 [TVS 评估](TVS_EVALUATION.md)。
-
-## 1. Things 3 产品分析
-
-### 1.1 核心模型与使用循环
-
-Things 3 把工作内容组织成 To-Do、Project 和 Area。To-Do 表达可执行动作，Checklist 分解同一个动作，Project 组织一组能独立完成和排程的动作，Heading 在项目内划分阶段，Area 收纳长期责任。转换待办为项目、移动一组任务到项目标题、项目本身可排程及完成，让任务规模增长时层级仍有实际用途。标签是横跨归属的另一个维度，可以表达环境、人物、等待状态或优先顺序。 [拆解任务](https://culturedcode.com/things/support/articles/8491676/) · [项目标题](https://culturedcode.com/things/support/articles/2803577/) · [领域](https://culturedcode.com/things/support/articles/6037627/) · [标签](https://culturedcode.com/things/support/articles/2803581/)
-
-日常循环是捕获到 Inbox，整理到合适的领域或项目，选择开始日并视情况添加截止，进入 Today 执行，最后在 Logbook 回顾。Upcoming 让未来日期可以预览和调整，Anytime 提供已经可以着手的事项，Someday 收起暂缓工作。This Evening 是 Today 内的处理时段。开始日回答何时把任务放进视线，截止回答必须何时完成，提醒是具体时刻的通知。 [内置列表](https://culturedcode.com/things/support/articles/4001304/) · [排程](https://culturedcode.com/things/support/articles/2803579/) · [提醒](https://culturedcode.com/things/support/articles/2803585/)
-
-### 1.2 能力与体验
-
-| 领域 | Things 3 的公开能力 | 对 Margin 的启发 |
-|---|---|---|
-| 捕获 | Inbox、Mac Quick Entry、可选 Autofill、共享入口和 Mail to Things。Quick Entry 可带计划日、标签和目标列表。 [Quick Entry](https://culturedcode.com/things/support/articles/2249437/) · [其他应用](https://culturedcode.com/things/support/articles/2803569/) · [邮件入口](https://culturedcode.com/things/support/articles/2908262/) | 快速录入是独立于主窗口的入口。先保证标题即可保存、Notes 与目标可选、异常可重试。 |
-| 动作与组织 | 任务内展开，包含备注、Checklist、标签、开始日和截止。项目有标题分组，可移动分组与任务。备注支持 Markdown。 [功能介绍](https://culturedcode.com/things/features/) · [项目标题](https://culturedcode.com/things/support/articles/2803577/) · [备注](https://culturedcode.com/things/support/articles/4438545/) | 普通行保留任务名和必要的状态信号。操作从行内展开、选中菜单和一贯的键盘指令完成。 |
-| 时间与日程 | Today、This Evening、Upcoming、Anytime、Someday，可在日期组中拖放改期。日历事件在 Today 和 Upcoming 本地显示。 [内置列表](https://culturedcode.com/things/support/articles/4001304/) · [日历](https://culturedcode.com/things/support/articles/2803583/) | 时间视图和项目视图引用同一任务。拖动前显示会改变哪个日期。日历读取可后加。 |
-| 提醒与重复 | 定时提醒、按固定周期或完成后重复的任务与项目。可管理模板、暂停生成及修改未来副本。 [提醒](https://culturedcode.com/things/support/articles/2803585/) · [重复任务](https://culturedcode.com/things/support/articles/2803564/) | 先落地独立日期模型，再实现通知和模板实例。项目重复的迁移和级联规则另验收。 |
-| 定位与筛选 | Quick Find 同时用于跳转和搜索，支持任务、项目、领域、标签及项目标题。扩展搜索可包含内容和历史。快捷列表有 Tomorrow、Deadlines、Repeating 和项目汇总。 [Quick Find](https://culturedcode.com/things/support/articles/2803584/) | 常用目标即时出现，输入同一入口即可切换搜索范围。内容检索和键盘焦点一起设计。 |
-| 完成、归档与恢复 | 完成、取消、Logbook、Trash、备份恢复。Mac 支持多窗口和较完整的快捷键。 [状态与废纸篓](https://culturedcode.com/things/support/articles/4562654/) · [备份恢复](https://culturedcode.com/things/support/articles/2803595/) · [多窗口](https://culturedcode.com/things/support/articles/2803580/) · [快捷键](https://culturedcode.com/things/support/articles/2785159/) | 完成、取消、删除和撤销应有各自清楚的结果。正式版需要跨重启的恢复路径。 |
-| 导入、集成与自动化 | 支持从 Apple Reminders 等迁移，另有 Reminders Inbox、Shortcuts、URL Scheme 和 Mac AppleScript。来源能提供的字段各有差异。 [导入](https://culturedcode.com/things/support/articles/2803555/) · [Reminders Inbox](https://culturedcode.com/things/support/articles/2803561/) · [URL Scheme](https://culturedcode.com/things/help/url-scheme/) · [AppleScript](https://culturedcode.com/things/support/articles/4562654/) | 发布版先提供数据可携带性。系统导入先预览字段映射，再确认写入。延后开放自动化写入口。 |
-| 设备和商业 | Mac、iPhone、iPad、Apple Watch、Vision Pro。按平台一次性购买，Watch 随 iPhone。Things Cloud 同步个人任务，不提供实时协作。小组件和 Watch 强调查看与快速操作。 [应用与购买](https://culturedcode.com/things/support/articles/2803552/) · [Things Cloud](https://culturedcode.com/things/support/articles/2803586/) · [小组件](https://culturedcode.com/things/support/articles/2803567/) · [Apple Watch](https://culturedcode.com/things/support/articles/2157909/) | 桌面闭环可先单机交付。Windows 是 Margin 后续可独立成立的能力。账户、同步、定价和移动端各自评估。 |
-
-### 1.3 体验取舍
-
-- **低摩擦捕获。** 用户在写文档时能唤出录入、仅输入标题、保存并回到原输入控件。TVS 已经验证了编辑 Notes 后的返回路径，正式版把它变成回归项。
-- **首页帮助选择行动。** Today 只展示值得今天注意的项目或任务。未来承诺、随时可做和暂缓工作各有查询入口，减少把所有任务滚进一天的压力。
-- **逐步呈现细节。** 日常视图以列表为主，表单就地展开，较长的项目通过标题组织。快捷操作、鼠标操作和可访问名称通向同一个命令。
-- **个人用途边界。** 首版提供本地个人任务、版本化导出和备份恢复。协作、文件附件、自动化平台、网页与移动端留待规划。保留 Margin 现有的深绿侧栏、温纸色、衬线页标题和自己的图标构成。
-
-以上为根据公开产品和支持资料形成的分析，需求表中的规则为 Margin 的产品决策。
+界面与实施进度见[界面与交互](UI_DESIGN_GUIDE.md)和[项目台账](PROJECT_LEDGER.md)。
 
 ## 2. 用户与目标
 
@@ -140,8 +110,37 @@ Things 3 把工作内容组织成 To-Do、Project 和 Area。To-Do 表达可执�
 | 本地可靠性 | 核心读写和搜索离线可用。使用 Rust 作为业务命令与持久化的权威，实现短事务、失败回滚和跨窗确认。受控故障覆盖磁盘、崩溃中断、迁移断点和错误备份。 |
 | 迁移 | 分版本迁移，先创建一致备份。现有明确的项目归属优先于旧 placement，既没有项目也没有 Inbox 的活跃条目迁为独立任务。旧 Someday 映射暂缓，保留原日期为迁移例外。暂缓期间忽略其开始日，仍显示到期提醒；重新启用时按保留日期重算。旧 ID、记录日期、日志与顺序保留。首次生产库为空，已有示例或用户数据由用户决定如何处理。 |
 | 保护用户内容 | 后台仅存用户所需数据。诊断默认从本地读取事件类型与耗时，排除标题、Notes、链接和外部日历事件正文。导出和备份由用户选择目标位置，恢复预览后再执行。 |
-| 性能预算 | 保留 100、1,000、10,000 条夹具。在同一台参考 Mac 上用现有 Release 测量脚本比较。初步目标为 1,000 条时选择和打开编辑器的 P95 建议值分别 ≤ 40 ms、≤ 80 ms，10,000 条时 Quick Find 标题首批结果 P95 ≤ 150 ms。独立记录冷启动、连续滚动、总内存与真实拖拽。预算是验收目标。 |
+| 性能预算 | 保留 100、1,000、10,000 条夹具。在同一台参考 Mac 上按 Release 基准复测。初步目标为 1,000 条时选择和打开编辑器的 P95 建议值分别 ≤ 40 ms、≤ 80 ms，10,000 条时 Quick Find 标题首批结果 P95 ≤ 150 ms。独立记录冷启动、连续滚动、总内存与真实拖拽。预算是验收目标。 |
 | 可访问性与本地化 | macOS 的 VoiceOver、纯键盘和中文输入法是 1.0 真机项。日期格式跟随系统，快捷键按平台显示。窗口最小宽度、系统放大与两主题都有可复现布局验收。 |
 | 发布门槛 | P0 功能通过，数据丢失、重复写入、焦点锁死、无障碍主流程阻断的已知缺陷为零。完成从 TVS 迁移到 Beta、Beta 到正式版及备份恢复演练。Windows 另有发布门槛。 |
 
 产品假设为本地个人用途、桌面优先、沿用现有 Tauri 和 Rust/SQLite 技术栈。正式上线的定价、分发渠道和是否做同步在决策点确定。无公开报价或交付日期承诺。
+
+## 日期与状态验收用例
+
+以下为[台账 M0-03](PROJECT_LEDGER.md#m0-需求与基线) 的 20 条验收基线，随 M3 可执行测试逐项复验。预期以[日期与视图规则](#32-日期与视图规则)为准。
+
+除特别说明外，固定本地时钟为 `2028-02-28 12:00 Asia/Shanghai`，任务待办、可用、非归档且为独立任务。各场景独立运行。计划开始与截止使用本地日历日，完成和取消事件使用带时区参考的时间点。
+
+| 编号 | 初始条件或操作 | 预期 |
+|---|---|---|
+| DATE-01 | Inbox 新建，仅标题 | 留在 Inbox，开始日与截止为空。 |
+| DATE-02 | Inbox 任务只有 03-01 截止 | 仍在 Inbox，Upcoming 显示截止。时钟走到 03-01 后 Today 也出现。 |
+| DATE-03 | 开始和截止都是 02-29 | Upcoming 同一天合并为一个节点，保留两个日期语义。 |
+| DATE-04 | 开始 02-29、截止 03-02 | Upcoming 各日一条节点，两条指向同一个稳定 ID。 |
+| DATE-05 | 开始 02-28、截止 03-02 | Today 显示一次，Upcoming 在 03-02 仍显示截止节点。 |
+| DATE-06 | 从 02-29 开始节点拖到 03-01，截止原为 03-02 | 只有开始日改为 03-01。Undo 后两字段回到原值。 |
+| DATE-07 | 把 03-02 截止节点拖到 03-03 | 提示使用明确的改截止动作，原字段保持。 |
+| DATE-08 | 设开始 03-02，已有截止 03-01 | 呈现冲突，可改开始、改截止或明确保留两者。 |
+| DATE-09 | 清除有截止任务的开始日 | 截止保留。已整理、可用的任务因无未来开始日可在 Anytime。 |
+| DATE-10 | 设为今晚，在北京时间 02-29 00:01 重新打开 | 退出今晚分段。仍待办的已开始任务进入普通待处理区。 |
+| DATE-11 | 设 02-29 开始和 03-01 截止，固定 UTC 时刻为 02-28 16:30，时区从 Asia/Shanghai 切到 America/Los_Angeles | Today 的本地日由 02-29 变为 02-28，开始节点重新出现在 Upcoming，两个字段保持。 |
+| DATE-12 | 2028 年选 02-29，随后尝试写入 2029-02-29 | 前者可保存，后者明确校验失败。 |
+| DATE-13 | 本地 2028-02-29 选明天，在该周周一 02-28 另选下周一 | 分别写入 2028-03-01 和 2028-03-06。 |
+| DATE-14 | 暂缓任务，其开始为 02-29、截止为 03-02，已有今晚标记 | 提示清除开始和今晚并保留截止，Upcoming 只保留截止节点。 |
+| DATE-15 | 项目暂停，子任务开始于 02-28、截止 03-01 | 子任务日期保持。到 03-01 时仍可从 Today 的暂缓到期区及 Deadlines 找回。 |
+| DATE-16 | 已暂缓的历史任务保存了旧开始日 03-01、截止 03-02，随后重新启用 | 暂缓期间忽略开始日。启用后按保存值重建 Upcoming 的两个节点。 |
+| DATE-17 | 选中任务和同一任务的另一个日期节点后批量操作 | 影响数量和事务按稳定 ID 去重，Undo 仍是一次。 |
+| DATE-18 | 两条任务在同一项目，交换 Today 的显示顺序 | 日计划顺序改变，项目排序保持。 |
+| DATE-19 | 同一时间点完成一条、取消一条，第三条软删除 | Logbook 默认只显示完成，取消可按状态筛选，软删除仅从 Trash 恢复。 |
+| DATE-20 | 有日期任务位于已归档项目，另一条有日期任务恢复时原项目已删除 | 首条从正常日期视图排除。第二条恢复到 Inbox 并提示，按原保存日期重新投影。 |
