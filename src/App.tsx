@@ -5,6 +5,7 @@ import { listen } from "@tauri-apps/api/event";
 import { openUrl } from "@tauri-apps/plugin-opener";
 import { Checklist } from "./Checklist";
 import type { ChecklistHistory, ChecklistItem } from "./Checklist";
+import { ExportData } from "./ExportData";
 import { emptySelection, selectRow, selectionAfterRemoval, selectionAfterReplay } from "./selection";
 import "./App.css";
 
@@ -596,6 +597,7 @@ function App() {
             Trash
           </a>
         </nav>
+        <ExportData />
       </aside>
 
       <main className="page">

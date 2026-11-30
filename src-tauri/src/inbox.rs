@@ -46,7 +46,7 @@ pub(crate) struct Task {
 }
 
 impl Task {
-    fn read(row: &rusqlite::Row<'_>) -> rusqlite::Result<Self> {
+    pub(crate) fn read(row: &rusqlite::Row<'_>) -> rusqlite::Result<Self> {
         Ok(Self {
             id: row.get(0)?,
             title: row.get(1)?,
@@ -132,6 +132,15 @@ async fn with_store<T: Send + 'static>(
     })
     .await
     .map_err(|_| "Inbox storage is unavailable")?
+}
+
+pub(crate) async fn export_snapshot(
+    store: State<'_, InboxStore>,
+) -> Result<crate::export::Snapshot, String> {
+    with_store(store, |store| {
+        crate::export::Snapshot::read(&store.connection)
+    })
+    .await
 }
 
 fn read_tasks(connection: &Connection) -> rusqlite::Result<Vec<Task>> {

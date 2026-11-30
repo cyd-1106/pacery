@@ -94,6 +94,13 @@ body { margin: 0; }
 .nav-item[aria-current="page"], .nav-item:hover { background: var(--sidebar-active); }
 .nav-item:focus-visible { outline-color: #b5dfbe; }
 
+.data-export { margin-block-start: 24px; }
+.data-export button { width: 100%; background: transparent; text-align: start; }
+.data-export button:hover { background: var(--sidebar-active); }
+.data-export button[aria-disabled="true"] { cursor: progress; }
+.export-message { margin: 0; padding-inline: 10px; font-size: 13px; overflow-wrap: anywhere; }
+.export-error { color: #f0a68d; }
+
 .nav-mark {
   width: 12px;
   height: 10px;
@@ -309,6 +316,7 @@ dialog p.error { color: var(--danger); }
   .workspace { grid-template-columns: 1fr; grid-template-rows: auto minmax(0, 1fr); }
   .sidebar { display: flex; align-items: center; gap: 20px; padding: 12px; }
   .wordmark { margin: 0; }
+  .data-export { margin-block-start: 0; min-width: 0; }
   .page { padding: 28px 18px; }
   h1 { font-size: 38px; margin-block-end: 24px; }
 }

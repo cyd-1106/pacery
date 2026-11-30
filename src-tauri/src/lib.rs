@@ -1,5 +1,6 @@
 use tauri::Manager;
 
+mod export;
 mod inbox;
 mod persistence;
 mod task_history;
@@ -26,6 +27,7 @@ pub fn run() {
     });
 
     builder
+        .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_opener::init())
         .setup(|app| {
             let directory = app.path().app_data_dir()?;
@@ -35,6 +37,7 @@ pub fn run() {
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
+            export::export_tasks,
             inbox::list_inbox,
             inbox::capture_task,
             inbox::edit_task,

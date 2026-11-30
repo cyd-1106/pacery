@@ -11,12 +11,14 @@ Tauri 2 承载原生窗口与菜单，React、TypeScript 和 Vite 构成主窗�
 | [lib.rs](../src-tauri/src/lib.rs)、[inbox.rs](../src-tauri/src/inbox.rs) | 注册 Tauri 命令与原生菜单。把储存操作交给阻塞线程池，串行访问连接。 |
 | [persistence.rs](../src-tauri/src/persistence.rs) | 随应用构建的 SQLite、WAL、外键、事务迁移及库标识与版本检查。 |
 | [task_history.rs](../src-tauri/src/task_history.rs) | 保存变更前后状态，在事务中撤销或重做。 |
+| [export.rs](../src-tauri/src/export.rs) | 打开原生保存面板，读取任务快照并写出版本化 JSON。 |
 
 ### 写入与恢复
 
 - 捕获由请求 UUID 去重，写失败保留草稿。单行和批量状态操作共用 `change_tasks`，按稳定 ID 去重，以 `BEGIN IMMEDIATE` 提交。任一条失败则整批回滚。
 - 任务状态区分待办、完成和取消。结束时间及移入废纸篓时间用 UTC。软删除保留原记录和顺序。永久删除前校验已确认的 ID 及移入废纸篓时间。保留不含任务内容的 ID 防止迟到的捕获重试重新创建已清除任务。
 - 业务历史保留最近 100 条可逆操作，应用重启后清空。重放恢复 ID、顺序与时间戳，数据库提交后才移动历史游标并返回界面快照。最近一次相同版本和方向的重试可读回已提交结果。永久删除清除受影响的历史。Checklist 按有序数组存储，单独记历史，撤销捕获时保留它供重做。
+- JSON 导出格式标识为 `pacery-export`，当前 `formatVersion` 为 1，独立于 SQLite 库版本。确认保存位置后，从一次 SQLite 查询读取仍在库中的待办、完成、取消和废纸篓任务。任务数组沿用 Inbox 的存储顺序，最新位置在前。任务带稳定 ID、标题、Notes、状态、已存的 UTC 时间和按原顺序嵌套的 Checklist。文件以缩进 UTF-8 JSON 写入目标目录的临时文件，完整写入后原子替换目标。当前格式覆盖任务和 Checklist，项目、领域及计划日期将随其持久化能力扩展。
 
 ## 后续实现约束
 

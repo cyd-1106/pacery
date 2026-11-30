@@ -1,0 +1,203 @@
+use std::io::{self, BufWriter, Write};
+use std::path::Path;
+
+use rusqlite::Connection;
+use serde::Serialize;
+use tauri::{State, WebviewWindow};
+use tauri_plugin_dialog::DialogExt;
+use tempfile::NamedTempFile;
+
+use crate::inbox::{self, InboxStore, Task};
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct Snapshot {
+    format: &'static str,
+    format_version: u32,
+    tasks: Vec<ExportTask>,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct ExportTask {
+    #[serde(flatten)]
+    task: Task,
+    created_at: String,
+}
+
+impl Snapshot {
+    pub(crate) fn read(connection: &Connection) -> rusqlite::Result<Self> {
+        // One SQLite read statement pins a snapshot, including each task's checklist.
+        let mut statement = connection.prepare(
+            "SELECT id, title, notes, status, ended_at, trashed_at, checklist, created_at
+             FROM tasks ORDER BY rowid DESC",
+        )?;
+        let tasks = statement
+            .query_map([], |row| {
+                Ok(ExportTask {
+                    task: Task::read(row)?,
+                    created_at: row.get(7)?,
+                })
+            })?
+            .collect::<rusqlite::Result<_>>()?;
+        Ok(Self {
+            format: "pacery-export",
+            format_version: 1,
+            tasks,
+        })
+    }
+
+    fn save(&self, destination: &Path) -> io::Result<()> {
+        let parent = destination.parent().ok_or(io::ErrorKind::InvalidInput)?;
+        // Publish the completed file in one rename, preserving any previous file on failure.
+        let mut file = NamedTempFile::new_in(parent)?;
+        {
+            let mut output = BufWriter::new(file.as_file_mut());
+            serde_json::to_writer_pretty(&mut output, self)?;
+            output.write_all(b"\n")?;
+            output.flush()?;
+        }
+        file.as_file().sync_all()?;
+        file.persist(destination).map_err(|error| error.error)?;
+        Ok(())
+    }
+}
+
+#[tauri::command]
+pub(crate) async fn export_tasks(
+    window: WebviewWindow,
+    store: State<'_, InboxStore>,
+) -> Result<Option<usize>, String> {
+    let destination = tauri::async_runtime::spawn_blocking(move || {
+        window
+            .dialog()
+            .file()
+            .set_parent(&window)
+            .set_title("Export Pacery Data")
+            .set_file_name("Pacery Export.json")
+            .add_filter("JSON", &["json"])
+            .blocking_save_file()
+    })
+    .await
+    .map_err(|_| "Couldn’t open the save dialog.")?;
+    let Some(destination) = destination else {
+        return Ok(None);
+    };
+    let destination = destination
+        .into_path()
+        .map_err(|_| "Choose a local file.")?;
+    if !destination
+        .extension()
+        .is_some_and(|extension| extension.eq_ignore_ascii_case("json"))
+    {
+        return Err("Choose a file name ending in .json.".into());
+    }
+
+    let snapshot = inbox::export_snapshot(store)
+        .await
+        .map_err(|_| "Couldn’t read Pacery data. Try exporting again.")?;
+    tauri::async_runtime::spawn_blocking(move || {
+        snapshot.save(&destination).map_err(|error| {
+            eprintln!("Could not write Pacery export: {:?}", error.kind());
+            "Couldn’t save the export. Try again or choose another location."
+        })?;
+        Ok(Some(snapshot.tasks.len()))
+    })
+    .await
+    .map_err(|_| "Couldn’t finish the export. Try again.")?
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::persistence;
+    use serde_json::{Value, json};
+
+    #[test]
+    fn exports_only_current_records_in_inbox_order_with_original_fields() {
+        let directory = tempfile::tempdir().unwrap();
+        let connection = persistence::open(&directory.path().join("pacery.sqlite3")).unwrap();
+        let destination = directory.path().join("Pacery Export.json");
+        Snapshot::read(&connection)
+            .unwrap()
+            .save(&destination)
+            .unwrap();
+        let empty: Value =
+            serde_json::from_reader(std::fs::File::open(&destination).unwrap()).unwrap();
+        assert_eq!(
+            empty,
+            json!({ "format": "pacery-export", "formatVersion": 1, "tasks": [] })
+        );
+
+        connection.execute_batch(
+            r#"INSERT INTO tasks (id, title, created_at) VALUES
+                ('first', '待办', '2026-11-30T11:00:00.000Z'),
+                ('second', '计划', '2026-11-30T10:00:00.000Z'),
+                ('third', '历史', '2026-11-30T09:00:00.000Z');
+               INSERT INTO purged_task_ids VALUES ('deleted');
+               UPDATE tasks SET status = 'completed', ended_at = '2026-11-30T12:00:00.000Z',
+                 trashed_at = '2026-11-30T13:00:00.000Z',
+                 notes = '第一行' || char(10) || 'Second line',
+                 checklist = '[{"id":"a","text":"准备","done":true},{"id":"b","text":"复核","done":false}]'
+               WHERE id = 'second';"#,
+        ).unwrap();
+        connection
+            .execute(
+                "UPDATE tasks SET status = 'canceled', ended_at = '2026-11-30T14:00:00.000Z'
+             WHERE id = 'third'",
+                [],
+            )
+            .unwrap();
+        Snapshot::read(&connection)
+            .unwrap()
+            .save(&destination)
+            .unwrap();
+
+        let raw = std::fs::read_to_string(destination).unwrap();
+        let export: Value = serde_json::from_str(&raw).unwrap();
+        assert!(raw.contains("\n  \"tasks\": [\n"));
+        assert!(raw.contains("计划"));
+        let tasks = export["tasks"].as_array().unwrap();
+        assert_eq!(
+            tasks
+                .iter()
+                .map(|task| task["id"].as_str().unwrap())
+                .collect::<Vec<_>>(),
+            ["third", "second", "first"]
+        );
+        assert_eq!(tasks[0]["status"], "canceled");
+        assert_eq!(
+            tasks[1],
+            json!({
+                "id": "second", "title": "计划", "notes": "第一行\nSecond line",
+                "status": "completed", "createdAt": "2026-11-30T10:00:00.000Z",
+                "endedAt": "2026-11-30T12:00:00.000Z",
+                "trashedAt": "2026-11-30T13:00:00.000Z",
+                "checklist": [
+                    { "id": "a", "text": "准备", "done": true },
+                    { "id": "b", "text": "复核", "done": false }
+                ]
+            })
+        );
+        assert_eq!(tasks[2]["status"], "pending");
+    }
+
+    #[test]
+    fn failed_publish_cleans_up_the_temporary_file_and_leaves_destination_intact() {
+        let directory = tempfile::tempdir().unwrap();
+        let snapshot = Snapshot {
+            format: "pacery-export",
+            format_version: 1,
+            tasks: Vec::new(),
+        };
+        let destination = directory.path().join("export");
+        std::fs::create_dir(&destination).unwrap();
+        let protected = destination.join("original.json");
+        std::fs::write(&protected, "original").unwrap();
+        let before = directory.path().read_dir().unwrap().count();
+
+        assert!(snapshot.save(&destination).is_err());
+        assert_eq!(directory.path().read_dir().unwrap().count(), before);
+        assert_eq!(std::fs::read_to_string(protected).unwrap(), "original");
+    }
+}
