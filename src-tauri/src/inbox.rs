@@ -39,9 +39,9 @@ pub(crate) struct Task {
     id: String,
     title: String,
     notes: String,
-    status: String,
+    pub(crate) status: String,
     ended_at: Option<String>,
-    trashed_at: Option<String>,
+    pub(crate) trashed_at: Option<String>,
     checklist: Vec<ChecklistItem>,
 }
 
@@ -139,6 +139,17 @@ pub(crate) async fn export_snapshot(
 ) -> Result<crate::export::Snapshot, String> {
     with_store(store, |store| {
         crate::export::Snapshot::read(&store.connection)
+    })
+    .await
+}
+
+pub(crate) async fn copy_database(
+    store: State<'_, InboxStore>,
+    mut destination: Connection,
+) -> Result<Connection, String> {
+    with_store(store, move |store| {
+        crate::backup::copy(&store.connection, &mut destination)?;
+        Ok(destination)
     })
     .await
 }

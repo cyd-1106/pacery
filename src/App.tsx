@@ -5,7 +5,7 @@ import { listen } from "@tauri-apps/api/event";
 import { openUrl } from "@tauri-apps/plugin-opener";
 import { Checklist } from "./Checklist";
 import type { ChecklistHistory, ChecklistItem } from "./Checklist";
-import { ExportData } from "./ExportData";
+import { DataTools } from "./DataTools";
 import { emptySelection, selectRow, selectionAfterRemoval, selectionAfterReplay } from "./selection";
 import "./App.css";
 
@@ -118,6 +118,7 @@ function App() {
   }, []);
 
   const onHistoryMenu = useEffectEvent((direction: HistoryDirection) => {
+    if (document.querySelector("dialog[open]")) return;
     if (composing.current || performance.now() - compositionEndAt.current < 35) return;
     if (isTextControl(document.activeElement)) {
       // The macOS menu owns this shortcut, so ask WebKit to use its editing history.
@@ -158,7 +159,8 @@ function App() {
         (event.metaKey || event.ctrlKey) &&
         !event.altKey &&
         !event.shiftKey &&
-        !event.isComposing
+        !event.isComposing &&
+        !document.querySelector("dialog[open]")
       ) {
         event.preventDefault();
         input.current?.focus();
@@ -349,6 +351,7 @@ function App() {
       event.key.toLowerCase() !== "z" || event.nativeEvent.isComposing || event.nativeEvent.keyCode === 229 ||
       composing.current || performance.now() - compositionEndAt.current < 35 ||
       isTextControl(event.target) ||
+      document.querySelector("dialog[open]") ||
       !historyAvailable
     ) return;
     event.preventDefault();
@@ -597,7 +600,7 @@ function App() {
             Trash
           </a>
         </nav>
-        <ExportData />
+        <DataTools />
       </aside>
 
       <main className="page">

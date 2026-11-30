@@ -1,5 +1,6 @@
 use tauri::Manager;
 
+mod backup;
 mod export;
 mod inbox;
 mod persistence;
@@ -37,6 +38,8 @@ pub fn run() {
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
+            backup::create_backup,
+            backup::preview_backup,
             export::export_tasks,
             inbox::list_inbox,
             inbox::capture_task,

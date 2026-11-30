@@ -94,12 +94,12 @@ body { margin: 0; }
 .nav-item[aria-current="page"], .nav-item:hover { background: var(--sidebar-active); }
 .nav-item:focus-visible { outline-color: #b5dfbe; }
 
-.data-export { margin-block-start: 24px; }
-.data-export button { width: 100%; background: transparent; text-align: start; }
-.data-export button:hover { background: var(--sidebar-active); }
-.data-export button[aria-disabled="true"] { cursor: progress; }
-.export-message { margin: 0; padding-inline: 10px; font-size: 13px; overflow-wrap: anywhere; }
-.export-error { color: #f0a68d; }
+.data-tools { margin-block-start: 24px; }
+.data-tools > button { width: 100%; background: transparent; text-align: start; }
+.data-tools > button:hover { background: var(--sidebar-active); }
+.data-tools > button[aria-disabled="true"] { cursor: progress; }
+.data-message { margin: 0; padding-inline: 10px; font-size: 13px; overflow-wrap: anywhere; }
+.data-error { color: #f0a68d; }
 
 .nav-mark {
   width: 12px;
@@ -279,6 +279,10 @@ dialog::backdrop { background: rgb(0 0 0 / 48%); }
 dialog h2 { margin: 0; font: 25px/1.25 Georgia, "Songti SC", serif; }
 dialog p { color: var(--secondary); }
 dialog p.error { color: var(--danger); }
+.backup-preview p { overflow-wrap: anywhere; }
+.backup-preview dl { display: grid; grid-template-columns: 1fr auto; gap: 8px; }
+.backup-preview dd { margin: 0; font-variant-numeric: tabular-nums; }
+.backup-preview form { display: flex; justify-content: end; }
 .danger-button { background: var(--danger); color: var(--accent-ink); }
 
 .note-link {
@@ -316,7 +320,7 @@ dialog p.error { color: var(--danger); }
   .workspace { grid-template-columns: 1fr; grid-template-rows: auto minmax(0, 1fr); }
   .sidebar { display: flex; align-items: center; gap: 20px; padding: 12px; }
   .wordmark { margin: 0; }
-  .data-export { margin-block-start: 0; min-width: 0; }
+  .data-tools { margin-block-start: 0; min-width: 0; }
   .page { padding: 28px 18px; }
   h1 { font-size: 38px; margin-block-end: 24px; }
 }
