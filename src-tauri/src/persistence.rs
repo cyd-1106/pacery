@@ -1,0 +1,118 @@
+use std::path::Path;
+
+use rusqlite::{Connection, TransactionBehavior};
+
+const APPLICATION_ID: i32 = 0x5041_4345;
+const SCHEMA_VERSION: i32 = 1;
+
+pub(crate) fn open(path: &Path) -> Result<Connection, Box<dyn std::error::Error>> {
+    let mut connection = Connection::open(path)?;
+    connection.pragma_update(None, "foreign_keys", true)?;
+
+    let migration = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    let application_id: i32 =
+        migration.pragma_query_value(None, "application_id", |row| row.get(0))?;
+    let version: i32 = migration.pragma_query_value(None, "user_version", |row| row.get(0))?;
+
+    match (application_id, version) {
+        (APPLICATION_ID, SCHEMA_VERSION) => {}
+        (0, 0) => {
+            let has_schema: bool =
+                migration.query_row("SELECT EXISTS(SELECT 1 FROM sqlite_schema)", [], |row| {
+                    row.get(0)
+                })?;
+            if has_schema {
+                return Err(
+                    "The database has an existing schema and is not a Pacery database".into(),
+                );
+            }
+            migration.execute_batch(
+                "CREATE TABLE tasks (
+                    id TEXT PRIMARY KEY NOT NULL,
+                    title TEXT NOT NULL CHECK (length(title) > 0),
+                    created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))
+                ) STRICT;",
+            )?;
+            migration.pragma_update(None, "application_id", APPLICATION_ID)?;
+            migration.pragma_update(None, "user_version", SCHEMA_VERSION)?;
+        }
+        (APPLICATION_ID, _) => {
+            return Err(format!("Unsupported Pacery database schema version: {version}").into());
+        }
+        _ => return Err("The file is not a Pacery database".into()),
+    }
+
+    migration.commit()?;
+    connection.pragma_update(None, "journal_mode", "WAL")?;
+    Ok(connection)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn initializes_an_empty_store_and_reopens_without_recreating_data() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("pacery.sqlite3");
+        let store = open(&path).unwrap();
+        let count: i64 = store
+            .query_row("SELECT count(*) FROM tasks", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(count, 0);
+        let mode: String = store
+            .pragma_query_value(None, "journal_mode", |row| row.get(0))
+            .unwrap();
+        assert_eq!(mode, "wal");
+        store
+            .execute(
+                "INSERT INTO tasks (id, title) VALUES ('one', 'Capture')",
+                [],
+            )
+            .unwrap();
+        drop(store);
+
+        let reopened = open(&path).unwrap();
+        let title: String = reopened
+            .query_row("SELECT title FROM tasks WHERE id = 'one'", [], |row| {
+                row.get(0)
+            })
+            .unwrap();
+        assert_eq!(title, "Capture");
+    }
+
+    #[test]
+    fn rejects_unknown_databases_without_stamping_them() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("old.sqlite3");
+        let store = Connection::open(&path).unwrap();
+        store.execute("CREATE TABLE legacy (id TEXT)", []).unwrap();
+        drop(store);
+
+        assert!(open(&path).is_err());
+        let store = Connection::open(&path).unwrap();
+        let application_id: i32 = store
+            .pragma_query_value(None, "application_id", |row| row.get(0))
+            .unwrap();
+        assert_eq!(application_id, 0);
+    }
+
+    #[test]
+    fn rejects_future_schema_versions_without_downgrading() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("pacery.sqlite3");
+        let store = open(&path).unwrap();
+        let future_version = SCHEMA_VERSION + 1;
+        store
+            .pragma_update(None, "user_version", future_version)
+            .unwrap();
+        drop(store);
+
+        assert!(open(&path).is_err());
+        let store = Connection::open(&path).unwrap();
+        let version: i32 = store
+            .pragma_query_value(None, "user_version", |row| row.get(0))
+            .unwrap();
+        assert_eq!(version, future_version);
+    }
+}
