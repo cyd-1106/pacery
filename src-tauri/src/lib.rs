@@ -1,5 +1,6 @@
 use tauri::Manager;
 
+mod areas;
 mod backup;
 mod export;
 mod inbox;
@@ -38,12 +39,17 @@ pub fn run() {
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
+            areas::list_areas,
+            areas::create_area,
+            areas::rename_area,
+            areas::move_area,
             backup::create_backup,
             backup::preview_backup,
             inbox::restore_backup,
             inbox::discard_backup_preview,
             export::export_tasks,
             inbox::list_inbox,
+            inbox::list_active_tasks,
             inbox::capture_task,
             inbox::edit_task,
             inbox::save_task_checklist,

@@ -66,6 +66,8 @@ Pacery 是桌面优先、本地优先的个人任务应用，覆盖捕获、整�
 
 新建默认值随入口设置。Inbox 与 Quick Entry 默认进入 Inbox。Area 或 Project 中新建默认进入当前容器，已选中具体标题时继承该标题。Today 新建默认为独立任务并计划今天，Upcoming 新建使用当前日期组，无日期组选中时用明日。Logbook 与 Trash 的新建动作会引导至 Inbox。
 
+新建 Area 加在侧栏 Area 列表末尾，确认后进入该领域。改名和重排保留 ID 及直接任务的顺序。恢复待办时优先回到原 Area，Area 已归档或移除时回到 Inbox。
+
 ## 4. 功能清单与验收
 
 ### 4.1 macOS 1.0

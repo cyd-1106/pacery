@@ -94,6 +94,12 @@ body { margin: 0; }
 .nav-item[aria-current="page"], .nav-item:hover { background: var(--sidebar-active); }
 .nav-item:focus-visible { outline-color: #b5dfbe; }
 
+.areas-navigation { margin-block-start: 24px; min-width: 0; }
+.areas-navigation h2 { margin: 0 10px 4px; font-size: 13px; font-weight: 600; }
+.areas-navigation .nav-item { overflow-wrap: anywhere; }
+.areas-navigation > button { width: 100%; background: transparent; text-align: start; }
+.areas-navigation > button:hover { background: var(--sidebar-active); }
+.areas-navigation > button:disabled { opacity: 0.55; border-color: transparent; color: inherit; }
 .data-tools { margin-block-start: 24px; }
 .data-tools > button { width: 100%; background: transparent; text-align: start; }
 .data-tools > button:hover { background: var(--sidebar-active); }
@@ -134,7 +140,16 @@ body { margin: 0; }
 h1 {
   margin: 0;
   font: 48px/1.12 Georgia, "Songti SC", serif;
+  overflow-wrap: anywhere;
 }
+
+.area-actions { display: flex; flex-wrap: wrap; gap: 8px; margin-block-end: 24px; }
+.area-actions [aria-disabled="true"] { opacity: 0.6; cursor: default; }
+.area-projects { border-block-start: 1px solid var(--rule); margin-block-start: 28px; padding-block-start: 16px; }
+.area-projects h2 { margin: 0; font: 22px/1.25 Georgia, "Songti SC", serif; }
+.area-projects p { color: var(--secondary); font-size: 14px; }
+.area-name-form { display: grid; gap: 10px; margin-block-start: 16px; }
+.area-name-form .error { margin: 0; }
 
 .capture label {
   display: block;
@@ -319,9 +334,9 @@ dialog p.error { color: var(--danger); }
 
 @media (max-width: 570px) {
   .workspace { grid-template-columns: 1fr; grid-template-rows: auto minmax(0, 1fr); }
-  .sidebar { display: flex; align-items: center; gap: 20px; padding: 12px; }
-  .wordmark { margin: 0; }
-  .data-tools { margin-block-start: 0; min-width: 0; }
+  .sidebar { display: grid; grid-template-columns: 1fr 1fr; align-items: start; gap: 12px; padding: 12px; max-height: 45vh; }
+  .wordmark { margin: 8px 10px; }
+  .areas-navigation, .data-tools { margin-block-start: 0; min-width: 0; }
   .page { padding: 28px 18px; }
   h1 { font-size: 38px; margin-block-end: 24px; }
 }

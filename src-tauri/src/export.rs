@@ -7,6 +7,7 @@ use tauri::{State, WebviewWindow};
 use tauri_plugin_dialog::DialogExt;
 use tempfile::NamedTempFile;
 
+use crate::areas::{self, Area};
 use crate::inbox::{self, InboxStore, Task};
 
 #[derive(Serialize)]
@@ -14,6 +15,7 @@ use crate::inbox::{self, InboxStore, Task};
 pub(crate) struct Snapshot {
     format: &'static str,
     format_version: u32,
+    areas: Vec<Area>,
     tasks: Vec<ExportTask>,
 }
 
@@ -27,22 +29,27 @@ struct ExportTask {
 
 impl Snapshot {
     pub(crate) fn read(connection: &Connection) -> rusqlite::Result<Self> {
-        // One SQLite read statement pins a snapshot, including each task's checklist.
-        let mut statement = connection.prepare(
-            "SELECT id, title, notes, status, ended_at, trashed_at, checklist, created_at
-             FROM tasks ORDER BY rowid DESC",
-        )?;
-        let tasks = statement
-            .query_map([], |row| {
-                Ok(ExportTask {
-                    task: Task::read(row)?,
-                    created_at: row.get(7)?,
-                })
-            })?
-            .collect::<rusqlite::Result<_>>()?;
+        let transaction = connection.unchecked_transaction()?;
+        let areas = areas::read(&transaction, true)?;
+        let tasks = {
+            let mut statement = transaction.prepare(
+                "SELECT id, title, notes, status, ended_at, trashed_at, checklist, area_id, created_at
+                 FROM tasks ORDER BY rowid DESC",
+            )?;
+            statement
+                .query_map([], |row| {
+                    Ok(ExportTask {
+                        task: Task::read(row)?,
+                        created_at: row.get(8)?,
+                    })
+                })?
+                .collect::<rusqlite::Result<_>>()?
+        };
+        transaction.commit()?;
         Ok(Self {
             format: "pacery-export",
-            format_version: 1,
+            format_version: 2,
+            areas,
             tasks,
         })
     }
@@ -126,18 +133,19 @@ mod tests {
             serde_json::from_reader(std::fs::File::open(&destination).unwrap()).unwrap();
         assert_eq!(
             empty,
-            json!({ "format": "pacery-export", "formatVersion": 1, "tasks": [] })
+            json!({ "format": "pacery-export", "formatVersion": 2, "areas": [], "tasks": [] })
         );
 
         connection.execute_batch(
-            r#"INSERT INTO tasks (id, title, created_at) VALUES
+            r#"INSERT INTO areas (id, name, position) VALUES ('work', '工作', 3);
+               INSERT INTO tasks (id, title, created_at) VALUES
                 ('first', '待办', '2026-11-30T11:00:00.000Z'),
                 ('second', '计划', '2026-11-30T10:00:00.000Z'),
                 ('third', '历史', '2026-11-30T09:00:00.000Z');
                INSERT INTO purged_task_ids VALUES ('deleted');
                UPDATE tasks SET status = 'completed', ended_at = '2026-11-30T12:00:00.000Z',
                  trashed_at = '2026-11-30T13:00:00.000Z',
-                 notes = '第一行' || char(10) || 'Second line',
+                 notes = '第一行' || char(10) || 'Second line', area_id = 'work',
                  checklist = '[{"id":"a","text":"准备","done":true},{"id":"b","text":"复核","done":false}]'
                WHERE id = 'second';"#,
         ).unwrap();
@@ -155,6 +163,12 @@ mod tests {
 
         let raw = std::fs::read_to_string(destination).unwrap();
         let export: Value = serde_json::from_str(&raw).unwrap();
+        assert_eq!(
+            export["areas"],
+            json!([
+                {"id": "work", "name": "工作", "position": 3, "archivedAt": null}
+            ])
+        );
         assert!(raw.contains("\n  \"tasks\": [\n"));
         assert!(raw.contains("计划"));
         let tasks = export["tasks"].as_array().unwrap();
@@ -171,6 +185,7 @@ mod tests {
             json!({
                 "id": "second", "title": "计划", "notes": "第一行\nSecond line",
                 "status": "completed", "createdAt": "2026-11-30T10:00:00.000Z",
+                "areaId": "work",
                 "endedAt": "2026-11-30T12:00:00.000Z",
                 "trashedAt": "2026-11-30T13:00:00.000Z",
                 "checklist": [
@@ -187,7 +202,8 @@ mod tests {
         let directory = tempfile::tempdir().unwrap();
         let snapshot = Snapshot {
             format: "pacery-export",
-            format_version: 1,
+            format_version: 2,
+            areas: Vec::new(),
             tasks: Vec::new(),
         };
         let destination = directory.path().join("export");

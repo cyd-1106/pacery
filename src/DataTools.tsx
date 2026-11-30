@@ -6,6 +6,8 @@ type BackupPreview = {
   restoreId: string;
   fileName: string;
   inbox: number;
+  areaTasks: number;
+  areas: number;
   completed: number;
   canceled: number;
   trash: number;
@@ -107,12 +109,14 @@ export function DataTools({ restoreBlocked, onRestored }: Props) {
           <h2 id="backup-preview-title">Backup Preview</h2>
           <p>{preview.fileName}</p>
           <dl>
+            <dt>Areas</dt><dd>{preview.areas}</dd>
             <dt>Inbox</dt><dd>{preview.inbox}</dd>
+            <dt>Area tasks</dt><dd>{preview.areaTasks}</dd>
             <dt>Completed</dt><dd>{preview.completed}</dd>
             <dt>Canceled</dt><dd>{preview.canceled}</dd>
             <dt>Trash</dt><dd>{preview.trash}</dd>
           </dl>
-          <p>Restoring replaces all saved tasks, including Logbook and Trash, and clears undo history.</p>
+          <p>Restoring replaces your areas and saved tasks, including Logbook and Trash, and clears undo history.</p>
           {restoreBlocked && <p>Close the task editor or wait for the current save to finish.</p>}
           {restoreError && <p className="error" role="alert">{restoreError}</p>}
           <div className="backup-preview-actions">

@@ -3,6 +3,8 @@ import type { FormEvent, KeyboardEvent, MouseEvent } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { openUrl } from "@tauri-apps/plugin-opener";
+import { AreaNameDialog } from "./AreaNameDialog";
+import type { Area } from "./AreaNameDialog";
 import { Checklist } from "./Checklist";
 import type { ChecklistHistory, ChecklistItem } from "./Checklist";
 import { DataTools } from "./DataTools";
@@ -17,10 +19,11 @@ type Task = {
   endedAt: string | null;
   trashedAt: string | null;
   checklist: ChecklistItem[];
+  areaId: string | null;
 };
 type LoadStatus = "loading" | "ready" | "error";
 type ArchiveView = "logbook" | "trash";
-type View = "inbox" | ArchiveView;
+type View = "inbox" | ArchiveView | `area:${string}`;
 type TaskAction = "complete" | "cancel" | "restore" | "trash" | "restoreFromTrash";
 type HistoryFilter = "completed" | "canceled" | "all";
 type PurgeTarget = { id: string; trashedAt: string };
@@ -31,7 +34,7 @@ type SelectionContext = { view: View; ids: string[]; anchor: string | null; acti
 type Replay = {
   ids: string[];
   selection: SelectionContext | null;
-  projection: { inbox: Task[]; archive: Task[] | null };
+  projection: { inbox: Task[]; areaTasks: Task[]; archive: Task[] | null };
 };
 const initialBusinessHistory: BusinessHistory = { revision: 0, canUndo: false, canRedo: false };
 const viewTitle = { inbox: "Inbox", logbook: "Logbook", trash: "Trash" };
@@ -64,6 +67,12 @@ function App() {
   const [tasks, setTasks] = useState<Task[]>([]);
   const [status, setStatus] = useState<LoadStatus>("loading");
   const [view, setView] = useState<View>("inbox");
+  const [areas, setAreas] = useState<Area[]>([]);
+  const [areaStatus, setAreaStatus] = useState<LoadStatus>("loading");
+  const [areaLoadAttempt, setAreaLoadAttempt] = useState(0);
+  const [areaEditor, setAreaEditor] = useState<Area | "new" | null>(null);
+  const [areaMoving, setAreaMoving] = useState(false);
+  const [areaError, setAreaError] = useState("");
   const [history, setHistory] = useState<Task[]>([]);
   const [historyStatus, setHistoryStatus] = useState<LoadStatus>("loading");
   const [historyFilter, setHistoryFilter] = useState<HistoryFilter>("completed");
@@ -83,33 +92,55 @@ function App() {
   const input = useRef<HTMLInputElement>(null);
   const purgeDialog = useRef<HTMLDialogElement>(null);
   const purgeTrigger = useRef<HTMLButtonElement>(null);
-  const pendingCapture = useRef<{ id: string; title: string } | null>(null);
+  const pendingCapture = useRef<{ id: string; title: string; areaId: string | null } | null>(null);
+  const areaEditorTrigger = useRef<HTMLButtonElement>(null);
+  const areaMovePending = useRef(false);
   const savingNow = useRef(false);
   const editingNow = useRef(false);
   const checklistNow = useRef(false);
   const checklistHistory = useRef(new Map<string, ChecklistHistory>());
   const lifecycleNow = useRef(false);
   const historyRead = useRef(0);
-  const inboxRead = useRef(0);
+  const activeRead = useRef(0);
   const composing = useRef(false);
   const compositionEndAt = useRef(-Infinity);
+  const archiveView = view === "logbook" || view === "trash" ? view : null;
+  const activeView = archiveView === null;
+  const areaId = view.startsWith("area:") ? view.slice(5) : null;
+  const areaIndex = areas.findIndex(({ id }) => id === areaId);
+  const area = areas[areaIndex];
+  const pageTitle = area?.name ?? (areaId ? "Area" : viewTitle[archiveView ?? "inbox"]);
+  const inboxCount = tasks.filter((task) => task.areaId === null).length;
 
   useEffect(() => {
-    const read = ++inboxRead.current;
-    invoke<Task[]>("list_inbox")
+    const read = ++activeRead.current;
+    invoke<Task[]>("list_active_tasks")
       .then((result) => {
-        if (inboxRead.current === read) {
+        if (activeRead.current === read) {
           setTasks(result);
           setStatus("ready");
         }
       })
       .catch(() => {
-        if (inboxRead.current === read) setStatus("error");
+        if (activeRead.current === read) setStatus("error");
       });
     return () => {
-      if (inboxRead.current === read) inboxRead.current++;
+      if (activeRead.current === read) activeRead.current++;
     };
   }, [loadAttempt]);
+
+  useEffect(() => {
+    let active = true;
+    void invoke<Area[]>("list_areas").then((result) => {
+      if (active) {
+        setAreas(result);
+        setAreaStatus("ready");
+      }
+    }).catch(() => {
+      if (active) setAreaStatus("error");
+    });
+    return () => { active = false; };
+  }, [areaLoadAttempt]);
 
   useEffect(() => {
     let active = true;
@@ -146,8 +177,8 @@ function App() {
   }, []);
 
   useEffect(() => {
-    if (status === "ready" && view === "inbox") input.current?.focus();
-  }, [status, view]);
+    if (status === "ready" && activeView) input.current?.focus();
+  }, [status, activeView, view]);
 
   useEffect(() => {
     const dialog = purgeDialog.current;
@@ -155,7 +186,7 @@ function App() {
   }, [purgeTargets]);
 
   useEffect(() => {
-    if (view !== "inbox" || status !== "ready") return;
+    if (!activeView || status !== "ready") return;
 
     function focusCapture(event: globalThis.KeyboardEvent) {
       if (
@@ -173,7 +204,7 @@ function App() {
 
     window.addEventListener("keydown", focusCapture);
     return () => window.removeEventListener("keydown", focusCapture);
-  }, [status, view]);
+  }, [status, activeView]);
 
   function guardComposition(event: KeyboardEvent) {
     if (
@@ -272,27 +303,76 @@ function App() {
     }
   }
 
-  async function navigate(event: MouseEvent<HTMLAnchorElement>, next: View) {
-    event.preventDefault();
+  async function navigateTo(next: View) {
     if (view === next || lifecycleNow.current || editingNow.current || checklistNow.current || savingNow.current) return;
     if (editDraft && !await saveEdit(undefined, false)) return;
     setLifecycleError("");
+    setAreaError("");
     setSelection(emptySelection);
     setView(next);
-    if (next !== "inbox") {
+    if (next === "logbook" || next === "trash") {
       void loadArchive(next);
       requestAnimationFrame(() => document.getElementById(next)?.focus());
     } else historyRead.current++;
   }
 
+  function navigate(event: MouseEvent<HTMLAnchorElement>, next: View) {
+    event.preventDefault();
+    void navigateTo(next);
+  }
+
+  async function openAreaEditor(target: Area | "new", trigger: HTMLButtonElement) {
+    if (areaMovePending.current || lifecycleNow.current || editingNow.current || checklistNow.current || savingNow.current) return;
+    if (editDraft && !await saveEdit(undefined, false)) return;
+    areaEditorTrigger.current = trigger;
+    setAreaEditor(target);
+  }
+
+  function closeAreaEditor() {
+    setAreaEditor(null);
+    requestAnimationFrame(() => areaEditorTrigger.current?.focus());
+  }
+
+  function areaSaved(result: Area[], id: string) {
+    setAreas(result);
+    if (areaEditor === "new") {
+      setAreaEditor(null);
+      void navigateTo(`area:${id}`);
+    } else {
+      closeAreaEditor();
+    }
+  }
+
+  async function moveArea(direction: "up" | "down") {
+    const neighbor = areas[areaIndex + (direction === "up" ? -1 : 1)];
+    if (!area || !neighbor || areaMovePending.current) return;
+    areaMovePending.current = true;
+    setAreaMoving(true);
+    setAreaError("");
+    try {
+      setAreas(await invoke<Area[]>("move_area", { id: area.id, neighbor: neighbor.id, direction }));
+      setAnnouncement(`${area.name} moved ${direction}.`);
+    } catch (reason) {
+      setAreaError(typeof reason === "string" ? reason : "Couldn’t reorder areas. Try again.");
+    } finally {
+      areaMovePending.current = false;
+      setAreaMoving(false);
+    }
+  }
+
+  function activeDestination(task: Task) {
+    return areas.find(({ id }) => id === task.areaId)?.name ?? "Inbox";
+  }
+
   const historyDays = view === "logbook" ? historyByDay(history, historyFilter) : new Map<string, Task[]>();
-  const visibleTasks = view === "inbox" ? tasks : view === "trash" ? history : Array.from(historyDays.values()).flat();
+  const visibleTasks = activeView ? tasks.filter((task) => task.areaId === areaId)
+    : view === "trash" ? history : Array.from(historyDays.values()).flat();
   const visibleIds = visibleTasks.map(({ id }) => id);
   const selectedTasks = visibleTasks.filter(({ id }) => selection.ids.has(id));
   const activeRow = visibleIds.find((id) => id !== editDraft?.id && id === selection.active)
     ?? visibleIds.find((id) => id !== editDraft?.id);
   const taskWriteBusy = lifecycleBusy || editingBusy || checklistBusy || saving;
-  const historyAvailable = !editDraft && !purgeTargets && (view === "inbox" ? status : historyStatus) === "ready";
+  const historyAvailable = !editDraft && !purgeTargets && (activeView ? status : historyStatus) === "ready";
   const selectionContext: SelectionContext = {
     view,
     ids: Array.from(selection.ids),
@@ -305,13 +385,16 @@ function App() {
   }
 
   function refreshRestoredWorkspace() {
-    inboxRead.current++;
+    activeRead.current++;
     historyRead.current++;
     pendingCapture.current = null;
     checklistHistory.current.clear();
     setBusinessHistory((current) => ({ ...current, canUndo: false, canRedo: false }));
     setSelection(emptySelection);
     setTasks([]);
+    setAreas([]);
+    setAreaStatus("loading");
+    setAreaLoadAttempt((attempt) => attempt + 1);
     setHistory([]);
     setStatus("loading");
     setView("inbox");
@@ -332,11 +415,11 @@ function App() {
       const { value, history } = await invoke<TaskWrite<Replay>>("replay_task_history", {
         direction,
         revision: businessHistory.revision,
-        archive: view === "inbox" ? null : view,
+        archive: archiveView,
       });
       const { projection } = value;
-      inboxRead.current++;
-      setTasks(projection.inbox);
+      activeRead.current++;
+      setTasks([...projection.inbox, ...projection.areaTasks]);
       setStatus("ready");
       if (projection.archive) {
         historyRead.current++;
@@ -344,7 +427,9 @@ function App() {
       }
       updateBusinessHistory(history);
 
-      const visible = view === "inbox" ? projection.inbox : projection.archive ?? [];
+      const visible = activeView
+        ? areaId ? projection.areaTasks.filter((task) => task.areaId === areaId) : projection.inbox
+        : projection.archive ?? [];
       const ordered = view === "logbook" ? Array.from(historyByDay(visible, historyFilter).values()).flat() : visible;
       const original = direction === "undo" && value.selection?.view === view
         ? { ...value.selection, ids: new Set(value.selection.ids) } : null;
@@ -388,7 +473,7 @@ function App() {
     const next = selectionAfterRemoval(useSelection ? selection : emptySelection, visibleIds, removed);
     setSelection(useSelection ? next : emptySelection);
     requestAnimationFrame(() => {
-      const fallback = view === "inbox" ? input.current : document.getElementById(view === "logbook" ? "history-filter" : "trash");
+      const fallback = activeView ? input.current : document.getElementById(view === "logbook" ? "history-filter" : "trash");
       const target = next.active && document.getElementById(`${useSelection ? "edit" : "lifecycle"}-${next.active}`);
       (target || fallback)?.focus();
     });
@@ -413,10 +498,10 @@ function App() {
     const modifier = event.metaKey || event.ctrlKey;
     const key = event.key.toLowerCase();
     const arrow = key === "arrowup" || key === "arrowdown";
-    const enter = key === "enter" && !modifier && !event.shiftKey && view === "inbox";
+    const enter = key === "enter" && !modifier && !event.shiftKey && activeView;
     const selectAll = modifier && key === "a";
     const action: TaskAction | undefined = !modifier ? undefined
-      : key === "k" ? view === "inbox" ? "complete" : view === "logbook" ? "restore" : "restoreFromTrash"
+      : key === "k" ? activeView ? "complete" : view === "logbook" ? "restore" : "restoreFromTrash"
       : key === "backspace" && view !== "trash" ? "trash" : undefined;
 
     if (!(arrow && !modifier) && key !== "escape" && !enter && !selectAll && !action) return;
@@ -469,25 +554,30 @@ function App() {
       updateBusinessHistory(history);
       const removed = new Set(updated.map(({ id }) => id));
       const clearTasks = (current: Task[]) => current.filter(({ id }) => !removed.has(id));
-      if (view === "inbox") setTasks(clearTasks);
+      if (activeView) setTasks(clearTasks);
       else setHistory(clearTasks);
-      const restoredToInbox = (action === "restore" || action === "restoreFromTrash")
-        ? updated.filter(({ status }) => status === "pending").length : 0;
-      if (restoredToInbox > 0) {
+      const restoring = action === "restore" || action === "restoreFromTrash";
+      if (restoring && updated.some(({ status }) => status === "pending")) {
         setStatus("loading");
         setLoadAttempt((attempt) => attempt + 1);
       }
       const subject = updated.length === 1 ? "Task" : `${updated.length} tasks`;
-      const messages: Record<TaskAction, string> = {
+      const messages = {
         complete: `${subject} completed.`,
         cancel: `${subject} canceled.`,
-        restore: `${subject} restored to Inbox.`,
         trash: `${subject} moved to Trash.`,
-        restoreFromTrash: restoredToInbox === updated.length ? `${subject} restored to Inbox.`
-          : restoredToInbox === 0 ? `${subject} restored to Logbook.`
-          : `${restoredToInbox} restored to Inbox and ${updated.length - restoredToInbox} to Logbook.`,
       };
-      setAnnouncement(messages[action]);
+      if (restoring) {
+        const counts = new Map<string, number>();
+        for (const task of updated) {
+          const destination = task.status === "pending" ? activeDestination(task) : "Logbook";
+          counts.set(destination, (counts.get(destination) ?? 0) + 1);
+        }
+        setAnnouncement(counts.size === 1 ? `${subject} restored to ${counts.keys().next().value}.`
+          : `Restored ${Array.from(counts, ([name, count]) => `${count} to ${name}`).join(", ")}.`);
+      } else {
+        setAnnouncement(messages[action]);
+      }
       focusAfterRemoval(removed, trigger !== undefined);
     } catch {
       setLifecycleError(targets.length === 1
@@ -566,9 +656,9 @@ function App() {
 
     const previous = pendingCapture.current;
     const request =
-      previous?.title === trimmed
+      previous?.title === trimmed && previous.areaId === areaId
         ? previous
-        : { id: crypto.randomUUID(), title: trimmed };
+        : { id: crypto.randomUUID(), title: trimmed, areaId };
     pendingCapture.current = request;
     savingNow.current = true;
     setSaving(true);
@@ -579,6 +669,7 @@ function App() {
       const { value: task, history } = await invoke<TaskWrite<Task>>("capture_task", {
         requestId: request.id,
         title: request.title,
+        areaId: request.areaId,
         selection: selectionContext,
       });
       updateBusinessHistory(history);
@@ -588,7 +679,7 @@ function App() {
         return [task, ...current];
       });
       setTitle("");
-      setAnnouncement(task.status === "pending" && !task.trashedAt ? "Task added to Inbox." : "Task already saved.");
+      setAnnouncement(task.status === "pending" && !task.trashedAt ? `Task added to ${activeDestination(task)}.` : "Task already saved.");
       pendingCapture.current = null;
     } catch {
       setSaveError(true);
@@ -606,11 +697,11 @@ function App() {
           <span className="brand-mark" aria-hidden="true" />
           Pacery
         </div>
-        <nav aria-label="Workspace">
+        <nav className="workspace-navigation" aria-label="Workspace">
           <a className="nav-item" href="#inbox" aria-current={view === "inbox" ? "page" : undefined} onClick={(event) => void navigate(event, "inbox")}>
             <span className="nav-mark" aria-hidden="true" />
             Inbox
-            {tasks.length > 0 && <span className="nav-count">{tasks.length}</span>}
+            {inboxCount > 0 && <span className="nav-count">{inboxCount}</span>}
           </a>
           <a className="nav-item" href="#logbook" aria-current={view === "logbook" ? "page" : undefined} onClick={(event) => void navigate(event, "logbook")}>
             <span className="nav-mark logbook-mark" aria-hidden="true" />
@@ -621,13 +712,30 @@ function App() {
             Trash
           </a>
         </nav>
-        <DataTools restoreBlocked={taskWriteBusy || Boolean(editDraft)} onRestored={refreshRestoredWorkspace} />
+        <nav className="areas-navigation" aria-label="Areas">
+          <h2>Areas</h2>
+          {areas.map((item) => (
+            <a key={item.id} className="nav-item" href={`#area:${item.id}`}
+              aria-current={item.id === areaId ? "page" : undefined}
+              onClick={(event) => navigate(event, `area:${item.id}`)}>{item.name}</a>
+          ))}
+          {areaStatus === "error" ? (
+            <button type="button" className="nav-item" onClick={() => {
+              setAreaStatus("loading");
+              setAreaLoadAttempt((attempt) => attempt + 1);
+            }}>Retry loading areas</button>
+          ) : (
+            <button type="button" className="nav-item" disabled={areaStatus !== "ready" || areaMoving || taskWriteBusy}
+              onClick={(event) => void openAreaEditor("new", event.currentTarget)}>New Area…</button>
+          )}
+        </nav>
+        <DataTools restoreBlocked={taskWriteBusy || areaMoving || Boolean(editDraft)} onRestored={refreshRestoredWorkspace} />
       </aside>
 
       <main className="page">
         <div className="content">
           <div className="page-heading">
-            <h1 id={view} tabIndex={-1}>{viewTitle[view]}</h1>
+            <h1 id={view} tabIndex={-1}>{pageTitle}</h1>
             <div className="history-actions" role="group" aria-label="Task history">
               <button id="business-undo" className="secondary" type="button" aria-keyshortcuts="Meta+Z Control+Z"
                 disabled={taskWriteBusy || !historyAvailable || !businessHistory.canUndo} onClick={() => void replayHistory("undo")}>
@@ -640,12 +748,25 @@ function App() {
             </div>
           </div>
           <div className="sr-only" role="status">{announcement}</div>
+          {area && (
+            <div className="area-actions" role="group" aria-label="Area actions">
+              <button className="secondary" type="button" disabled={areaMoving || taskWriteBusy}
+                onClick={(event) => void openAreaEditor(area, event.currentTarget)}>Rename…</button>
+              <button className="secondary" type="button" aria-disabled={areaMoving || areaIndex === 0}
+                onClick={() => void moveArea("up")}>Move up</button>
+              <button className="secondary" type="button" aria-disabled={areaMoving || areaIndex === areas.length - 1}
+                onClick={() => void moveArea("down")}>Move down</button>
+            </div>
+          )}
+          {areaError && <p className="error" role="alert">{areaError}</p>}
+          {areaEditor && <AreaNameDialog area={areaEditor === "new" ? null : areaEditor}
+            onClose={closeAreaEditor} onSaved={areaSaved} />}
           {lifecycleError && <p className="error" role="alert">{lifecycleError}</p>}
-          {view !== "inbox" && historyStatus === "loading" && <p role="status">Opening {viewTitle[view]}…</p>}
-          {view !== "inbox" && historyStatus === "error" && (
+          {archiveView && historyStatus === "loading" && <p role="status">Opening {pageTitle}…</p>}
+          {archiveView && historyStatus === "error" && (
             <div role="alert">
-              <p>{viewTitle[view]} couldn’t open.</p>
-              <button type="button" onClick={() => void loadArchive(view)}>Try again</button>
+              <p>{pageTitle} couldn’t open.</p>
+              <button type="button" onClick={() => void loadArchive(archiveView)}>Try again</button>
             </div>
           )}
           {view === "logbook" && historyStatus === "ready" && (
@@ -669,7 +790,7 @@ function App() {
                       <li className="history-row" key={task.id} data-selected={selection.ids.has(task.id)}>
                         <div><button className="task-title" type="button" {...selectionControl(task)}>{task.title}</button><span className="task-status">{task.status === "completed" ? "Completed" : "Canceled"}</span></div>
                         <div className="row-actions">
-                          <button className="secondary" id={`lifecycle-${task.id}`} type="button" aria-label={`Restore ${task.title} to Inbox`} disabled={lifecycleBusy} onClick={() => void changeLifecycle([task], "restore")}>
+                          <button className="secondary" id={`lifecycle-${task.id}`} type="button" aria-label={`Restore ${task.title} to ${activeDestination(task)}`} disabled={lifecycleBusy} onClick={() => void changeLifecycle([task], "restore")}>
                             Restore
                           </button>
                           <button className="task-cancel" type="button" aria-label={`Move ${task.title} to Trash`} disabled={lifecycleBusy} onClick={() => void changeLifecycle([task], "trash")}>
@@ -691,7 +812,7 @@ function App() {
                 </button>
                 <ul className="task-list" aria-label="Trashed tasks">
                   {history.map((task) => {
-                    const destination = task.status === "pending" ? "Inbox" : "Logbook";
+                    const destination = task.status === "pending" ? activeDestination(task) : "Logbook";
                     return (
                       <li className="history-row" key={task.id} data-selected={selection.ids.has(task.id)}>
                         <div><button className="task-title" type="button" {...selectionControl(task)}>{task.title}</button><span className="task-status">Restores to {destination}</span></div>
@@ -726,10 +847,10 @@ function App() {
               </div>
             </dialog>
           )}
-          {view === "inbox" && status === "loading" && <p role="status">Opening Inbox…</p>}
-          {view === "inbox" && status === "error" && (
+          {activeView && status === "loading" && <p role="status">Opening {pageTitle}…</p>}
+          {activeView && status === "error" && (
             <div role="alert">
-              <p>Inbox couldn’t open.</p>
+              <p>{pageTitle} couldn’t open.</p>
               <button type="button" onClick={() => {
                 setStatus("loading");
                 setLoadAttempt((attempt) => attempt + 1);
@@ -738,7 +859,7 @@ function App() {
               </button>
             </div>
           )}
-          {view === "inbox" && status === "ready" && (
+          {activeView && status === "ready" && (
             <>
               <form className="capture" onSubmit={addTask}>
                 <label htmlFor="task-title">New task</label>
@@ -761,20 +882,20 @@ function App() {
                 </div>
                 {saveError && <p className="error" role="alert">Task couldn’t be saved. Your draft is still here.</p>}
               </form>
-              {tasks.length === 0 ? (
+              {visibleTasks.length === 0 ? (
                 <div className="empty">
-                  <p>Your inbox is clear.</p>
-                  <details>
+                  <p>{area ? "No tasks in this area." : "Your inbox is clear."}</p>
+                  {!area && <details>
                     <summary>See capture examples</summary>
                     <ul>
                       <li>Send the revised estimate</li>
                       <li>Book a bike service</li>
                     </ul>
-                  </details>
+                  </details>}
                 </div>
               ) : (
-                <ul className="task-list" aria-label="Inbox tasks">
-                  {tasks.map((task) => (
+                <ul className="task-list" aria-label={`${pageTitle} tasks`}>
+                  {visibleTasks.map((task) => (
                     <li key={task.id} data-selected={selection.ids.has(task.id)}>
                       {task.id === editDraft?.id ? (
                         <div className="task-editor">
@@ -853,18 +974,22 @@ function App() {
               )}
             </>
           )}
-          {selectedTasks.length > 0 && (view === "inbox" || historyStatus === "ready") && (
+          {area && <section className="area-projects" aria-labelledby="area-projects-title">
+            <h2 id="area-projects-title">Projects</h2>
+            <p>No projects in this area.</p>
+          </section>}
+          {selectedTasks.length > 0 && (activeView || historyStatus === "ready") && (
             <div className="selection-actions" role="group" aria-label="Selected task actions">
               <span>{selectedTasks.length} selected</span>
-              {view === "inbox" && selectedTasks.length === 1 && (
+              {activeView && selectedTasks.length === 1 && (
                 <button className="secondary" type="button" disabled={taskWriteBusy || editDraft?.id === selectedTasks[0].id} onClick={() => openEditor(selectedTasks[0])}>
                   Edit task
                 </button>
               )}
               <button className="secondary" type="button" disabled={taskWriteBusy} onClick={(event) => {
-                const action = view === "inbox" ? "complete" : view === "logbook" ? "restore" : "restoreFromTrash";
+                const action = activeView ? "complete" : view === "logbook" ? "restore" : "restoreFromTrash";
                 void changeLifecycle(selectedTasks, action, event.currentTarget);
-              }}>{view === "inbox" ? "Complete selected" : "Restore selected"}</button>
+              }}>{activeView ? "Complete selected" : "Restore selected"}</button>
               {view === "trash" ? (
                 <button className="task-cancel" type="button" disabled={taskWriteBusy} onClick={(event) => confirmPurge(selectedTasks, event.currentTarget)}>
                   Permanently delete selected

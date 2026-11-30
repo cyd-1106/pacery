@@ -3,7 +3,8 @@ use std::path::Path;
 use rusqlite::{Connection, TransactionBehavior};
 
 const APPLICATION_ID: i32 = 0x5041_4345;
-pub(crate) const SCHEMA_VERSION: i32 = 7;
+pub(crate) const AREA_SCHEMA_VERSION: i32 = 8;
+pub(crate) const SCHEMA_VERSION: i32 = AREA_SCHEMA_VERSION;
 
 pub(crate) fn open(path: &Path) -> Result<Connection, Box<dyn std::error::Error>> {
     let mut connection = Connection::open(path)?;
@@ -68,6 +69,18 @@ pub(crate) fn open(path: &Path) -> Result<Connection, Box<dyn std::error::Error>
     if version < 7 {
         migration.execute_batch(
             "CREATE TABLE restore_receipts (id TEXT PRIMARY KEY NOT NULL) STRICT;",
+        )?;
+    }
+    if version < AREA_SCHEMA_VERSION {
+        migration.execute_batch(
+            "CREATE TABLE areas (
+                 id TEXT PRIMARY KEY NOT NULL,
+                 name TEXT NOT NULL CHECK (length(trim(name)) > 0),
+                 position INTEGER NOT NULL,
+                 archived_at TEXT
+             ) STRICT;
+             ALTER TABLE tasks ADD COLUMN area_id TEXT REFERENCES areas(id) ON DELETE SET NULL;
+             CREATE INDEX tasks_area_id ON tasks(area_id);",
         )?;
     }
     if version < SCHEMA_VERSION {
