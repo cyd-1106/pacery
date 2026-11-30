@@ -16,7 +16,7 @@ Pacery 以桌面优先、本地优先的个人 GTD 流程为目标，连接捕�
 | 产品范围、领域模型、状态与日期语义 | `docs/PRODUCT_REQUIREMENTS.md` 的正式版规则、FR 编号和验收条件 |
 | 视觉语言、界面层级与具体交互 | `docs/UI_DESIGN_GUIDE.md` 和 `docs/INTERACTION_DESIGN.md` |
 | Tauri、React、Rust 的职责与数据持久化 | `docs/ARCHITECTURE.md` 和 `docs/TECHNICAL_DECISIONS.md` |
-| 实施顺序、前置依赖和进度 | `docs/DEVELOPMENT_PLAN.md` 的里程碑和任务编号 |
+| 实施顺序、前置依赖和进度 | `docs/DEVELOPMENT_PLAN.md` 的里程碑和任务编号，以及 `docs/PROJECT_LEDGER.md` 的实施小项与证据 |
 | 原型证据、验收缺口与性能比较 | `docs/TVS_EVALUATION.md`、`docs/TEST_PLAN.md` 和 `docs/PERFORMANCE_REPORT.md` |
 
 交付以 Pacery 为项目名。`docs/` 中的 Margin 是文档沿用的原型名称。技术可行性验证（TVS）的源码路径、命令和通过记录需在当前仓库核对，按原有平台与环境引用其证据。正式版行为优先参照 `PRODUCT_REQUIREMENTS.md`，例如 Upcoming 可以显示同一对象在不同日期的开始与截止节点。选择、焦点等交互细节沿用适用的原型规则。影响用户流程或数据的文档冲突，在实现前明确取舍并更新对应文档。
