@@ -8,6 +8,8 @@ import type { Area } from "./AreaNameDialog";
 import { Checklist } from "./Checklist";
 import type { ChecklistHistory, ChecklistItem } from "./Checklist";
 import { DataTools } from "./DataTools";
+import { ProjectDialog } from "./ProjectDialog";
+import type { Project } from "./ProjectDialog";
 import { emptySelection, selectRow, selectionAfterRemoval, selectionAfterReplay } from "./selection";
 import "./App.css";
 
@@ -20,10 +22,11 @@ type Task = {
   trashedAt: string | null;
   checklist: ChecklistItem[];
   areaId: string | null;
+  projectId: string | null;
 };
 type LoadStatus = "loading" | "ready" | "error";
 type ArchiveView = "logbook" | "trash";
-type View = "inbox" | ArchiveView | `area:${string}`;
+type View = "inbox" | ArchiveView | `area:${string}` | `project:${string}`;
 type TaskAction = "complete" | "cancel" | "restore" | "trash" | "restoreFromTrash";
 type HistoryFilter = "completed" | "canceled" | "all";
 type PurgeTarget = { id: string; trashedAt: string };
@@ -34,7 +37,7 @@ type SelectionContext = { view: View; ids: string[]; anchor: string | null; acti
 type Replay = {
   ids: string[];
   selection: SelectionContext | null;
-  projection: { inbox: Task[]; areaTasks: Task[]; archive: Task[] | null };
+  projection: { inbox: Task[]; areaTasks: Task[]; projectTasks: Task[]; archive: Task[] | null };
 };
 const initialBusinessHistory: BusinessHistory = { revision: 0, canUndo: false, canRedo: false };
 const viewTitle = { inbox: "Inbox", logbook: "Logbook", trash: "Trash" };
@@ -73,6 +76,12 @@ function App() {
   const [areaEditor, setAreaEditor] = useState<Area | "new" | null>(null);
   const [areaMoving, setAreaMoving] = useState(false);
   const [areaError, setAreaError] = useState("");
+  const [projects, setProjects] = useState<Project[]>([]);
+  const [projectStatus, setProjectStatus] = useState<LoadStatus>("loading");
+  const [projectLoadAttempt, setProjectLoadAttempt] = useState(0);
+  const [projectEditor, setProjectEditor] = useState<{ project: Project | null; defaultArea: string | null } | null>(null);
+  const [projectMoving, setProjectMoving] = useState(false);
+  const [projectError, setProjectError] = useState("");
   const [history, setHistory] = useState<Task[]>([]);
   const [historyStatus, setHistoryStatus] = useState<LoadStatus>("loading");
   const [historyFilter, setHistoryFilter] = useState<HistoryFilter>("completed");
@@ -92,9 +101,11 @@ function App() {
   const input = useRef<HTMLInputElement>(null);
   const purgeDialog = useRef<HTMLDialogElement>(null);
   const purgeTrigger = useRef<HTMLButtonElement>(null);
-  const pendingCapture = useRef<{ id: string; title: string; areaId: string | null } | null>(null);
+  const pendingCapture = useRef<{ id: string; title: string; areaId: string | null; projectId: string | null } | null>(null);
   const areaEditorTrigger = useRef<HTMLButtonElement>(null);
   const areaMovePending = useRef(false);
+  const projectEditorTrigger = useRef<HTMLButtonElement>(null);
+  const projectMovePending = useRef(false);
   const savingNow = useRef(false);
   const editingNow = useRef(false);
   const checklistNow = useRef(false);
@@ -107,10 +118,15 @@ function App() {
   const archiveView = view === "logbook" || view === "trash" ? view : null;
   const activeView = archiveView === null;
   const areaId = view.startsWith("area:") ? view.slice(5) : null;
+  const projectId = view.startsWith("project:") ? view.slice(8) : null;
   const areaIndex = areas.findIndex(({ id }) => id === areaId);
   const area = areas[areaIndex];
-  const pageTitle = area?.name ?? (areaId ? "Area" : viewTitle[archiveView ?? "inbox"]);
-  const inboxCount = tasks.filter((task) => task.areaId === null).length;
+  const project = projects.find(({ id }) => id === projectId);
+  const projectArea = areas.find(({ id }) => id === project?.areaId);
+  const projectSiblings = project ? projects.filter((item) => item.areaId === project.areaId) : [];
+  const projectIndex = projectSiblings.findIndex(({ id }) => id === projectId);
+  const pageTitle = project?.title ?? area?.name ?? (projectId ? "Project" : areaId ? "Area" : viewTitle[archiveView ?? "inbox"]);
+  const inboxCount = tasks.filter((task) => task.areaId === null && task.projectId === null).length;
 
   useEffect(() => {
     const read = ++activeRead.current;
@@ -141,6 +157,19 @@ function App() {
     });
     return () => { active = false; };
   }, [areaLoadAttempt]);
+
+  useEffect(() => {
+    let active = true;
+    void invoke<Project[]>("list_projects").then((result) => {
+      if (active) {
+        setProjects(result);
+        setProjectStatus("ready");
+      }
+    }).catch(() => {
+      if (active) setProjectStatus("error");
+    });
+    return () => { active = false; };
+  }, [projectLoadAttempt]);
 
   useEffect(() => {
     let active = true;
@@ -308,6 +337,7 @@ function App() {
     if (editDraft && !await saveEdit(undefined, false)) return;
     setLifecycleError("");
     setAreaError("");
+    setProjectError("");
     setSelection(emptySelection);
     setView(next);
     if (next === "logbook" || next === "trash") {
@@ -361,11 +391,62 @@ function App() {
   }
 
   function activeDestination(task: Task) {
-    return areas.find(({ id }) => id === task.areaId)?.name ?? "Inbox";
+    return projects.find(({ id }) => id === task.projectId)?.title
+      ?? areas.find(({ id }) => id === task.areaId)?.name ?? "Inbox";
+  }
+
+  function matchesActiveView(task: Task) {
+    return task.areaId === areaId && task.projectId === projectId;
+  }
+
+  async function openProjectEditor(target: Project | null, defaultArea: string | null, trigger: HTMLButtonElement) {
+    if (projectMovePending.current || lifecycleNow.current || editingNow.current || checklistNow.current || savingNow.current) return;
+    if (editDraft && !await saveEdit(undefined, false)) return;
+    projectEditorTrigger.current = trigger;
+    setProjectEditor({ project: target, defaultArea });
+  }
+
+  function closeProjectEditor() {
+    setProjectEditor(null);
+    requestAnimationFrame(() => projectEditorTrigger.current?.focus());
+  }
+
+  function projectSaved(result: Project[], id: string) {
+    setProjects(result);
+    if (projectEditor?.project) {
+      closeProjectEditor();
+      setAnnouncement("Project saved.");
+    } else {
+      setProjectEditor(null);
+      void navigateTo(`project:${id}`);
+    }
+  }
+
+  async function moveProject(direction: "up" | "down") {
+    const neighbor = projectSiblings[projectIndex + (direction === "up" ? -1 : 1)];
+    if (!project || !neighbor || projectMovePending.current) return;
+    projectMovePending.current = true;
+    setProjectMoving(true);
+    setProjectError("");
+    try {
+      setProjects(await invoke<Project[]>("move_project", { id: project.id, neighbor: neighbor.id, direction }));
+      setAnnouncement(`${project.title} moved ${direction}.`);
+    } catch (reason) {
+      setProjectError(typeof reason === "string" ? reason : "Couldn’t reorder projects. Try again.");
+    } finally {
+      projectMovePending.current = false;
+      setProjectMoving(false);
+    }
+  }
+
+  function projectLink(item: Project, className: string) {
+    return <a key={item.id} className={className} href={`#project:${item.id}`}
+      aria-current={item.id === projectId ? "page" : undefined}
+      onClick={(event) => navigate(event, `project:${item.id}`)}>{item.title}</a>;
   }
 
   const historyDays = view === "logbook" ? historyByDay(history, historyFilter) : new Map<string, Task[]>();
-  const visibleTasks = activeView ? tasks.filter((task) => task.areaId === areaId)
+  const visibleTasks = activeView ? tasks.filter(matchesActiveView)
     : view === "trash" ? history : Array.from(historyDays.values()).flat();
   const visibleIds = visibleTasks.map(({ id }) => id);
   const selectedTasks = visibleTasks.filter(({ id }) => selection.ids.has(id));
@@ -395,6 +476,9 @@ function App() {
     setAreas([]);
     setAreaStatus("loading");
     setAreaLoadAttempt((attempt) => attempt + 1);
+    setProjects([]);
+    setProjectStatus("loading");
+    setProjectLoadAttempt((attempt) => attempt + 1);
     setHistory([]);
     setStatus("loading");
     setView("inbox");
@@ -419,7 +503,8 @@ function App() {
       });
       const { projection } = value;
       activeRead.current++;
-      setTasks([...projection.inbox, ...projection.areaTasks]);
+      const activeTasks = [...projection.inbox, ...projection.areaTasks, ...projection.projectTasks];
+      setTasks(activeTasks);
       setStatus("ready");
       if (projection.archive) {
         historyRead.current++;
@@ -427,9 +512,7 @@ function App() {
       }
       updateBusinessHistory(history);
 
-      const visible = activeView
-        ? areaId ? projection.areaTasks.filter((task) => task.areaId === areaId) : projection.inbox
-        : projection.archive ?? [];
+      const visible = activeView ? activeTasks.filter(matchesActiveView) : projection.archive ?? [];
       const ordered = view === "logbook" ? Array.from(historyByDay(visible, historyFilter).values()).flat() : visible;
       const original = direction === "undo" && value.selection?.view === view
         ? { ...value.selection, ids: new Set(value.selection.ids) } : null;
@@ -656,9 +739,9 @@ function App() {
 
     const previous = pendingCapture.current;
     const request =
-      previous?.title === trimmed && previous.areaId === areaId
+      previous?.title === trimmed && previous.areaId === areaId && previous.projectId === projectId
         ? previous
-        : { id: crypto.randomUUID(), title: trimmed, areaId };
+        : { id: crypto.randomUUID(), title: trimmed, areaId, projectId };
     pendingCapture.current = request;
     savingNow.current = true;
     setSaving(true);
@@ -670,6 +753,7 @@ function App() {
         requestId: request.id,
         title: request.title,
         areaId: request.areaId,
+        projectId: request.projectId,
         selection: selectionContext,
       });
       updateBusinessHistory(history);
@@ -729,7 +813,21 @@ function App() {
               onClick={(event) => void openAreaEditor("new", event.currentTarget)}>New Area…</button>
           )}
         </nav>
-        <DataTools restoreBlocked={taskWriteBusy || areaMoving || Boolean(editDraft)} onRestored={refreshRestoredWorkspace} />
+        <nav className="areas-navigation" aria-label="Unassigned projects">
+          <h2>Projects</h2>
+          {projects.filter((item) => item.areaId === null).map((item) => projectLink(item, "nav-item"))}
+          {projectStatus === "error" ? (
+            <button type="button" className="nav-item" onClick={() => {
+              setProjectStatus("loading");
+              setProjectLoadAttempt((attempt) => attempt + 1);
+            }}>Retry loading projects</button>
+          ) : (
+            <button type="button" className="nav-item" disabled={projectStatus !== "ready" || areaStatus !== "ready" || projectMoving || taskWriteBusy}
+              onClick={(event) => void openProjectEditor(null, null, event.currentTarget)}>New Project…</button>
+          )}
+        </nav>
+        <DataTools restoreBlocked={taskWriteBusy || areaMoving || projectMoving || Boolean(editDraft)}
+          onRestored={refreshRestoredWorkspace} />
       </aside>
 
       <main className="page">
@@ -748,6 +846,21 @@ function App() {
             </div>
           </div>
           <div className="sr-only" role="status">{announcement}</div>
+          {projectArea && <a className="project-parent" href={`#area:${projectArea.id}`}
+            onClick={(event) => navigate(event, `area:${projectArea.id}`)}>{projectArea.name}</a>}
+          {project && (
+            <>
+              <div className="area-actions" role="group" aria-label="Project actions">
+                <button className="secondary" type="button" disabled={projectMoving || taskWriteBusy || areaStatus !== "ready"}
+                  onClick={(event) => void openProjectEditor(project, project.areaId, event.currentTarget)}>Edit project…</button>
+                <button className="secondary" type="button" aria-disabled={projectMoving || projectIndex === 0}
+                  onClick={() => void moveProject("up")}>Move up</button>
+                <button className="secondary" type="button" aria-disabled={projectMoving || projectIndex === projectSiblings.length - 1}
+                  onClick={() => void moveProject("down")}>Move down</button>
+              </div>
+              {project.notes && <p className="project-notes">{project.notes}</p>}
+            </>
+          )}
           {area && (
             <div className="area-actions" role="group" aria-label="Area actions">
               <button className="secondary" type="button" disabled={areaMoving || taskWriteBusy}
@@ -761,6 +874,9 @@ function App() {
           {areaError && <p className="error" role="alert">{areaError}</p>}
           {areaEditor && <AreaNameDialog area={areaEditor === "new" ? null : areaEditor}
             onClose={closeAreaEditor} onSaved={areaSaved} />}
+          {projectError && <p className="error" role="alert">{projectError}</p>}
+          {projectEditor && <ProjectDialog project={projectEditor.project} defaultArea={projectEditor.defaultArea} areas={areas}
+            onClose={closeProjectEditor} onSaved={projectSaved} />}
           {lifecycleError && <p className="error" role="alert">{lifecycleError}</p>}
           {archiveView && historyStatus === "loading" && <p role="status">Opening {pageTitle}…</p>}
           {archiveView && historyStatus === "error" && (
@@ -884,8 +1000,8 @@ function App() {
               </form>
               {visibleTasks.length === 0 ? (
                 <div className="empty">
-                  <p>{area ? "No tasks in this area." : "Your inbox is clear."}</p>
-                  {!area && <details>
+                  <p>{project ? "No tasks in this project." : area ? "No tasks in this area." : "Your inbox is clear."}</p>
+                  {!area && !project && <details>
                     <summary>See capture examples</summary>
                     <ul>
                       <li>Send the revised estimate</li>
@@ -975,8 +1091,16 @@ function App() {
             </>
           )}
           {area && <section className="area-projects" aria-labelledby="area-projects-title">
-            <h2 id="area-projects-title">Projects</h2>
-            <p>No projects in this area.</p>
+            <div className="area-projects-heading">
+              <h2 id="area-projects-title">Projects</h2>
+              <button className="secondary" type="button" disabled={projectStatus !== "ready" || projectMoving || taskWriteBusy}
+                onClick={(event) => void openProjectEditor(null, area.id, event.currentTarget)}>New Project…</button>
+            </div>
+            {projectStatus === "loading" && <p role="status">Opening projects…</p>}
+            {projectStatus === "error" && <p role="alert">Projects couldn’t open.</p>}
+            {projectStatus === "ready" && (projects.some((item) => item.areaId === area.id)
+              ? projects.filter((item) => item.areaId === area.id).map((item) => projectLink(item, "project-link"))
+              : <p>No projects in this area.</p>)}
           </section>}
           {selectedTasks.length > 0 && (activeView || historyStatus === "ready") && (
             <div className="selection-actions" role="group" aria-label="Selected task actions">

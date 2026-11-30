@@ -11,7 +11,8 @@ use uuid::Uuid;
 
 use crate::areas;
 use crate::inbox::{self, InboxStore, Task};
-use crate::persistence::{AREA_SCHEMA_VERSION, SCHEMA_VERSION};
+use crate::persistence::{AREA_SCHEMA_VERSION, PROJECT_SCHEMA_VERSION, SCHEMA_VERSION};
+use crate::projects;
 
 const BACKUP_APPLICATION_ID: i32 = 0x5041_4342;
 const EXTENSION: &str = "pacery-backup";
@@ -26,6 +27,8 @@ struct BackupSummary {
     inbox: usize,
     area_tasks: usize,
     areas: usize,
+    projects: usize,
+    project_tasks: usize,
     completed: usize,
     canceled: usize,
     trash: usize,
@@ -83,7 +86,7 @@ fn inspect(path: &Path) -> Result<BackupSummary, &'static str> {
 }
 
 fn summarize(connection: &Connection, path: &Path) -> Result<BackupSummary, &'static str> {
-    let has_areas = check_version(connection)? >= AREA_SCHEMA_VERSION;
+    let version = check_version(connection)?;
     let file_name = path
         .file_name()
         .unwrap_or_default()
@@ -92,7 +95,7 @@ fn summarize(connection: &Connection, path: &Path) -> Result<BackupSummary, &'st
     fn read(
         connection: &Connection,
         file_name: String,
-        has_areas: bool,
+        version: i32,
     ) -> rusqlite::Result<BackupSummary> {
         let integrity: String =
             connection.query_row("PRAGMA integrity_check", [], |row| row.get(0))?;
@@ -112,33 +115,34 @@ fn summarize(connection: &Connection, path: &Path) -> Result<BackupSummary, &'st
             file_name,
             ..BackupSummary::default()
         };
-        let area_column = if has_areas {
-            let invalid_owner: bool = connection.query_row(
-                "SELECT EXISTS(SELECT 1 FROM tasks LEFT JOIN areas ON tasks.area_id = areas.id
-                    WHERE tasks.area_id IS NOT NULL AND areas.id IS NULL)",
-                [],
-                |row| row.get(0),
-            )?;
-            if invalid_owner {
-                return Err(rusqlite::Error::InvalidQuery);
-            }
+        if connection.prepare("PRAGMA foreign_key_check")?.exists([])? {
+            return Err(rusqlite::Error::InvalidQuery);
+        }
+        let area_column = if version >= AREA_SCHEMA_VERSION {
             preview.areas = areas::read(connection, true)?.len();
             "area_id"
         } else {
             "NULL"
         };
+        let project_column = if version >= PROJECT_SCHEMA_VERSION {
+            preview.projects = projects::read(connection, true)?.len();
+            "project_id"
+        } else {
+            "NULL"
+        };
         let mut tasks = connection.prepare(&format!(
-            "SELECT id, title, notes, status, ended_at, trashed_at, checklist, {area_column}, created_at, rowid
+            "SELECT id, title, notes, status, ended_at, trashed_at, checklist, {area_column}, {project_column}, created_at, rowid
              FROM tasks",
         ))?;
         for task in tasks.query_map([], |row| {
-            let _: String = row.get(8)?;
-            let _: i64 = row.get(9)?;
+            let _: String = row.get(9)?;
+            let _: i64 = row.get(10)?;
             Task::read(row)
         })? {
             let task = task?;
             match (task.status.as_str(), task.trashed_at.is_some()) {
                 ("pending" | "completed" | "canceled", true) => preview.trash += 1,
+                ("pending", false) if task.project_id.is_some() => preview.project_tasks += 1,
                 ("pending", false) if task.area_id.is_some() => preview.area_tasks += 1,
                 ("pending", false) => preview.inbox += 1,
                 ("completed", false) => preview.completed += 1,
@@ -148,7 +152,7 @@ fn summarize(connection: &Connection, path: &Path) -> Result<BackupSummary, &'st
         }
         Ok(preview)
     }
-    read(connection, file_name, has_areas).map_err(|_| INVALID_BACKUP)
+    read(connection, file_name, version).map_err(|_| INVALID_BACKUP)
 }
 
 fn open_file(path: &Path) -> Result<Connection, &'static str> {
@@ -214,8 +218,9 @@ pub(crate) fn replace_tasks(
     let version: i32 = staged
         .connection
         .pragma_query_value(None, "user_version", |row| row.get(0))?;
-    transaction
-        .execute_batch("DELETE FROM tasks; DELETE FROM purged_task_ids; DELETE FROM areas;")?;
+    transaction.execute_batch(
+        "DELETE FROM tasks; DELETE FROM purged_task_ids; DELETE FROM projects; DELETE FROM areas;",
+    )?;
     let area_column = if version >= AREA_SCHEMA_VERSION {
         let mut insert = transaction.prepare(
             "INSERT INTO areas (id, name, position, archived_at) VALUES (?1, ?2, ?3, ?4)",
@@ -227,15 +232,33 @@ pub(crate) fn replace_tasks(
     } else {
         "NULL"
     };
+    let project_column = if version >= PROJECT_SCHEMA_VERSION {
+        let mut insert = transaction.prepare(
+            "INSERT INTO projects (id, title, notes, area_id, position, archived_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+        )?;
+        for project in projects::read(&staged.connection, true)? {
+            insert.execute(params![
+                project.id,
+                project.title,
+                project.notes,
+                project.area_id,
+                project.position,
+                project.archived_at
+            ])?;
+        }
+        "project_id"
+    } else {
+        "NULL"
+    };
     {
         let mut read = staged.connection.prepare(&format!(
-            "SELECT rowid, id, title, created_at, notes, status, ended_at, trashed_at, checklist, {area_column}
+            "SELECT rowid, id, title, created_at, notes, status, ended_at, trashed_at, checklist, {area_column}, {project_column}
              FROM tasks ORDER BY rowid",
         ))?;
         let mut rows = read.query([])?;
         let mut insert = transaction.prepare(
-            "INSERT INTO tasks (rowid, id, title, created_at, notes, status, ended_at, trashed_at, checklist, area_id)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
+            "INSERT INTO tasks (rowid, id, title, created_at, notes, status, ended_at, trashed_at, checklist, area_id, project_id)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
         )?;
         while let Some(row) = rows.next()? {
             insert.execute(params![
@@ -249,6 +272,7 @@ pub(crate) fn replace_tasks(
                 row.get::<_, Option<String>>(7)?,
                 row.get::<_, String>(8)?,
                 row.get::<_, Option<String>>(9)?,
+                row.get::<_, Option<String>>(10)?,
             ])?;
         }
     }
@@ -354,6 +378,8 @@ mod tests {
         source.pragma_update(None, "wal_autocheckpoint", 0).unwrap();
         source.execute_batch(
             r#"INSERT INTO areas (id, name, position) VALUES ('work', '工作', 4);
+                INSERT INTO projects (id, title, notes, position, area_id)
+                  VALUES ('project', '计划', 'note', 3, 'work');
                 INSERT INTO tasks (rowid, id, title, checklist) VALUES
                   (2, 'a', '待办', '[{"id":"check","text":"复核","done":true}]'),
                   (25, 'b', 'Finished', '[]'), (42, 'c', 'Canceled', '[]'), (55, 'd', 'Trash', '[]');
@@ -361,6 +387,7 @@ mod tests {
                 UPDATE tasks SET status = 'canceled', ended_at = created_at WHERE id = 'c';
                 UPDATE tasks SET trashed_at = created_at WHERE id = 'd';
                 UPDATE tasks SET area_id = 'work' WHERE id = 'a';
+                UPDATE tasks SET project_id = 'project' WHERE id = 'b';
                 INSERT INTO purged_task_ids VALUES ('purged');
                 INSERT INTO restore_receipts VALUES ('a-previous-restore');"#,
         ).unwrap();
@@ -391,6 +418,7 @@ mod tests {
         let preview = inspect(&path).unwrap();
         assert_eq!(preview.file_name, "项目 #1.pacery-backup");
         assert_eq!((preview.areas, preview.area_tasks), (1, 1));
+        assert_eq!(preview.projects, 1);
         assert_eq!(
             (
                 preview.inbox,
@@ -420,6 +448,15 @@ mod tests {
             [], |row| Ok((row.get(0)?, row.get(1)?)),
         ).unwrap();
         assert_eq!(area, ("工作".to_owned(), 4));
+        let project: (String, String, i64) = restored
+            .query_row(
+                "SELECT projects.notes, projects.area_id, projects.position FROM tasks
+             JOIN projects ON tasks.project_id = projects.id WHERE tasks.id = 'b'",
+                [],
+                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+            )
+            .unwrap();
+        assert_eq!(project, ("note".into(), "work".into(), 3));
         let purged: String = saved
             .query_row("SELECT id FROM purged_task_ids", [], |row| row.get(0))
             .unwrap();
@@ -443,7 +480,11 @@ mod tests {
         let path = directory.path().join("version-six.pacery-backup");
         let old = persistence::open(&path).unwrap();
         old.execute_batch(
-            "DROP TABLE restore_receipts;
+            "DROP INDEX tasks_project_id;
+             ALTER TABLE tasks DROP COLUMN project_id;
+             DROP VIEW active_projects;
+             DROP TABLE projects;
+             DROP TABLE restore_receipts;
              DROP INDEX tasks_area_id;
              ALTER TABLE tasks DROP COLUMN area_id;
              DROP TABLE areas;
@@ -472,6 +513,55 @@ mod tests {
             .unwrap();
         assert_eq!(row, (21, "Originally previewed".to_owned()));
         assert_eq!(fs::read_to_string(path).unwrap(), "replacement file");
+    }
+
+    #[test]
+    fn restores_version_eight_area_tasks_into_the_project_schema() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("version-eight.pacery-backup");
+        let previous = persistence::open(&path).unwrap();
+        previous
+            .execute_batch(
+                "DROP INDEX tasks_project_id;
+             ALTER TABLE tasks DROP COLUMN project_id;
+             DROP VIEW active_projects;
+             DROP TABLE projects;
+             INSERT INTO areas (id, name, position) VALUES ('area', 'Area', 2);
+             INSERT INTO tasks (id, title, area_id) VALUES ('child', 'Direct task', 'area');",
+            )
+            .unwrap();
+        previous
+            .pragma_update(None, "user_version", AREA_SCHEMA_VERSION)
+            .unwrap();
+        seal(previous).unwrap();
+
+        let (staged, preview) = stage(&path).unwrap();
+        assert_eq!(
+            (
+                preview.summary.areas,
+                preview.summary.area_tasks,
+                preview.summary.projects
+            ),
+            (1, 1, 0)
+        );
+        let mut live = persistence::open(&directory.path().join("live.sqlite3")).unwrap();
+        live.execute(
+            "INSERT INTO projects (id, title, position) VALUES ('old', 'Old', 0)",
+            [],
+        )
+        .unwrap();
+        let transaction = live.transaction().unwrap();
+        replace_tasks(&transaction, &staged).unwrap();
+        transaction.commit().unwrap();
+        assert!(projects::read(&live, true).unwrap().is_empty());
+        let (area, project): (String, Option<String>) = live
+            .query_row(
+                "SELECT area_id, project_id FROM tasks WHERE id = 'child'",
+                [],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .unwrap();
+        assert_eq!((area.as_str(), project), ("area", None));
     }
 
     #[test]

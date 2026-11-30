@@ -5,6 +5,7 @@ mod backup;
 mod export;
 mod inbox;
 mod persistence;
+mod projects;
 mod task_history;
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
@@ -43,6 +44,10 @@ pub fn run() {
             areas::create_area,
             areas::rename_area,
             areas::move_area,
+            projects::list_projects,
+            projects::create_project,
+            projects::edit_project,
+            projects::move_project,
             backup::create_backup,
             backup::preview_backup,
             inbox::restore_backup,

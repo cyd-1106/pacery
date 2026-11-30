@@ -9,6 +9,7 @@ use tempfile::NamedTempFile;
 
 use crate::areas::{self, Area};
 use crate::inbox::{self, InboxStore, Task};
+use crate::projects::{self, Project};
 
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -16,6 +17,7 @@ pub(crate) struct Snapshot {
     format: &'static str,
     format_version: u32,
     areas: Vec<Area>,
+    projects: Vec<Project>,
     tasks: Vec<ExportTask>,
 }
 
@@ -31,16 +33,17 @@ impl Snapshot {
     pub(crate) fn read(connection: &Connection) -> rusqlite::Result<Self> {
         let transaction = connection.unchecked_transaction()?;
         let areas = areas::read(&transaction, true)?;
+        let projects = projects::read(&transaction, true)?;
         let tasks = {
             let mut statement = transaction.prepare(
-                "SELECT id, title, notes, status, ended_at, trashed_at, checklist, area_id, created_at
+                "SELECT id, title, notes, status, ended_at, trashed_at, checklist, area_id, project_id, created_at
                  FROM tasks ORDER BY rowid DESC",
             )?;
             statement
                 .query_map([], |row| {
                     Ok(ExportTask {
                         task: Task::read(row)?,
-                        created_at: row.get(8)?,
+                        created_at: row.get(9)?,
                     })
                 })?
                 .collect::<rusqlite::Result<_>>()?
@@ -48,8 +51,9 @@ impl Snapshot {
         transaction.commit()?;
         Ok(Self {
             format: "pacery-export",
-            format_version: 2,
+            format_version: 3,
             areas,
+            projects,
             tasks,
         })
     }
@@ -133,11 +137,13 @@ mod tests {
             serde_json::from_reader(std::fs::File::open(&destination).unwrap()).unwrap();
         assert_eq!(
             empty,
-            json!({ "format": "pacery-export", "formatVersion": 2, "areas": [], "tasks": [] })
+            json!({ "format": "pacery-export", "formatVersion": 3, "areas": [], "projects": [], "tasks": [] })
         );
 
         connection.execute_batch(
             r#"INSERT INTO areas (id, name, position) VALUES ('work', '工作', 3);
+               INSERT INTO projects (id, title, notes, position, area_id)
+                 VALUES ('project', '研究', 'notes', 1, 'work');
                INSERT INTO tasks (id, title, created_at) VALUES
                 ('first', '待办', '2026-11-30T11:00:00.000Z'),
                 ('second', '计划', '2026-11-30T10:00:00.000Z'),
@@ -151,7 +157,7 @@ mod tests {
         ).unwrap();
         connection
             .execute(
-                "UPDATE tasks SET status = 'canceled', ended_at = '2026-11-30T14:00:00.000Z'
+                "UPDATE tasks SET status = 'canceled', ended_at = '2026-11-30T14:00:00.000Z', project_id = 'project'
              WHERE id = 'third'",
                 [],
             )
@@ -169,6 +175,12 @@ mod tests {
                 {"id": "work", "name": "工作", "position": 3, "archivedAt": null}
             ])
         );
+        assert_eq!(
+            export["projects"],
+            json!([
+                {"id": "project", "title": "研究", "notes": "notes", "areaId": "work", "position": 1, "archivedAt": null}
+            ])
+        );
         assert!(raw.contains("\n  \"tasks\": [\n"));
         assert!(raw.contains("计划"));
         let tasks = export["tasks"].as_array().unwrap();
@@ -180,12 +192,14 @@ mod tests {
             ["third", "second", "first"]
         );
         assert_eq!(tasks[0]["status"], "canceled");
+        assert_eq!(tasks[0]["projectId"], "project");
         assert_eq!(
             tasks[1],
             json!({
                 "id": "second", "title": "计划", "notes": "第一行\nSecond line",
                 "status": "completed", "createdAt": "2026-11-30T10:00:00.000Z",
                 "areaId": "work",
+                "projectId": null,
                 "endedAt": "2026-11-30T12:00:00.000Z",
                 "trashedAt": "2026-11-30T13:00:00.000Z",
                 "checklist": [
@@ -202,8 +216,9 @@ mod tests {
         let directory = tempfile::tempdir().unwrap();
         let snapshot = Snapshot {
             format: "pacery-export",
-            format_version: 2,
+            format_version: 3,
             areas: Vec::new(),
+            projects: Vec::new(),
             tasks: Vec::new(),
         };
         let destination = directory.path().join("export");

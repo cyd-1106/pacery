@@ -54,13 +54,14 @@ struct RowState {
     ended_at: Option<String>,
     trashed_at: Option<String>,
     area_id: Option<String>,
+    project_id: Option<String>,
 }
 
 impl RowState {
     fn read(connection: &Connection, id: &str) -> rusqlite::Result<Option<Self>> {
         connection
             .query_row(
-                "SELECT rowid, created_at, title, notes, status, ended_at, trashed_at, area_id
+                "SELECT rowid, created_at, title, notes, status, ended_at, trashed_at, area_id, project_id
                  FROM tasks WHERE id = ?1",
                 [id],
                 |row| {
@@ -73,6 +74,7 @@ impl RowState {
                         ended_at: row.get(5)?,
                         trashed_at: row.get(6)?,
                         area_id: row.get(7)?,
+                        project_id: row.get(8)?,
                     })
                 },
             )
@@ -101,7 +103,7 @@ impl Change {
             (Some(_), Some(row)) => {
                 let updated = connection.execute(
                     "UPDATE tasks SET title = ?2, notes = ?3, status = ?4, ended_at = ?5,
-                        trashed_at = ?6, area_id = ?7 WHERE id = ?1",
+                        trashed_at = ?6, area_id = ?7, project_id = ?8 WHERE id = ?1",
                     params![
                         self.id,
                         row.title,
@@ -109,7 +111,8 @@ impl Change {
                         row.status,
                         row.ended_at,
                         row.trashed_at,
-                        row.area_id
+                        row.area_id,
+                        row.project_id
                     ],
                 )?;
                 if updated != 1 {
@@ -135,9 +138,9 @@ impl Change {
                     .as_deref()
                     .ok_or(rusqlite::Error::QueryReturnedNoRows)?;
                 let inserted = connection.execute(
-                    "INSERT INTO tasks (rowid, id, created_at, title, notes, status, ended_at, trashed_at, checklist, area_id)
-                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
-                    params![row.rowid, self.id, row.created_at, row.title, row.notes, row.status, row.ended_at, row.trashed_at, checklist, row.area_id],
+                    "INSERT INTO tasks (rowid, id, created_at, title, notes, status, ended_at, trashed_at, checklist, area_id, project_id)
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
+                    params![row.rowid, self.id, row.created_at, row.title, row.notes, row.status, row.ended_at, row.trashed_at, checklist, row.area_id, row.project_id],
                 )?;
                 if inserted != 1 {
                     return Err(rusqlite::Error::QueryReturnedNoRows);

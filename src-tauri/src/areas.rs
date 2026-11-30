@@ -55,42 +55,61 @@ fn rename(connection: &Connection, id: &str, name: &str) -> rusqlite::Result<()>
 
 #[derive(Clone, Copy, Deserialize)]
 #[serde(rename_all = "camelCase")]
-pub(crate) enum AreaDirection {
+pub(crate) enum MoveDirection {
     Up,
     Down,
+}
+
+pub(crate) fn adjacent_swap<'a>(
+    ids: impl Iterator<Item = &'a str>,
+    id: &str,
+    neighbor: &str,
+    direction: MoveDirection,
+) -> rusqlite::Result<Option<(usize, usize)>> {
+    let ids: Vec<_> = ids.collect();
+    let index = ids
+        .iter()
+        .position(|item| *item == id)
+        .ok_or(rusqlite::Error::QueryReturnedNoRows)?;
+    let other = ids
+        .iter()
+        .position(|item| *item == neighbor)
+        .ok_or(rusqlite::Error::QueryReturnedNoRows)?;
+    let (before, after) = match direction {
+        MoveDirection::Up => (
+            other.checked_add(1) == Some(index),
+            index.checked_add(1) == Some(other),
+        ),
+        MoveDirection::Down => (
+            index.checked_add(1) == Some(other),
+            other.checked_add(1) == Some(index),
+        ),
+    };
+    if after {
+        return Ok(None);
+    }
+    if !before {
+        return Err(rusqlite::Error::QueryReturnedNoRows);
+    }
+    Ok(Some((index, other)))
 }
 
 fn reorder(
     connection: &Connection,
     id: &str,
     neighbor: &str,
-    direction: AreaDirection,
+    direction: MoveDirection,
 ) -> rusqlite::Result<()> {
     let areas = read(connection, false)?;
-    let index = areas
-        .iter()
-        .position(|area| area.id == id)
-        .ok_or(rusqlite::Error::QueryReturnedNoRows)?;
-    let other = areas
-        .iter()
-        .position(|area| area.id == neighbor)
-        .ok_or(rusqlite::Error::QueryReturnedNoRows)?;
-    let (before, after) = match direction {
-        AreaDirection::Up => (
-            other.checked_add(1) == Some(index),
-            index.checked_add(1) == Some(other),
-        ),
-        AreaDirection::Down => (
-            index.checked_add(1) == Some(other),
-            other.checked_add(1) == Some(index),
-        ),
-    };
-    if after {
+    let Some((index, other)) = adjacent_swap(
+        areas.iter().map(|area| area.id.as_str()),
+        id,
+        neighbor,
+        direction,
+    )?
+    else {
         return Ok(());
-    }
-    if !before {
-        return Err(rusqlite::Error::QueryReturnedNoRows);
-    }
+    };
     connection.execute(
         "UPDATE areas SET position = CASE id WHEN ?1 THEN ?4 ELSE ?3 END WHERE id IN (?1, ?2)",
         params![id, neighbor, areas[index].position, areas[other].position],
@@ -155,7 +174,7 @@ pub(crate) async fn move_area(
     store: State<'_, InboxStore>,
     id: String,
     neighbor: String,
-    direction: AreaDirection,
+    direction: MoveDirection,
 ) -> Result<Vec<Area>, String> {
     with_connection(store, move |connection| {
         let transaction = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
@@ -191,9 +210,9 @@ mod tests {
         create(&connection, "first", "Duplicate request").unwrap();
         assert_eq!(read(&connection, false).unwrap()[0].name, "工作");
         rename(&connection, "first", "Renamed").unwrap();
-        reorder(&connection, "first", "second", AreaDirection::Down).unwrap();
-        reorder(&connection, "first", "second", AreaDirection::Down).unwrap();
-        assert!(reorder(&connection, "first", "third", AreaDirection::Down).is_err());
+        reorder(&connection, "first", "second", MoveDirection::Down).unwrap();
+        reorder(&connection, "first", "second", MoveDirection::Down).unwrap();
+        assert!(reorder(&connection, "first", "third", MoveDirection::Down).is_err());
         drop(connection);
 
         let connection = persistence::open(&path).unwrap();

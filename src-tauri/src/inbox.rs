@@ -75,6 +75,7 @@ pub(crate) struct Task {
     pub(crate) trashed_at: Option<String>,
     checklist: Vec<ChecklistItem>,
     pub(crate) area_id: Option<String>,
+    pub(crate) project_id: Option<String>,
 }
 
 impl Task {
@@ -88,6 +89,7 @@ impl Task {
             trashed_at: row.get(5)?,
             checklist: read_checklist(row, 6)?,
             area_id: row.get(7)?,
+            project_id: row.get(8)?,
         })
     }
 }
@@ -128,7 +130,7 @@ fn write_checklist(
 ) -> rusqlite::Result<Task> {
     let transaction = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
     let current = transaction.query_row(
-        "SELECT id, title, notes, status, ended_at, trashed_at, checklist, area_id FROM tasks
+        "SELECT id, title, notes, status, ended_at, trashed_at, checklist, area_id, project_id FROM tasks
          WHERE id = ?1 AND status = 'pending' AND trashed_at IS NULL",
         [id],
         Task::read,
@@ -143,7 +145,7 @@ fn write_checklist(
         .map_err(|error| rusqlite::Error::ToSqlConversionFailure(Box::new(error)))?;
     let updated = transaction.query_row(
         "UPDATE tasks SET checklist = ?2 WHERE id = ?1
-         RETURNING id, title, notes, status, ended_at, trashed_at, checklist, area_id",
+         RETURNING id, title, notes, status, ended_at, trashed_at, checklist, area_id, project_id",
         params![id, json],
         Task::read,
     )?;
@@ -244,31 +246,34 @@ fn read_tasks(connection: &Connection) -> rusqlite::Result<Vec<Task>> {
 
 fn read_active_tasks(connection: &Connection, inbox_only: bool) -> rusqlite::Result<Vec<Task>> {
     let mut statement = connection.prepare(
-        "SELECT id, title, notes, status, ended_at, trashed_at, checklist, area_id FROM tasks
+        "SELECT id, title, notes, status, ended_at, trashed_at, checklist, area_id, project_id FROM tasks
          WHERE status = 'pending' AND trashed_at IS NULL AND (
-             area_id IS NULL OR (NOT ?1 AND EXISTS(
-                 SELECT 1 FROM areas WHERE areas.id = tasks.area_id AND areas.archived_at IS NULL
+             (area_id IS NULL AND project_id IS NULL) OR (NOT ?1 AND (
+                 EXISTS (SELECT 1 FROM areas WHERE areas.id = tasks.area_id AND areas.archived_at IS NULL)
+                 OR EXISTS (SELECT 1 FROM active_projects WHERE id = tasks.project_id)
              ))
          ) ORDER BY rowid DESC",
     )?;
     statement.query_map([inbox_only], Task::read)?.collect()
 }
 
-fn capture_in_area(
+fn capture_in_container(
     connection: &Connection,
     id: &str,
     title: &str,
     area_id: Option<&str>,
+    project_id: Option<&str>,
 ) -> rusqlite::Result<Task> {
     connection.execute(
-        "INSERT INTO tasks (id, title, area_id)
-         SELECT ?1, ?2, ?3 WHERE NOT EXISTS (SELECT 1 FROM purged_task_ids WHERE id = ?1)
+        "INSERT INTO tasks (id, title, area_id, project_id)
+         SELECT ?1, ?2, ?3, ?4 WHERE NOT EXISTS (SELECT 1 FROM purged_task_ids WHERE id = ?1)
          AND (?3 IS NULL OR EXISTS (SELECT 1 FROM areas WHERE id = ?3 AND archived_at IS NULL))
+         AND (?4 IS NULL OR EXISTS (SELECT 1 FROM active_projects WHERE id = ?4))
          ON CONFLICT(id) DO NOTHING",
-        params![id, title, area_id],
+        params![id, title, area_id, project_id],
     )?;
     connection.query_row(
-        "SELECT id, title, notes, status, ended_at, trashed_at, checklist, area_id FROM tasks WHERE id = ?1",
+        "SELECT id, title, notes, status, ended_at, trashed_at, checklist, area_id, project_id FROM tasks WHERE id = ?1",
         [id],
         Task::read,
     )
@@ -277,7 +282,7 @@ fn capture_in_area(
 fn edit(connection: &Connection, id: &str, title: &str, notes: &str) -> rusqlite::Result<Task> {
     connection.query_row(
         "UPDATE tasks SET title = ?2, notes = ?3 WHERE id = ?1 AND status = 'pending' AND trashed_at IS NULL
-         RETURNING id, title, notes, status, ended_at, trashed_at, checklist, area_id",
+         RETURNING id, title, notes, status, ended_at, trashed_at, checklist, area_id, project_id",
         params![id, title, notes],
         Task::read,
     )
@@ -314,9 +319,12 @@ fn apply_task_action(
              END,
              area_id = CASE WHEN ?2 = 'pending' AND NOT EXISTS (
                  SELECT 1 FROM areas WHERE areas.id = tasks.area_id AND areas.archived_at IS NULL
-             ) THEN NULL ELSE area_id END
+             ) THEN NULL ELSE area_id END,
+             project_id = CASE WHEN ?2 = 'pending' AND NOT EXISTS (
+                 SELECT 1 FROM active_projects WHERE id = tasks.project_id
+             ) THEN NULL ELSE project_id END
          WHERE id = ?1 AND trashed_at IS NULL AND (status = 'pending' OR status = ?2 OR ?2 = 'pending')
-         RETURNING id, title, notes, status, ended_at, trashed_at, checklist, area_id",
+         RETURNING id, title, notes, status, ended_at, trashed_at, checklist, area_id, project_id",
         params![id, status],
         Task::read,
     )
@@ -324,7 +332,7 @@ fn apply_task_action(
 
 fn read_history(connection: &Connection) -> rusqlite::Result<Vec<Task>> {
     let mut statement = connection.prepare(
-        "SELECT id, title, notes, status, ended_at, trashed_at, checklist, area_id FROM tasks
+        "SELECT id, title, notes, status, ended_at, trashed_at, checklist, area_id, project_id FROM tasks
          WHERE status IN ('completed', 'canceled') AND trashed_at IS NULL ORDER BY ended_at DESC, rowid DESC",
     )?;
     statement.query_map([], Task::read)?.collect()
@@ -332,7 +340,7 @@ fn read_history(connection: &Connection) -> rusqlite::Result<Vec<Task>> {
 
 fn read_trash(connection: &Connection) -> rusqlite::Result<Vec<Task>> {
     let mut statement = connection.prepare(
-        "SELECT id, title, notes, status, ended_at, trashed_at, checklist, area_id FROM tasks
+        "SELECT id, title, notes, status, ended_at, trashed_at, checklist, area_id, project_id FROM tasks
          WHERE trashed_at IS NOT NULL ORDER BY trashed_at DESC, rowid DESC",
     )?;
     statement.query_map([], Task::read)?.collect()
@@ -346,8 +354,11 @@ fn set_trashed(connection: &Connection, id: &str, trashed: bool) -> rusqlite::Re
          END,
          area_id = CASE WHEN NOT ?2 AND NOT EXISTS (
              SELECT 1 FROM areas WHERE areas.id = tasks.area_id AND areas.archived_at IS NULL
-         ) THEN NULL ELSE area_id END WHERE id = ?1
-         RETURNING id, title, notes, status, ended_at, trashed_at, checklist, area_id",
+         ) THEN NULL ELSE area_id END,
+         project_id = CASE WHEN NOT ?2 AND NOT EXISTS (
+             SELECT 1 FROM active_projects WHERE id = tasks.project_id
+         ) THEN NULL ELSE project_id END WHERE id = ?1
+         RETURNING id, title, notes, status, ended_at, trashed_at, checklist, area_id, project_id",
         params![id, trashed],
         Task::read,
     )
@@ -414,6 +425,7 @@ pub(crate) async fn capture_task(
     request_id: String,
     title: String,
     area_id: Option<String>,
+    project_id: Option<String>,
     selection: Option<SelectionContext>,
 ) -> Result<WriteResult<Task>, String> {
     let id = Uuid::parse_str(&request_id)
@@ -425,7 +437,15 @@ pub(crate) async fn capture_task(
             &mut store.connection,
             std::slice::from_ref(&id),
             selection,
-            |connection| capture_in_area(connection, &id, &title, area_id.as_deref()),
+            |connection| {
+                capture_in_container(
+                    connection,
+                    &id,
+                    &title,
+                    area_id.as_deref(),
+                    project_id.as_deref(),
+                )
+            },
         )
     })
     .await
@@ -507,6 +527,7 @@ pub(crate) enum Archive {
 pub(crate) struct TaskProjection {
     inbox: Vec<Task>,
     area_tasks: Vec<Task>,
+    project_tasks: Vec<Task>,
     archive: Option<Vec<Task>>,
 }
 
@@ -533,14 +554,20 @@ pub(crate) async fn replay_task_history(
                     Some(Archive::Trash) => Some(read_trash(connection)?),
                     None => None,
                 };
-                let (inbox, area_tasks) = read_active_tasks(connection, false)?
-                    .into_iter()
-                    .partition(|task| task.area_id.is_none());
-                Ok(TaskProjection {
-                    inbox,
-                    area_tasks,
+                let mut projection = TaskProjection {
+                    inbox: Vec::new(),
+                    area_tasks: Vec::new(),
+                    project_tasks: Vec::new(),
                     archive,
-                })
+                };
+                for task in read_active_tasks(connection, false)? {
+                    match (&task.area_id, &task.project_id) {
+                        (_, Some(_)) => projection.project_tasks.push(task),
+                        (Some(_), None) => projection.area_tasks.push(task),
+                        (None, None) => projection.inbox.push(task),
+                    }
+                }
+                Ok(projection)
             })
     })
     .await
@@ -579,8 +606,121 @@ mod tests {
     use super::*;
     use crate::persistence;
 
+    fn capture_in_area(
+        connection: &Connection,
+        id: &str,
+        title: &str,
+        area: Option<&str>,
+    ) -> rusqlite::Result<Task> {
+        capture_in_container(connection, id, title, area, None)
+    }
+
     fn capture(connection: &Connection, id: &str, title: &str) -> rusqlite::Result<Task> {
         capture_in_area(connection, id, title, None)
+    }
+
+    #[test]
+    fn project_capture_restores_to_the_same_project_or_inbox_if_unavailable() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("pacery.sqlite3");
+        let mut store = session(&path);
+        store.connection.execute_batch(
+            "INSERT INTO areas (id, name, position) VALUES ('work', 'Work', 0), ('home', 'Home', 1);
+             INSERT INTO projects (id, title, position, area_id) VALUES ('project', 'Project', 0, 'work');",
+        ).unwrap();
+        let created = store
+            .history
+            .record(
+                &mut store.connection,
+                &["task".into()],
+                None,
+                |connection| {
+                    capture_in_container(connection, "task", "Project child", None, Some("project"))
+                },
+            )
+            .unwrap();
+        assert_eq!(created.value.project_id.as_deref(), Some("project"));
+        assert!(
+            capture_in_container(
+                &store.connection,
+                "invalid",
+                "Invalid",
+                Some("work"),
+                Some("project")
+            )
+            .is_err()
+        );
+        assert!(read_tasks(&store.connection).unwrap().is_empty());
+        let undone = store
+            .history
+            .replay(
+                &mut store.connection,
+                Direction::Undo,
+                created.history.revision,
+                |_| Ok(()),
+            )
+            .unwrap();
+        store
+            .history
+            .replay(
+                &mut store.connection,
+                Direction::Redo,
+                undone.history.revision,
+                |_| Ok(()),
+            )
+            .unwrap();
+        set_trashed(&store.connection, "task", true).unwrap();
+        store
+            .connection
+            .execute(
+                "UPDATE projects SET area_id = 'home' WHERE id = 'project'",
+                [],
+            )
+            .unwrap();
+        drop(store);
+
+        let store = session(&path);
+        assert_eq!(
+            set_trashed(&store.connection, "task", false)
+                .unwrap()
+                .project_id
+                .as_deref(),
+            Some("project")
+        );
+        set_trashed(&store.connection, "task", true).unwrap();
+        store
+            .connection
+            .execute("UPDATE areas SET archived_at = 'now' WHERE id = 'home'", [])
+            .unwrap();
+        assert!(
+            capture_in_container(&store.connection, "hidden", "Hidden", None, Some("project"))
+                .is_err()
+        );
+        assert_eq!(
+            set_trashed(&store.connection, "task", false)
+                .unwrap()
+                .project_id,
+            None
+        );
+        assert_eq!(read_tasks(&store.connection).unwrap()[0].id, "task");
+
+        store
+            .connection
+            .execute("UPDATE areas SET archived_at = NULL WHERE id = 'home'", [])
+            .unwrap();
+        capture_in_container(&store.connection, "orphan", "Orphan", None, Some("project")).unwrap();
+        set_trashed(&store.connection, "orphan", true).unwrap();
+        store
+            .connection
+            .execute("DELETE FROM projects WHERE id = 'project'", [])
+            .unwrap();
+        assert_eq!(
+            set_trashed(&store.connection, "orphan", false)
+                .unwrap()
+                .project_id,
+            None
+        );
+        assert_eq!(read_tasks(&store.connection).unwrap()[0].id, "orphan");
     }
 
     #[test]

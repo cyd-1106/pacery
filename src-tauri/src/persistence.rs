@@ -4,7 +4,8 @@ use rusqlite::{Connection, TransactionBehavior};
 
 const APPLICATION_ID: i32 = 0x5041_4345;
 pub(crate) const AREA_SCHEMA_VERSION: i32 = 8;
-pub(crate) const SCHEMA_VERSION: i32 = AREA_SCHEMA_VERSION;
+pub(crate) const PROJECT_SCHEMA_VERSION: i32 = 9;
+pub(crate) const SCHEMA_VERSION: i32 = PROJECT_SCHEMA_VERSION;
 
 pub(crate) fn open(path: &Path) -> Result<Connection, Box<dyn std::error::Error>> {
     let mut connection = Connection::open(path)?;
@@ -81,6 +82,27 @@ pub(crate) fn open(path: &Path) -> Result<Connection, Box<dyn std::error::Error>
              ) STRICT;
              ALTER TABLE tasks ADD COLUMN area_id TEXT REFERENCES areas(id) ON DELETE SET NULL;
              CREATE INDEX tasks_area_id ON tasks(area_id);",
+        )?;
+    }
+    if version < PROJECT_SCHEMA_VERSION {
+        migration.execute_batch(
+            "CREATE TABLE projects (
+                 id TEXT PRIMARY KEY NOT NULL,
+                 title TEXT NOT NULL CHECK (length(trim(title)) > 0),
+                 notes TEXT NOT NULL DEFAULT '',
+                 area_id TEXT REFERENCES areas(id) ON DELETE SET NULL,
+                 position INTEGER NOT NULL,
+                 archived_at TEXT
+             ) STRICT;
+             CREATE INDEX projects_area_id ON projects(area_id);
+             CREATE VIEW active_projects AS
+                 SELECT p.* FROM projects p WHERE p.archived_at IS NULL
+                 AND (p.area_id IS NULL OR EXISTS (
+                     SELECT 1 FROM areas a WHERE a.id = p.area_id AND a.archived_at IS NULL
+                 ));
+             ALTER TABLE tasks ADD COLUMN project_id TEXT REFERENCES projects(id) ON DELETE SET NULL
+                 CHECK (project_id IS NULL OR area_id IS NULL);
+             CREATE INDEX tasks_project_id ON tasks(project_id);",
         )?;
     }
     if version < SCHEMA_VERSION {
