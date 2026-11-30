@@ -4,7 +4,13 @@ import { invoke } from "@tauri-apps/api/core";
 import { openUrl } from "@tauri-apps/plugin-opener";
 import "./App.css";
 
-type Task = { id: string; title: string; notes: string };
+type Task = {
+  id: string;
+  title: string;
+  notes: string;
+  status: "pending" | "completed" | "canceled";
+  endedAt: string | null;
+};
 type InboxStatus = "loading" | "ready" | "error";
 
 function noteLinks(notes: string) {
@@ -165,9 +171,12 @@ function App() {
         requestId: request.id,
         title: request.title,
       });
-      setTasks((current) => [task, ...current.filter(({ id }) => id !== task.id)]);
+      setTasks((current) => {
+        const remaining = current.filter(({ id }) => id !== task.id);
+        return task.status === "pending" ? [task, ...remaining] : remaining;
+      });
       setTitle("");
-      setAnnouncement("Task added to Inbox.");
+      setAnnouncement(task.status === "pending" ? "Task added to Inbox." : "Task already saved.");
       pendingCapture.current = null;
     } catch {
       setSaveError(true);

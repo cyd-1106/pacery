@@ -3,7 +3,7 @@ use std::path::Path;
 use rusqlite::{Connection, TransactionBehavior};
 
 const APPLICATION_ID: i32 = 0x5041_4345;
-const SCHEMA_VERSION: i32 = 2;
+const SCHEMA_VERSION: i32 = 3;
 
 pub(crate) fn open(path: &Path) -> Result<Connection, Box<dyn std::error::Error>> {
     let mut connection = Connection::open(path)?;
@@ -15,7 +15,7 @@ pub(crate) fn open(path: &Path) -> Result<Connection, Box<dyn std::error::Error>
     let version: i32 = migration.pragma_query_value(None, "user_version", |row| row.get(0))?;
 
     match (application_id, version) {
-        (APPLICATION_ID, 1 | SCHEMA_VERSION) => {}
+        (APPLICATION_ID, 1..=SCHEMA_VERSION) => {}
         (0, 0) => {
             let has_schema: bool =
                 migration.query_row("SELECT EXISTS(SELECT 1 FROM sqlite_schema)", [], |row| {
@@ -43,6 +43,16 @@ pub(crate) fn open(path: &Path) -> Result<Connection, Box<dyn std::error::Error>
 
     if version < 2 {
         migration.execute_batch("ALTER TABLE tasks ADD COLUMN notes TEXT NOT NULL DEFAULT '';")?;
+    }
+    if version < 3 {
+        migration.execute_batch(
+            "ALTER TABLE tasks ADD COLUMN status TEXT NOT NULL DEFAULT 'pending'
+                CHECK (status IN ('pending', 'completed', 'canceled'));
+             ALTER TABLE tasks ADD COLUMN ended_at TEXT
+                CHECK ((status = 'pending') = (ended_at IS NULL));",
+        )?;
+    }
+    if version < SCHEMA_VERSION {
         migration.pragma_update(None, "user_version", SCHEMA_VERSION)?;
     }
 

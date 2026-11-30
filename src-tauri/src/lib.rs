@@ -19,7 +19,9 @@ pub fn run() {
         .invoke_handler(tauri::generate_handler![
             inbox::list_inbox,
             inbox::capture_task,
-            inbox::edit_task
+            inbox::edit_task,
+            inbox::change_task_lifecycle,
+            inbox::list_task_history
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");

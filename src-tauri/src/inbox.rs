@@ -1,17 +1,20 @@
 use std::sync::{Arc, Mutex};
 
 use rusqlite::{Connection, TransactionBehavior, params};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use tauri::State;
 use uuid::Uuid;
 
 pub(crate) struct InboxStore(pub Arc<Mutex<Connection>>);
 
 #[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
 pub(crate) struct Task {
     id: String,
     title: String,
     notes: String,
+    status: String,
+    ended_at: Option<String>,
 }
 
 impl Task {
@@ -20,6 +23,8 @@ impl Task {
             id: row.get(0)?,
             title: row.get(1)?,
             notes: row.get(2)?,
+            status: row.get(3)?,
+            ended_at: row.get(4)?,
         })
     }
 }
@@ -41,8 +46,9 @@ async fn with_store<T: Send + 'static>(
 }
 
 fn read_tasks(connection: &Connection) -> rusqlite::Result<Vec<Task>> {
-    let mut statement =
-        connection.prepare("SELECT id, title, notes FROM tasks ORDER BY rowid DESC")?;
+    let mut statement = connection.prepare(
+        "SELECT id, title, notes, status, ended_at FROM tasks WHERE status = 'pending' ORDER BY rowid DESC",
+    )?;
     statement.query_map([], Task::read)?.collect()
 }
 
@@ -53,7 +59,7 @@ fn capture(connection: &mut Connection, id: &str, title: &str) -> rusqlite::Resu
         params![id, title],
     )?;
     let task = transaction.query_row(
-        "SELECT id, title, notes FROM tasks WHERE id = ?1",
+        "SELECT id, title, notes, status, ended_at FROM tasks WHERE id = ?1",
         [id],
         Task::read,
     )?;
@@ -63,10 +69,51 @@ fn capture(connection: &mut Connection, id: &str, title: &str) -> rusqlite::Resu
 
 fn edit(connection: &Connection, id: &str, title: &str, notes: &str) -> rusqlite::Result<Task> {
     connection.query_row(
-        "UPDATE tasks SET title = ?2, notes = ?3 WHERE id = ?1 RETURNING id, title, notes",
+        "UPDATE tasks SET title = ?2, notes = ?3 WHERE id = ?1 AND status = 'pending'
+         RETURNING id, title, notes, status, ended_at",
         params![id, title, notes],
         Task::read,
     )
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) enum LifecycleAction {
+    Complete,
+    Cancel,
+    Restore,
+}
+
+fn change_status(
+    connection: &Connection,
+    id: &str,
+    action: LifecycleAction,
+) -> rusqlite::Result<Task> {
+    let status = match action {
+        LifecycleAction::Complete => "completed",
+        LifecycleAction::Cancel => "canceled",
+        LifecycleAction::Restore => "pending",
+    };
+    connection.query_row(
+        "UPDATE tasks
+         SET status = ?2,
+             ended_at = CASE
+                 WHEN ?2 = 'pending' THEN NULL
+                 ELSE coalesce(ended_at, strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))
+             END
+         WHERE id = ?1 AND (status = 'pending' OR status = ?2 OR ?2 = 'pending')
+         RETURNING id, title, notes, status, ended_at",
+        params![id, status],
+        Task::read,
+    )
+}
+
+fn read_history(connection: &Connection) -> rusqlite::Result<Vec<Task>> {
+    let mut statement = connection.prepare(
+        "SELECT id, title, notes, status, ended_at FROM tasks
+         WHERE status IN ('completed', 'canceled') ORDER BY ended_at DESC, rowid DESC",
+    )?;
+    statement.query_map([], Task::read)?.collect()
 }
 
 fn task_title(title: &str) -> Result<String, String> {
@@ -107,6 +154,23 @@ pub(crate) async fn edit_task(
         edit(connection, &id, &title, &notes)
     })
     .await
+}
+
+#[tauri::command]
+pub(crate) async fn change_task_lifecycle(
+    store: State<'_, InboxStore>,
+    id: String,
+    action: LifecycleAction,
+) -> Result<Task, String> {
+    with_store(store, move |connection| {
+        change_status(connection, &id, action)
+    })
+    .await
+}
+
+#[tauri::command]
+pub(crate) async fn list_task_history(store: State<'_, InboxStore>) -> Result<Vec<Task>, String> {
+    with_store(store, |connection| read_history(connection)).await
 }
 
 #[cfg(test)]
@@ -174,5 +238,43 @@ mod tests {
             ),
             ("first", "新标题", notes)
         );
+    }
+
+    #[test]
+    fn distinguishes_completion_cancellation_and_restoration() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("pacery.sqlite3");
+        let mut store = persistence::open(&path).unwrap();
+        capture(&mut store, "first", "Complete this").unwrap();
+        capture(&mut store, "second", "Cancel this").unwrap();
+
+        let finished = change_status(&store, "first", LifecycleAction::Complete).unwrap();
+        let retried = change_status(&store, "first", LifecycleAction::Complete).unwrap();
+        assert_eq!(finished.status, "completed");
+        assert!(finished.ended_at.is_some());
+        assert_eq!(finished.ended_at, retried.ended_at);
+        let original_capture = capture(&mut store, "first", "Complete this").unwrap();
+        assert_eq!(original_capture.status, "completed");
+        assert!(change_status(&store, "first", LifecycleAction::Cancel).is_err());
+        change_status(&store, "second", LifecycleAction::Cancel).unwrap();
+        assert!(read_tasks(&store).unwrap().is_empty());
+        drop(store);
+
+        let store = persistence::open(&path).unwrap();
+        let history = read_history(&store).unwrap();
+        assert_eq!(history.len(), 2);
+        assert!(
+            history
+                .iter()
+                .any(|task| task.id == "second" && task.status == "canceled")
+        );
+        let restored = change_status(&store, "first", LifecycleAction::Restore).unwrap();
+        assert_eq!(
+            (restored.id.as_str(), restored.status.as_str()),
+            ("first", "pending")
+        );
+        assert!(restored.ended_at.is_none());
+        assert_eq!(read_tasks(&store).unwrap()[0].id, "first");
+        assert_eq!(read_history(&store).unwrap()[0].id, "second");
     }
 }
