@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import type { FormEvent, KeyboardEvent } from "react";
+import type { FormEvent, KeyboardEvent, MouseEvent } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { openUrl } from "@tauri-apps/plugin-opener";
 import "./App.css";
@@ -11,16 +11,38 @@ type Task = {
   status: "pending" | "completed" | "canceled";
   endedAt: string | null;
 };
-type InboxStatus = "loading" | "ready" | "error";
+type LoadStatus = "loading" | "ready" | "error";
+type View = "inbox" | "logbook";
+type LifecycleAction = "complete" | "cancel" | "restore";
+type HistoryFilter = "completed" | "canceled" | "all";
 
 function noteLinks(notes: string) {
   const links = notes.match(/https?:\/\/[^\s<>"“”。，、；！？]+/gi) ?? [];
   return Array.from(new Set(links.map((link) => link.replace(/[),.;!?]+$/, ""))));
 }
 
+function historyByDay(tasks: Task[], filter: HistoryFilter) {
+  const days = new Map<string, Task[]>();
+  const format = new Intl.DateTimeFormat(undefined, { dateStyle: "full" });
+  for (const task of tasks) {
+    if (!task.endedAt || (filter !== "all" && task.status !== filter)) continue;
+    const day = format.format(new Date(task.endedAt));
+    const group = days.get(day);
+    if (group) group.push(task);
+    else days.set(day, [task]);
+  }
+  return days;
+}
+
 function App() {
   const [tasks, setTasks] = useState<Task[]>([]);
-  const [status, setStatus] = useState<InboxStatus>("loading");
+  const [status, setStatus] = useState<LoadStatus>("loading");
+  const [view, setView] = useState<View>("inbox");
+  const [history, setHistory] = useState<Task[]>([]);
+  const [historyStatus, setHistoryStatus] = useState<LoadStatus>("loading");
+  const [historyFilter, setHistoryFilter] = useState<HistoryFilter>("completed");
+  const [lifecycleBusy, setLifecycleBusy] = useState(false);
+  const [lifecycleError, setLifecycleError] = useState("");
   const [loadAttempt, setLoadAttempt] = useState(0);
   const [title, setTitle] = useState("");
   const [saving, setSaving] = useState(false);
@@ -33,6 +55,8 @@ function App() {
   const pendingCapture = useRef<{ id: string; title: string } | null>(null);
   const savingNow = useRef(false);
   const editingNow = useRef(false);
+  const lifecycleNow = useRef(false);
+  const historyRead = useRef(0);
   const composing = useRef(false);
   const compositionEndAt = useRef(-Infinity);
 
@@ -54,8 +78,11 @@ function App() {
   }, [loadAttempt]);
 
   useEffect(() => {
-    if (status !== "ready") return;
-    input.current?.focus();
+    if (status === "ready" && view === "inbox") input.current?.focus();
+  }, [status, view]);
+
+  useEffect(() => {
+    if (view !== "inbox" || status !== "ready") return;
 
     function focusCapture(event: globalThis.KeyboardEvent) {
       if (
@@ -72,7 +99,7 @@ function App() {
 
     window.addEventListener("keydown", focusCapture);
     return () => window.removeEventListener("keydown", focusCapture);
-  }, [status]);
+  }, [status, view]);
 
   function guardComposition(event: KeyboardEvent) {
     if (
@@ -101,15 +128,15 @@ function App() {
     requestAnimationFrame(() => document.getElementById(`edit-${id}`)?.focus());
   }
 
-  async function saveEdit(next?: Task) {
+  async function saveEdit(next?: Task, restoreFocus = true) {
     if (!editDraft || editingNow.current || composing.current || performance.now() - compositionEndAt.current < 35) {
-      return;
+      return false;
     }
     const title = editDraft.title.trim();
     if (!title) {
       setEditError("Enter a task title.");
       document.getElementById("edit-title")?.focus();
-      return;
+      return false;
     }
 
     const original = tasks.find(({ id }) => id === editDraft.id);
@@ -123,12 +150,77 @@ function App() {
         setAnnouncement("Task updated.");
       }
       if (next) setEditDraft(next);
-      else closeEditor(editDraft.id);
+      else if (restoreFocus) closeEditor(editDraft.id);
+      else setEditDraft(null);
+      return true;
     } catch {
       setEditError("Changes couldn’t be saved. Your draft is still here.");
+      return false;
     } finally {
       editingNow.current = false;
       setEditingBusy(false);
+    }
+  }
+
+  async function loadHistory() {
+    const read = ++historyRead.current;
+    setHistoryStatus("loading");
+    try {
+      const result = await invoke<Task[]>("list_task_history");
+      if (historyRead.current === read) {
+        setHistory(result);
+        setHistoryStatus("ready");
+      }
+    } catch {
+      if (historyRead.current === read) setHistoryStatus("error");
+    }
+  }
+
+  async function navigate(event: MouseEvent<HTMLAnchorElement>, next: View) {
+    event.preventDefault();
+    if (view === next || lifecycleNow.current || editingNow.current || savingNow.current) return;
+    if (editDraft && !await saveEdit(undefined, false)) return;
+    setLifecycleError("");
+    setView(next);
+    if (next === "logbook") {
+      void loadHistory();
+      requestAnimationFrame(() => document.getElementById("logbook")?.focus());
+    } else historyRead.current++;
+  }
+
+  async function changeLifecycle(task: Task, action: LifecycleAction) {
+    if (lifecycleNow.current || editingNow.current || savingNow.current) return;
+    lifecycleNow.current = true;
+    setLifecycleBusy(true);
+    setLifecycleError("");
+    setAnnouncement("");
+    try {
+      if (editDraft && !await saveEdit(undefined, false)) return;
+      await invoke("change_task_lifecycle", { id: task.id, action });
+      if (action === "restore") {
+        setHistory((current) => current.filter(({ id }) => id !== task.id));
+        setStatus("loading");
+        setLoadAttempt((attempt) => attempt + 1);
+        setAnnouncement("Task restored to Inbox.");
+      } else {
+        setTasks((current) => current.filter(({ id }) => id !== task.id));
+        setAnnouncement(action === "complete" ? "Task completed." : "Task canceled.");
+      }
+      const visible = action === "restore"
+        ? history.filter(({ status }) => historyFilter === "all" || status === historyFilter)
+        : tasks;
+      const index = visible.findIndex(({ id }) => id === task.id);
+      const neighbor = visible[index + 1] ?? visible[index - 1];
+      requestAnimationFrame(() => {
+        const target = neighbor && document.getElementById(`lifecycle-${neighbor.id}`);
+        (target || (action === "restore" ? document.getElementById("history-filter") : input.current))?.focus();
+      });
+    } catch {
+      setLifecycleError("The task status couldn’t be changed. Try again.");
+      requestAnimationFrame(() => document.getElementById(`lifecycle-${task.id}`)?.focus());
+    } finally {
+      lifecycleNow.current = false;
+      setLifecycleBusy(false);
     }
   }
 
@@ -149,6 +241,7 @@ function App() {
     if (
       !trimmed ||
       savingNow.current ||
+      lifecycleNow.current ||
       composing.current ||
       performance.now() - compositionEndAt.current < 35
     ) {
@@ -187,6 +280,8 @@ function App() {
     }
   }
 
+  const historyDays = view === "logbook" ? historyByDay(history, historyFilter) : new Map<string, Task[]>();
+
   return (
     <div className="workspace">
       <aside className="sidebar">
@@ -195,19 +290,59 @@ function App() {
           Pacery
         </div>
         <nav aria-label="Workspace">
-          <a className="nav-item" href="#inbox" aria-current="page">
+          <a className="nav-item" href="#inbox" aria-current={view === "inbox" ? "page" : undefined} onClick={(event) => void navigate(event, "inbox")}>
             <span className="nav-mark" aria-hidden="true" />
             Inbox
             {tasks.length > 0 && <span className="nav-count">{tasks.length}</span>}
+          </a>
+          <a className="nav-item" href="#logbook" aria-current={view === "logbook" ? "page" : undefined} onClick={(event) => void navigate(event, "logbook")}>
+            <span className="nav-mark logbook-mark" aria-hidden="true" />
+            Logbook
           </a>
         </nav>
       </aside>
 
       <main className="page">
         <div className="content">
-          <h1 id="inbox" tabIndex={-1}>Inbox</h1>
-          {status === "loading" && <p role="status">Opening Inbox…</p>}
-          {status === "error" && (
+          <h1 id={view} tabIndex={-1}>{view === "inbox" ? "Inbox" : "Logbook"}</h1>
+          <div className="sr-only" role="status">{announcement}</div>
+          {lifecycleError && <p className="error" role="alert">{lifecycleError}</p>}
+          {view === "logbook" && historyStatus === "loading" && <p role="status">Opening Logbook…</p>}
+          {view === "logbook" && historyStatus === "error" && (
+            <div role="alert">
+              <p>Logbook couldn’t open.</p>
+              <button type="button" onClick={() => void loadHistory()}>Try again</button>
+            </div>
+          )}
+          {view === "logbook" && historyStatus === "ready" && (
+            <>
+              <label className="history-filter" htmlFor="history-filter">Show
+                <select id="history-filter" value={historyFilter} onChange={(event) => setHistoryFilter(event.target.value as HistoryFilter)}>
+                  <option value="completed">Completed</option>
+                  <option value="canceled">Canceled</option>
+                  <option value="all">All activity</option>
+                </select>
+              </label>
+              {historyDays.size === 0 && <p className="empty">No matching activity.</p>}
+              {Array.from(historyDays, ([day, entries]) => (
+                <section className="history-day" key={day}>
+                  <h2>{day}</h2>
+                  <ul className="task-list" aria-label={day}>
+                    {entries.map((task) => (
+                      <li className="history-row" key={task.id}>
+                        <div><div>{task.title}</div><span className="task-status">{task.status === "completed" ? "Completed" : "Canceled"}</span></div>
+                        <button className="secondary" id={`lifecycle-${task.id}`} type="button" aria-label={`Restore ${task.title} to Inbox`} disabled={lifecycleBusy} onClick={() => void changeLifecycle(task, "restore")}>
+                          Restore
+                        </button>
+                      </li>
+                    ))}
+                  </ul>
+                </section>
+              ))}
+            </>
+          )}
+          {view === "inbox" && status === "loading" && <p role="status">Opening Inbox…</p>}
+          {view === "inbox" && status === "error" && (
             <div role="alert">
               <p>Inbox couldn’t open.</p>
               <button type="button" onClick={() => {
@@ -218,7 +353,7 @@ function App() {
               </button>
             </div>
           )}
-          {status === "ready" && (
+          {view === "inbox" && status === "ready" && (
             <>
               <form className="capture" onSubmit={addTask}>
                 <label htmlFor="task-title">New task</label>
@@ -241,7 +376,6 @@ function App() {
                 </div>
                 {saveError && <p className="error" role="alert">Task couldn’t be saved. Your draft is still here.</p>}
               </form>
-              <div className="sr-only" role="status">{announcement}</div>
               {tasks.length === 0 ? (
                 <div className="empty">
                   <p>Your inbox is clear.</p>
@@ -291,18 +425,25 @@ function App() {
                           {editError && <p className="error" role="alert">{editError}</p>}
                           <div className="edit-actions">
                             <button type="submit" disabled={editingBusy}>Save changes</button>
-                            <button className="secondary" type="button" disabled={editingBusy} onClick={() => closeEditor(task.id)}>
-                              Cancel
+                            <button className="secondary" type="button" disabled={editingBusy || lifecycleBusy} onClick={() => closeEditor(task.id)}>
+                              Discard changes
+                            </button>
+                            <button className="task-cancel" type="button" disabled={editingBusy || lifecycleBusy} onClick={() => void changeLifecycle(task, "cancel")}>
+                              Cancel task
                             </button>
                           </div>
                         </form>
                       ) : (
-                        <button className="task-title" type="button" id={`edit-${task.id}`} onClick={() => {
-                          if (editDraft) void saveEdit(task);
-                          else setEditDraft(task);
-                        }}>
-                          {task.title}
-                        </button>
+                        <div className="task-row">
+                          <button className="complete-task" id={`lifecycle-${task.id}`} type="button" aria-label={`Complete ${task.title}`} disabled={lifecycleBusy} onClick={() => void changeLifecycle(task, "complete")} />
+                          <button className="task-title" type="button" id={`edit-${task.id}`} onClick={() => {
+                            if (lifecycleNow.current) return;
+                            if (editDraft) void saveEdit(task);
+                            else setEditDraft(task);
+                          }}>
+                            {task.title}
+                          </button>
+                        </div>
                       )}
                     </li>
                   ))}

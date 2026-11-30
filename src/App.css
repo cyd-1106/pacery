@@ -84,12 +84,12 @@ body { margin: 0; }
   min-height: 38px;
   padding: 8px 10px;
   border-radius: 6px;
-  background: var(--sidebar-active);
   color: inherit;
   font-size: 14px;
   text-decoration: none;
 }
 
+.nav-item[aria-current="page"], .nav-item:hover { background: var(--sidebar-active); }
 .nav-item:focus-visible { outline-color: #b5dfbe; }
 
 .nav-mark {
@@ -101,6 +101,7 @@ body { margin: 0; }
 }
 
 .nav-count { margin-inline-start: auto; font-variant-numeric: tabular-nums; }
+.logbook-mark { border-width: 1px 1px 1px 3px; height: 12px; }
 
 .page {
   overflow: auto;
@@ -125,6 +126,7 @@ h1 {
 
 input,
 textarea,
+select,
 button {
   border: 1px solid transparent;
   border-radius: 6px;
@@ -134,7 +136,8 @@ button {
 }
 
 input,
-textarea {
+textarea,
+select {
   min-width: 0;
   background: var(--surface);
   border-color: var(--input-border);
@@ -170,6 +173,27 @@ button:disabled {
   overflow-wrap: anywhere;
 }
 
+.task-row { display: flex; align-items: center; gap: 8px; }
+
+.complete-task {
+  display: grid;
+  place-items: center;
+  flex: 0 0 32px;
+  padding: 0;
+  background: transparent;
+  color: var(--secondary);
+}
+
+.complete-task::after {
+  content: "";
+  width: 16px;
+  height: 16px;
+  border: 1px solid currentColor;
+  border-radius: 4px;
+}
+
+.complete-task:hover { color: var(--accent); }
+
 .task-title {
   display: block;
   width: 100%;
@@ -193,6 +217,14 @@ button:disabled {
 .task-editor textarea { min-height: 84px; resize: vertical; }
 .edit-actions { display: flex; flex-wrap: wrap; gap: 8px; margin-block-start: 4px; }
 .secondary { background: transparent; border-color: var(--input-border); color: var(--ink); }
+.task-cancel { background: transparent; color: var(--danger); }
+
+.history-filter { display: flex; align-items: center; gap: 10px; color: var(--secondary); }
+.history-day { margin-block-start: 28px; }
+.history-day h2 { font-size: 15px; font-weight: 600; }
+.history-day .task-list { margin-block-start: 8px; }
+.history-row { display: flex; align-items: center; justify-content: space-between; gap: 16px; padding-block: 8px; }
+.task-status { color: var(--secondary); font-size: 13px; }
 
 .note-link {
   justify-self: start;
