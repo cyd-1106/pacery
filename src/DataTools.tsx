@@ -3,6 +3,7 @@ import { invoke } from "@tauri-apps/api/core";
 
 type DataAction = "export_tasks" | "create_backup" | "preview_backup";
 type BackupPreview = {
+  restoreId: string;
   fileName: string;
   inbox: number;
   completed: number;
@@ -16,7 +17,12 @@ const actions: { command: DataAction; label: string; working: string }[] = [
   { command: "preview_backup", label: "Preview Backup…", working: "Checking backup…" },
 ];
 
-export function DataTools() {
+type Props = {
+  restoreBlocked: boolean;
+  onRestored: () => void;
+};
+
+export function DataTools({ restoreBlocked, onRestored }: Props) {
   const pending = useRef(false);
   const previewDialog = useRef<HTMLDialogElement>(null);
   const previewTrigger = useRef<HTMLButtonElement>(null);
@@ -24,13 +30,15 @@ export function DataTools() {
   const [message, setMessage] = useState("");
   const [error, setError] = useState("");
   const [preview, setPreview] = useState<BackupPreview | null>(null);
+  const [restoring, setRestoring] = useState(false);
+  const [restoreError, setRestoreError] = useState("");
 
   useEffect(() => {
     if (preview && !previewDialog.current?.open) previewDialog.current?.showModal();
   }, [preview]);
 
   async function run(action: (typeof actions)[number]) {
-    if (pending.current) return;
+    if (pending.current || preview) return;
     pending.current = true;
     setWorking(action.working);
     setMessage("");
@@ -57,6 +65,24 @@ export function DataTools() {
     }
   }
 
+  async function restore() {
+    if (!preview || pending.current || restoreBlocked) return;
+    pending.current = true;
+    setRestoring(true);
+    setRestoreError("");
+    try {
+      await invoke("restore_backup", { restoreId: preview.restoreId });
+      onRestored();
+      setMessage("Backup restored.");
+      previewDialog.current?.close("restored");
+    } catch (reason) {
+      setRestoreError(typeof reason === "string" ? reason : "Couldn’t restore the backup. Try again.");
+    } finally {
+      pending.current = false;
+      setRestoring(false);
+    }
+  }
+
   return (
     <div className="data-tools">
       {actions.map((action) => (
@@ -69,9 +95,14 @@ export function DataTools() {
       {error && <p className="data-message data-error" role="alert">{error}</p>}
       {preview && (
         <dialog className="backup-preview" ref={previewDialog} aria-labelledby="backup-preview-title"
-          onClose={() => {
+          onCancel={(event) => {
+            if (pending.current) event.preventDefault();
+          }}
+          onClose={(event) => {
             setPreview(null);
-            previewTrigger.current?.focus();
+            setRestoreError("");
+            if (event.currentTarget.returnValue !== "restored") previewTrigger.current?.focus();
+            void invoke("discard_backup_preview", { restoreId: preview.restoreId }).catch(() => {});
           }}>
           <h2 id="backup-preview-title">Backup Preview</h2>
           <p>{preview.fileName}</p>
@@ -81,9 +112,18 @@ export function DataTools() {
             <dt>Canceled</dt><dd>{preview.canceled}</dd>
             <dt>Trash</dt><dd>{preview.trash}</dd>
           </dl>
-          <form method="dialog">
-            <button className="secondary" type="submit">Close</button>
-          </form>
+          <p>Restoring replaces all saved tasks, including Logbook and Trash, and clears undo history.</p>
+          {restoreBlocked && <p>Close the task editor or wait for the current save to finish.</p>}
+          {restoreError && <p className="error" role="alert">{restoreError}</p>}
+          <div className="backup-preview-actions">
+            <button className="secondary" type="button" disabled={restoring} onClick={() => previewDialog.current?.close()}>
+              Cancel
+            </button>
+            <button className="danger-button" type="button" aria-disabled={restoring || restoreBlocked}
+              onClick={() => void restore()}>
+              {restoring ? "Restoring…" : "Restore Backup"}
+            </button>
+          </div>
         </dialog>
       )}
     </div>

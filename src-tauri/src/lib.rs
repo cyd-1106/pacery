@@ -40,6 +40,8 @@ pub fn run() {
         .invoke_handler(tauri::generate_handler![
             backup::create_backup,
             backup::preview_backup,
+            inbox::restore_backup,
+            inbox::discard_backup_preview,
             export::export_tasks,
             inbox::list_inbox,
             inbox::capture_task,

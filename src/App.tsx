@@ -112,10 +112,14 @@ function App() {
   }, [loadAttempt]);
 
   useEffect(() => {
-    void invoke<BusinessHistory>("task_history_state").then(updateBusinessHistory).catch(() => {
+    let active = true;
+    void invoke<BusinessHistory>("task_history_state").then((history) => {
+      if (active) updateBusinessHistory(history);
+    }).catch(() => {
       // Writes also return the current history state.
     });
-  }, []);
+    return () => { active = false; };
+  }, [loadAttempt]);
 
   const onHistoryMenu = useEffectEvent((direction: HistoryDirection) => {
     if (document.querySelector("dialog[open]")) return;
@@ -298,6 +302,23 @@ function App() {
 
   function updateBusinessHistory(next: BusinessHistory) {
     setBusinessHistory((current) => next.revision >= current.revision ? next : current);
+  }
+
+  function refreshRestoredWorkspace() {
+    inboxRead.current++;
+    historyRead.current++;
+    pendingCapture.current = null;
+    checklistHistory.current.clear();
+    setBusinessHistory((current) => ({ ...current, canUndo: false, canRedo: false }));
+    setSelection(emptySelection);
+    setTasks([]);
+    setHistory([]);
+    setStatus("loading");
+    setView("inbox");
+    setLifecycleError("");
+    setSaveError(false);
+    setAnnouncement("");
+    setLoadAttempt((attempt) => attempt + 1);
   }
 
   async function replayHistory(direction: HistoryDirection) {
@@ -600,7 +621,7 @@ function App() {
             Trash
           </a>
         </nav>
-        <DataTools />
+        <DataTools restoreBlocked={taskWriteBusy || Boolean(editDraft)} onRestored={refreshRestoredWorkspace} />
       </aside>
 
       <main className="page">

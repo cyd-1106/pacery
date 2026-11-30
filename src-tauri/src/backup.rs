@@ -1,12 +1,13 @@
+use std::fs;
 use std::path::{Path, PathBuf};
 
 use rusqlite::backup::{Backup, StepResult};
-use rusqlite::{Connection, OpenFlags};
+use rusqlite::{Connection, OpenFlags, Transaction, params};
 use serde::Serialize;
-use std::fs;
 use tauri::{State, Url, WebviewWindow};
 use tauri_plugin_dialog::DialogExt;
 use tempfile::NamedTempFile;
+use uuid::Uuid;
 
 use crate::inbox::{self, InboxStore, Task};
 use crate::persistence::SCHEMA_VERSION;
@@ -15,15 +16,29 @@ const BACKUP_APPLICATION_ID: i32 = 0x5041_4342;
 const EXTENSION: &str = "pacery-backup";
 const WRITE_ERROR: &str = "Couldn’t create the backup. Try again or choose another location.";
 const INVALID_BACKUP: &str = "This backup is damaged or isn’t a Pacery backup.";
+const FIRST_BACKUP_VERSION: i32 = 6;
 
 #[derive(Debug, Default, Serialize)]
 #[serde(rename_all = "camelCase")]
-pub(crate) struct BackupPreview {
+struct BackupSummary {
     file_name: String,
     inbox: usize,
     completed: usize,
     canceled: usize,
     trash: usize,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct BackupPreview {
+    restore_id: String,
+    #[serde(flatten)]
+    summary: BackupSummary,
+}
+
+pub(crate) struct StagedBackup {
+    pub(crate) id: String,
+    pub(crate) connection: Connection,
 }
 
 pub(crate) fn copy(source: &Connection, destination: &mut Connection) -> rusqlite::Result<()> {
@@ -43,6 +58,7 @@ fn seal(connection: Connection) -> rusqlite::Result<()> {
     if journal != "delete" {
         return Err(rusqlite::Error::InvalidQuery);
     }
+    connection.execute("DELETE FROM restore_receipts", [])?;
     connection.pragma_update(None, "application_id", BACKUP_APPLICATION_ID)?;
     connection.close().map_err(|(_, error)| error)
 }
@@ -59,8 +75,18 @@ fn publish(
     Ok(())
 }
 
-fn inspect(path: &Path) -> Result<BackupPreview, &'static str> {
-    fn read(connection: &Connection, file_name: String) -> rusqlite::Result<BackupPreview> {
+fn inspect(path: &Path) -> Result<BackupSummary, &'static str> {
+    summarize(&open_file(path)?, path)
+}
+
+fn summarize(connection: &Connection, path: &Path) -> Result<BackupSummary, &'static str> {
+    check_version(connection)?;
+    let file_name = path
+        .file_name()
+        .unwrap_or_default()
+        .to_string_lossy()
+        .into_owned();
+    fn read(connection: &Connection, file_name: String) -> rusqlite::Result<BackupSummary> {
         let integrity: String =
             connection.query_row("PRAGMA integrity_check", [], |row| row.get(0))?;
         if integrity != "ok" {
@@ -76,15 +102,16 @@ fn inspect(path: &Path) -> Result<BackupPreview, &'static str> {
             return Err(rusqlite::Error::InvalidQuery);
         }
         let mut tasks = connection.prepare(
-            "SELECT id, title, notes, status, ended_at, trashed_at, checklist, created_at
+            "SELECT id, title, notes, status, ended_at, trashed_at, checklist, created_at, rowid
              FROM tasks",
         )?;
-        let mut preview = BackupPreview {
+        let mut preview = BackupSummary {
             file_name,
-            ..BackupPreview::default()
+            ..BackupSummary::default()
         };
         for task in tasks.query_map([], |row| {
             let _: String = row.get(7)?;
+            let _: i64 = row.get(8)?;
             Task::read(row)
         })? {
             let task = task?;
@@ -98,7 +125,10 @@ fn inspect(path: &Path) -> Result<BackupPreview, &'static str> {
         }
         Ok(preview)
     }
+    read(connection, file_name).map_err(|_| INVALID_BACKUP)
+}
 
+fn open_file(path: &Path) -> Result<Connection, &'static str> {
     if !fs::metadata(path).is_ok_and(|metadata| metadata.is_file()) {
         return Err(INVALID_BACKUP);
     }
@@ -111,6 +141,10 @@ fn inspect(path: &Path) -> Result<BackupPreview, &'static str> {
     connection
         .pragma_update(None, "trusted_schema", false)
         .map_err(|_| INVALID_BACKUP)?;
+    Ok(connection)
+}
+
+fn check_version(connection: &Connection) -> Result<(), &'static str> {
     let id: i32 = connection
         .pragma_query_value(None, "application_id", |row| row.get(0))
         .map_err(|_| INVALID_BACKUP)?;
@@ -120,17 +154,78 @@ fn inspect(path: &Path) -> Result<BackupPreview, &'static str> {
     let version: i32 = connection
         .pragma_query_value(None, "user_version", |row| row.get(0))
         .map_err(|_| INVALID_BACKUP)?;
-    if version != SCHEMA_VERSION {
+    if !(FIRST_BACKUP_VERSION..=SCHEMA_VERSION).contains(&version) {
         return Err("This backup uses an unsupported database version.");
     }
-    read(
-        &connection,
-        path.file_name()
-            .unwrap_or_default()
-            .to_string_lossy()
-            .into_owned(),
-    )
-    .map_err(|_| INVALID_BACKUP)
+    Ok(())
+}
+
+fn stage(path: &Path) -> Result<(StagedBackup, BackupPreview), &'static str> {
+    let source = open_file(path)?;
+    check_version(&source)?;
+    // An empty SQLite filename creates a private temporary database that is removed on close.
+    let mut connection = Connection::open("").map_err(|_| INVALID_BACKUP)?;
+    copy(&source, &mut connection).map_err(|_| INVALID_BACKUP)?;
+    connection
+        .pragma_update(None, "trusted_schema", false)
+        .map_err(|_| INVALID_BACKUP)?;
+    let summary = summarize(&connection, path)?;
+    let restore_id = Uuid::new_v4().to_string();
+    let staged = StagedBackup {
+        id: restore_id.clone(),
+        connection,
+    };
+    Ok((
+        staged,
+        BackupPreview {
+            restore_id,
+            summary,
+        },
+    ))
+}
+
+pub(crate) fn replace_tasks(
+    transaction: &Transaction<'_>,
+    staged: &StagedBackup,
+) -> rusqlite::Result<()> {
+    transaction.execute_batch("DELETE FROM tasks; DELETE FROM purged_task_ids;")?;
+    {
+        let mut read = staged.connection.prepare(
+            "SELECT rowid, id, title, created_at, notes, status, ended_at, trashed_at, checklist
+             FROM tasks ORDER BY rowid",
+        )?;
+        let mut rows = read.query([])?;
+        let mut insert = transaction.prepare(
+            "INSERT INTO tasks (rowid, id, title, created_at, notes, status, ended_at, trashed_at, checklist)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
+        )?;
+        while let Some(row) = rows.next()? {
+            insert.execute(params![
+                row.get::<_, i64>(0)?,
+                row.get::<_, String>(1)?,
+                row.get::<_, String>(2)?,
+                row.get::<_, String>(3)?,
+                row.get::<_, String>(4)?,
+                row.get::<_, String>(5)?,
+                row.get::<_, Option<String>>(6)?,
+                row.get::<_, Option<String>>(7)?,
+                row.get::<_, String>(8)?,
+            ])?;
+        }
+    }
+    let mut read = staged
+        .connection
+        .prepare("SELECT id FROM purged_task_ids")?;
+    let mut rows = read.query([])?;
+    let mut insert = transaction.prepare("INSERT INTO purged_task_ids (id) VALUES (?1)")?;
+    while let Some(row) = rows.next()? {
+        insert.execute([row.get::<_, String>(0)?])?;
+    }
+    transaction.execute(
+        "INSERT INTO restore_receipts (id) VALUES (?1)",
+        [&staged.id],
+    )?;
+    Ok(())
 }
 
 async fn choose_backup(window: WebviewWindow, save: bool) -> Result<Option<PathBuf>, String> {
@@ -194,13 +289,18 @@ pub(crate) async fn create_backup(
 }
 
 #[tauri::command]
-pub(crate) async fn preview_backup(window: WebviewWindow) -> Result<Option<BackupPreview>, String> {
+pub(crate) async fn preview_backup(
+    window: WebviewWindow,
+    store: State<'_, InboxStore>,
+) -> Result<Option<BackupPreview>, String> {
     let Some(path) = choose_backup(window, false).await? else {
         return Ok(None);
     };
-    tauri::async_runtime::spawn_blocking(move || inspect(&path).map(Some).map_err(str::to_owned))
+    let (staged, preview) = tauri::async_runtime::spawn_blocking(move || stage(&path))
         .await
-        .map_err(|_| "Couldn’t finish checking the backup.")?
+        .map_err(|_| "Couldn’t finish checking the backup.")??;
+    inbox::stage_restore(store, staged).await?;
+    Ok(Some(preview))
 }
 
 #[cfg(test)]
@@ -220,7 +320,8 @@ mod tests {
                 UPDATE tasks SET status = 'completed', ended_at = created_at WHERE id IN ('b','d');
                 UPDATE tasks SET status = 'canceled', ended_at = created_at WHERE id = 'c';
                 UPDATE tasks SET trashed_at = created_at WHERE id = 'd';
-                INSERT INTO purged_task_ids VALUES ('purged');"#,
+                INSERT INTO purged_task_ids VALUES ('purged');
+                INSERT INTO restore_receipts VALUES ('a-previous-restore');"#,
         ).unwrap();
         assert!(
             source_dir
@@ -271,11 +372,51 @@ mod tests {
             .query_row("SELECT id FROM purged_task_ids", [], |row| row.get(0))
             .unwrap();
         assert_eq!(purged, "purged");
+        let receipt_count: i64 = saved
+            .query_row("SELECT count(*) FROM restore_receipts", [], |row| {
+                row.get(0)
+            })
+            .unwrap();
+        assert_eq!(receipt_count, 0);
         let count: i64 = source
             .query_row("SELECT count(*) FROM tasks", [], |row| row.get(0))
             .unwrap();
         assert_eq!(count, 5);
         assert!(inspect(&source_dir.path().join("pacery.sqlite3")).is_err());
+    }
+
+    #[test]
+    fn stages_a_version_six_backup_and_restores_the_preview_even_if_file_changes() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("version-six.pacery-backup");
+        let old = persistence::open(&path).unwrap();
+        old.execute_batch(
+            "DROP TABLE restore_receipts;
+             INSERT INTO tasks (rowid, id, title) VALUES (21, 'staged', 'Originally previewed');",
+        )
+        .unwrap();
+        old.pragma_update(None, "user_version", FIRST_BACKUP_VERSION)
+            .unwrap();
+        old.pragma_update(None, "application_id", BACKUP_APPLICATION_ID)
+            .unwrap();
+        drop(old);
+
+        let (staged, preview) = stage(&path).unwrap();
+        assert_eq!(preview.summary.inbox, 1);
+        fs::write(&path, "replacement file").unwrap();
+        let mut live = persistence::open(&directory.path().join("live.sqlite3")).unwrap();
+        let transaction = live.transaction().unwrap();
+        replace_tasks(&transaction, &staged).unwrap();
+        transaction.commit().unwrap();
+        let row: (i64, String) = live
+            .query_row(
+                "SELECT rowid, title FROM tasks WHERE id = 'staged'",
+                [],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .unwrap();
+        assert_eq!(row, (21, "Originally previewed".to_owned()));
+        assert_eq!(fs::read_to_string(path).unwrap(), "replacement file");
     }
 
     #[test]

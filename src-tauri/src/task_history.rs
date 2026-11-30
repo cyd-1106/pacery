@@ -175,6 +175,13 @@ pub(crate) struct TaskHistory {
 }
 
 impl TaskHistory {
+    pub(crate) fn clear(&mut self) {
+        *self = Self {
+            revision: self.revision + 1,
+            ..Self::default()
+        };
+    }
+
     pub(crate) fn state(&self) -> HistoryState {
         HistoryState {
             revision: self.revision,

@@ -282,7 +282,8 @@ dialog p.error { color: var(--danger); }
 .backup-preview p { overflow-wrap: anywhere; }
 .backup-preview dl { display: grid; grid-template-columns: 1fr auto; gap: 8px; }
 .backup-preview dd { margin: 0; font-variant-numeric: tabular-nums; }
-.backup-preview form { display: flex; justify-content: end; }
+.backup-preview-actions { display: flex; flex-wrap: wrap; justify-content: end; gap: 8px; }
+.backup-preview-actions [aria-disabled="true"] { opacity: 0.65; }
 .danger-button { background: var(--danger); color: var(--accent-ink); }
 
 .note-link {

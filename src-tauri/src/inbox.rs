@@ -6,6 +6,7 @@ use serde::{Deserialize, Serialize};
 use tauri::State;
 use uuid::Uuid;
 
+use crate::backup::{self, StagedBackup};
 use crate::task_history::{
     Direction, HistoryState, Replayed, SelectionContext, TaskHistory, WriteResult,
 };
@@ -15,14 +16,44 @@ pub(crate) struct InboxStore(Arc<Mutex<Store>>);
 struct Store {
     connection: Connection,
     history: TaskHistory,
+    staged_backup: Option<StagedBackup>,
 }
 
 impl InboxStore {
     pub(crate) fn new(connection: Connection) -> Self {
-        Self(Arc::new(Mutex::new(Store {
+        Self(Arc::new(Mutex::new(Store::new(connection))))
+    }
+}
+
+impl Store {
+    fn new(connection: Connection) -> Self {
+        Self {
             connection,
             history: TaskHistory::default(),
-        })))
+            staged_backup: None,
+        }
+    }
+
+    fn restore(&mut self, id: &str) -> rusqlite::Result<bool> {
+        let transaction = self
+            .connection
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let already_restored: bool = transaction.query_row(
+            "SELECT EXISTS(SELECT 1 FROM restore_receipts WHERE id = ?1)",
+            [id],
+            |row| row.get(0),
+        )?;
+        if already_restored {
+            return Ok(true);
+        }
+        let Some(staged) = self.staged_backup.as_ref().filter(|staged| staged.id == id) else {
+            return Ok(false);
+        };
+        backup::replace_tasks(&transaction, staged)?;
+        transaction.commit()?;
+        self.staged_backup = None;
+        self.history.clear();
+        Ok(true)
     }
 }
 
@@ -152,6 +183,50 @@ pub(crate) async fn copy_database(
         Ok(destination)
     })
     .await
+}
+
+pub(crate) async fn stage_restore(
+    store: State<'_, InboxStore>,
+    staged: StagedBackup,
+) -> Result<(), String> {
+    with_store(store, move |store| {
+        store.staged_backup = Some(staged);
+        Ok(())
+    })
+    .await
+}
+
+#[tauri::command]
+pub(crate) async fn discard_backup_preview(
+    store: State<'_, InboxStore>,
+    restore_id: String,
+) -> Result<(), String> {
+    with_store(store, move |store| {
+        if store
+            .staged_backup
+            .as_ref()
+            .is_some_and(|staged| staged.id == restore_id)
+        {
+            store.staged_backup = None;
+        }
+        Ok(())
+    })
+    .await
+}
+
+#[tauri::command]
+pub(crate) async fn restore_backup(
+    store: State<'_, InboxStore>,
+    restore_id: String,
+) -> Result<(), String> {
+    let restored = with_store(store, move |store| store.restore(&restore_id))
+        .await
+        .map_err(|_| "Couldn’t restore the backup. Try again.")?;
+    if restored {
+        Ok(())
+    } else {
+        Err("Open the backup preview again before restoring.".into())
+    }
 }
 
 fn read_tasks(connection: &Connection) -> rusqlite::Result<Vec<Task>> {
@@ -463,6 +538,106 @@ mod tests {
     use crate::persistence;
 
     #[test]
+    fn restore_rolls_back_a_partial_write_and_persists_retry_receipts() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("pacery.sqlite3");
+        let mut store = session(&path);
+        let Store {
+            connection,
+            history,
+            ..
+        } = &mut store;
+        history
+            .record(connection, &["live".into()], None, |connection| {
+                capture(connection, "live", "Current workspace")
+            })
+            .unwrap();
+        let prior_revision = history.state().revision;
+        connection
+            .execute_batch(
+                "INSERT INTO purged_task_ids VALUES ('live-purged');
+             CREATE TRIGGER fail_restore BEFORE INSERT ON tasks WHEN new.id = 'restored-two'
+             BEGIN SELECT RAISE(ABORT, 'second restore insert failed'); END;",
+            )
+            .unwrap();
+        let donor = persistence::open(&directory.path().join("donor.sqlite3")).unwrap();
+        donor
+            .execute_batch(
+                r#"INSERT INTO tasks (rowid, id, title, created_at, notes, checklist)
+               VALUES (40, 'restored-one', '原任务', '2026-11-30T00:00:00.000Z', 'notes',
+                       '[{"id":"item","text":"检查","done":true}]'),
+                      (60, 'restored-two', 'Second task', '2026-11-30T00:00:00.000Z', '', '[]');
+               UPDATE tasks SET status = 'completed', ended_at = created_at, trashed_at = created_at
+               WHERE id = 'restored-two';
+               INSERT INTO purged_task_ids VALUES ('donor-purged');"#,
+            )
+            .unwrap();
+        store.staged_backup = Some(StagedBackup {
+            id: "request".into(),
+            connection: donor,
+        });
+        assert!(!store.restore("stale").unwrap());
+        assert!(store.restore("request").is_err());
+        let tasks = read_tasks(&store.connection).unwrap();
+        assert_eq!(
+            tasks
+                .iter()
+                .map(|task| task.id.as_str())
+                .collect::<Vec<_>>(),
+            ["live"]
+        );
+        assert_eq!(store.history.state().revision, prior_revision);
+        assert!(store.history.state().can_undo);
+        let ids = |connection: &Connection, table: &str| -> Vec<String> {
+            connection
+                .prepare(&format!("SELECT id FROM {table} ORDER BY id"))
+                .unwrap()
+                .query_map([], |row| row.get(0))
+                .unwrap()
+                .collect::<rusqlite::Result<_>>()
+                .unwrap()
+        };
+        assert_eq!(ids(&store.connection, "purged_task_ids"), ["live-purged"]);
+        assert!(ids(&store.connection, "restore_receipts").is_empty());
+
+        store
+            .connection
+            .execute_batch("DROP TRIGGER fail_restore")
+            .unwrap();
+        assert!(store.restore("request").unwrap());
+        assert!(store.staged_backup.is_none());
+        assert_eq!(store.history.state().revision, prior_revision + 1);
+        assert!(!store.history.state().can_undo);
+        assert!(!store.history.state().can_redo);
+        assert_eq!(
+            ids(&store.connection, "tasks"),
+            ["restored-one", "restored-two"]
+        );
+        assert_eq!(ids(&store.connection, "purged_task_ids"), ["donor-purged"]);
+        assert_eq!(ids(&store.connection, "restore_receipts"), ["request"]);
+        capture(&store.connection, "later", "Added after restoring").unwrap();
+        assert!(store.restore("request").unwrap());
+        drop(store);
+
+        let mut store = session(&path);
+        assert!(store.restore("request").unwrap());
+        let tasks = read_tasks(&store.connection).unwrap();
+        assert_eq!(
+            tasks
+                .iter()
+                .map(|task| task.id.as_str())
+                .collect::<Vec<_>>(),
+            ["later", "restored-one"]
+        );
+        assert_eq!(tasks[1].notes, "notes");
+        assert!(tasks[1].checklist[0].done);
+        let trash = read_trash(&store.connection).unwrap();
+        assert_eq!(trash[0].id, "restored-two");
+        assert_eq!(trash[0].status, "completed");
+        assert_eq!(trash[0].ended_at, trash[0].trashed_at);
+    }
+
+    #[test]
     fn repeated_capture_preserves_one_task_after_restart() {
         let directory = tempfile::tempdir().unwrap();
         let path = directory.path().join("pacery.sqlite3");
@@ -666,10 +841,7 @@ mod tests {
     }
 
     fn session(path: &std::path::Path) -> Store {
-        Store {
-            connection: persistence::open(path).unwrap(),
-            history: TaskHistory::default(),
-        }
+        Store::new(persistence::open(path).unwrap())
     }
 
     fn record_capture(store: &mut Store, id: &str) -> rusqlite::Result<WriteResult<Task>> {
