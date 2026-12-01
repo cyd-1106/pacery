@@ -1237,7 +1237,7 @@ function App() {
     setAnnouncement(format("{name} archived.", { name: archivingContainer?.name ?? "" }));
     setArchivingContainer(null);
     setView("archive");
-    requestAnimationFrame(() => document.getElementById("archive")?.focus());
+    setFindFocus({ view: "archive", id: "archive" });
   }
 
   async function restoreContainer({ kind, id, name }: ContainerTarget) {
@@ -1248,7 +1248,7 @@ function App() {
     try {
       applyContainerWorkspace(await invoke<ContainerWorkspace<Task>>("restore_container", { kind, id }));
       setAnnouncement(format("{name} restored.", { name }));
-      requestAnimationFrame(() => document.getElementById("archive")?.focus());
+      setFindFocus({ view: "archive", id: "archive" });
     } catch (reason) {
       setContainerArchiveError(typeof reason === "string" ? localizeMessage(reason) : t("Couldn’t restore this item. Try again."));
     } finally {
