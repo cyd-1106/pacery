@@ -39,3 +39,19 @@ test("a selected batch moves one position while preserving selected order", asyn
   assert.deepEqual(stepSelection(rows, batch, "up").map(({ key }) => key), ["task:b", "task:a", "task:d", "project:c"]);
   assert.deepEqual(applyDayOrder(rows, ["task:d", "task:b"]).map(({ key }) => key), ["task:d", "task:b", "task:a", "project:c"]);
 });
+
+test("Upcoming groups matching dates, splits separate dates, and preserves paused deadlines", async () => {
+  const { upcomingNodes } = await import("../src/dateViews.ts");
+  const dates = { startDate: "2028-02-29", deadline: "2028-03-02", tonightDate: null };
+  assert.deepEqual(upcomingNodes(dates, "2028-02-28", false), [
+    { day: "2028-02-29", start: true, due: false },
+    { day: "2028-03-02", start: false, due: true },
+  ]);
+  assert.deepEqual(upcomingNodes({...dates, deadline: dates.startDate}, "2028-02-28", false),
+    [{ day: "2028-02-29", start: true, due: true }]);
+  assert.deepEqual(upcomingNodes(dates, "2028-02-28", true),
+    [{ day: "2028-03-02", start: false, due: true }]);
+  assert.deepEqual(upcomingNodes(dates, "2028-02-29", false),
+    [{ day: "2028-03-02", start: false, due: true }]);
+  assert.equal(dates.startDate, "2028-02-29");
+});

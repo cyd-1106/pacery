@@ -23,8 +23,8 @@ import type { Destination, MoveOption, Placement } from "./TaskMove";
 import { emptySelection, selectRow, selectionAfterRemoval, selectionAfterReplay } from "./selection";
 import { dayOffset, formatDay } from "./calendar";
 import { ViewMenu } from "./ViewMenu";
-import { applyDayOrder, byDeadline, historyByDay, isAnytime, startsTomorrow, stepSelection, todaySection } from "./dateViews";
-import type { TodaySection } from "./dateViews";
+import { applyDayOrder, byDeadline, historyByDay, isAnytime, startsTomorrow, stepSelection, todaySection, upcomingNodes } from "./dateViews";
+import type { TodaySection, UpcomingNode } from "./dateViews";
 import { useLocalCalendar } from "./useLocalCalendar";
 import "./App.css";
 
@@ -44,6 +44,7 @@ type Task = Schedule & {
 };
 type TodayRow = { key: string; kind: "task"; item: Task } | { key: string; kind: "project"; item: Project };
 type CapturePlan = { startDate: string | null };
+type UpcomingRow = TodayRow & UpcomingNode;
 type LoadStatus = "loading" | "ready" | "error";
 type ArchiveView = "logbook" | "trash";
 type View = keyof typeof viewTitle | `area:${string}` | `project:${string}`;
@@ -69,7 +70,7 @@ type Replay = {
 };
 const initialBusinessHistory: BusinessHistory = { revision: 0, canUndo: false, canRedo: false };
 const viewTitle = {
-  inbox: "Inbox", today: "Today", anytime: "Anytime", someday: "Someday",
+  inbox: "Inbox", today: "Today", anytime: "Anytime", someday: "Someday", upcoming: "Upcoming",
   tomorrow: "Tomorrow", deadlines: "Deadlines", "all-projects": "All Projects",
   logbook: "Logbook", trash: "Trash", archive: "Archive",
 };
@@ -126,6 +127,8 @@ function App() {
   const [view, setView] = useState<View>("today");
   const [viewMenuOpen, setViewMenuOpen] = useState(false);
   const viewMenuTrigger = useRef<HTMLElement | null>(null);
+  const [upcomingDay, setUpcomingDay] = useState<string | null>(null);
+  const [jumpDate, setJumpDate] = useState<string | null>(null);
   const [groupToday, setGroupToday] = useState(false);
   const [todayOrder, setTodayOrder] = useState<{ day: string; entries: string[] } | null>(null);
   const [todayOrderError, setTodayOrderError] = useState(false);
@@ -185,7 +188,7 @@ function App() {
   const pauseProjectDialog = useRef<HTMLDialogElement>(null);
   const purgeDialog = useRef<HTMLDialogElement>(null);
   const purgeTrigger = useRef<HTMLButtonElement>(null);
-  const pendingCapture = useRef<{ id: string; title: string; areaId: string | null; projectId: string | null; headingId: string | null; plan: CapturePlan | null } | null>(null);
+  const pendingCapture = useRef<{ id: string; title: string; areaId: string | null; projectId: string | null; headingId: string | null; plan: CapturePlan | null; view: View; dayChoice: string | null } | null>(null);
   const areaEditorTrigger = useRef<HTMLButtonElement>(null);
   const areaMovePending = useRef(false);
   const projectEditorTrigger = useRef<HTMLButtonElement>(null);
@@ -214,6 +217,7 @@ function App() {
   const activeView = archiveView === null && !isContainerArchive;
   const shortcutView = view === "tomorrow" || view === "deadlines" || view === "all-projects";
   const tomorrow = dayOffset(today, 1);
+  const upcomingCaptureDay = upcomingDay && upcomingDay > today ? upcomingDay : tomorrow;
   const areaId = view.startsWith("area:") ? view.slice(5) : null;
   const projectId = view.startsWith("project:") ? view.slice(8) : null;
   const areaIndex = areas.findIndex(({ id }) => id === areaId);
@@ -577,6 +581,7 @@ function App() {
     if (view === "someday") return task.paused;
     if (view === "tomorrow") return startsTomorrow(task, tomorrow, taskPaused(task, availableProjects));
     if (view === "deadlines") return task.deadline !== null;
+    if (view === "upcoming") return upcomingNodes(task, today, taskPaused(task, availableProjects)).length > 0;
     if (view === "all-projects") return false;
     return task.areaId === areaId && task.projectId === projectId && !task.standalone;
   }
@@ -881,10 +886,38 @@ function App() {
     }
     return { id, title, groups };
   });
+  const upcomingGroups = new Map<string, UpcomingRow[]>();
+  const upcomingTaskDays = new Map<string, string>();
+  if (view === "upcoming") {
+    const rows: TodayRow[] = [
+      ...projects.map((item): TodayRow => ({ key: `project:${item.id}`, kind: "project", item })),
+      ...activeTasksInView.map((item): TodayRow => ({ key: `task:${item.id}`, kind: "task", item })),
+    ];
+    upcomingGroups.set(upcomingCaptureDay, []);
+    for (const row of rows) {
+      const paused = row.kind === "project" ? row.item.paused : taskPaused(row.item);
+      for (const node of upcomingNodes(row.item, today, paused)) {
+        const dateRows = upcomingGroups.get(node.day) ?? [];
+        dateRows.push({ ...row, ...node });
+        upcomingGroups.set(node.day, dateRows);
+      }
+    }
+  }
+  const upcomingDates = [...upcomingGroups.keys()].sort();
+  const upcomingTasks: Task[] = [];
+  for (const day of upcomingDates) {
+    for (const row of upcomingGroups.get(day) ?? []) {
+      if (row.kind === "task" && !upcomingTaskDays.has(row.item.id)) {
+        upcomingTaskDays.set(row.item.id, day);
+        upcomingTasks.push(row.item);
+      }
+    }
+  }
   const visibleTasks = activeView ? project ? projectGroups.flatMap((group) => group.tasks)
     : view === "today" ? dayGroups.flatMap(({ groups }) => Array.from(groups.values()).flat()
       .flatMap((row) => row.kind === "task" ? [row.item] : []))
-      : view === "deadlines" ? [...activeTasksInView].sort(byDeadline) : activeTasksInView
+      : view === "upcoming" ? upcomingTasks
+        : view === "deadlines" ? [...activeTasksInView].sort(byDeadline) : activeTasksInView
     : view === "trash" ? history : Array.from(historyDays.values()).flat().filter((entry): entry is Task => !("canReopen" in entry));
   const visibleIds = visibleTasks.map(({ id }) => id);
   const selectedTasks = visibleTasks.filter(({ id }) => selection.ids.has(id));
@@ -1373,13 +1406,16 @@ function App() {
       return;
     }
 
-    const plan = view === "today" ? { startDate: today } : view === "anytime" ? { startDate: null } : null;
+    const plan = view === "today" ? { startDate: today }
+      : view === "upcoming" ? { startDate: upcomingCaptureDay }
+        : view === "anytime" ? { startDate: null } : null;
+    const dayChoice = view === "upcoming" ? upcomingDay : null;
     const previous = pendingCapture.current;
     const request =
       previous?.title === trimmed && previous.areaId === areaId && previous.projectId === projectId
-        && previous.headingId === headingId && Boolean(previous.plan) === Boolean(plan)
+        && previous.headingId === headingId && previous.view === view && previous.dayChoice === dayChoice
         ? previous
-        : { id: crypto.randomUUID(), title: trimmed, areaId, projectId, headingId, plan };
+        : { id: crypto.randomUUID(), title: trimmed, areaId, projectId, headingId, plan, view, dayChoice };
     pendingCapture.current = request;
     savingNow.current = true;
     setSaving(true);
@@ -1457,11 +1493,35 @@ function App() {
     </div>;
   }
 
-  function renderActiveTask(task: Task, controls?: React.ReactNode) {
+  function upcomingActions(row: UpcomingRow) {
+    return <div className="upcoming-actions">
+      {row.start && <button className="secondary" type="button" aria-label={`Change start for ${row.item.title}`}
+        disabled={taskWriteBusy || projectWorking}
+        onClick={(event) => openSchedule(row.kind, row.item, "startDate", event.currentTarget)}>Start…</button>}
+      {row.due && <button className="secondary" type="button" aria-label={`Change deadline for ${row.item.title}`}
+        disabled={taskWriteBusy || projectWorking}
+        onClick={(event) => openSchedule(row.kind, row.item, "deadline", event.currentTarget)}>Deadline…</button>}
+    </div>;
+  }
+
+  function goToUpcomingDay(day: string, focusCapture: boolean) {
+    if (day <= today) return;
+    setUpcomingDay(day);
+    setJumpDate(day);
+    requestAnimationFrame(() => {
+      const target = focusCapture ? input.current : document.getElementById(`upcoming-${day}`);
+      target?.focus();
+    });
+  }
+
+  function renderActiveTask(task: Task, controls?: React.ReactNode, node?: UpcomingNode) {
+    const secondaryNode = node && upcomingTaskDays.get(task.id) !== node.day;
+    const selectionProps = selectionControl(task);
+    const suffix = secondaryNode ? `-${node.day}` : "";
     return (
       <li key={task.id} data-selected={selection.ids.has(task.id)} data-move-row={task.id}
         data-move-title={task.title} data-move-target={view === "inbox" || areaId || projectId ? destinationKey(taskDestination(task)) : undefined}>
-        {task.id === editDraft?.id ? (
+        {task.id === editDraft?.id && !secondaryNode ? (
           <div className="task-editor">
             <form
               className="task-fields"
@@ -1529,10 +1589,11 @@ function App() {
           </div>
         ) : (
           <div className="task-row">
-            <button className="complete-task" id={`lifecycle-${task.id}`} type="button" aria-label={`Complete ${task.title}`} disabled={lifecycleBusy || checklistBusy} onClick={() => void changeLifecycle([task], "complete")} />
-          <button className="task-title" type="button" {...selectionControl(task)}
+            <button className="complete-task" id={`lifecycle-${task.id}${suffix}`} type="button" aria-label={`Complete ${task.title}`} disabled={lifecycleBusy || checklistBusy} onClick={() => void changeLifecycle([task], "complete")} />
+          <button className="task-title" type="button" {...selectionProps} id={`edit-${task.id}${suffix}`}
+            tabIndex={secondaryNode ? 0 : selectionProps.tabIndex}
             onPointerDown={(event) => {
-              if (!editDraft && canMoveTasks()) {
+              if (!node && !editDraft && canMoveTasks()) {
                 const sources = selection.ids.has(task.id) ? selectedTasks : [task];
                 taskDrag.start(event, sources, new Set(sources.map((source) => destinationKey(taskDestination(source)))));
               }
@@ -1544,7 +1605,7 @@ function App() {
             </button>
             {taskPaused(task) && view !== "someday" && <span className="task-status">
               {task.paused ? "Paused" : "Project paused"}</span>}
-            {task.deadline && <Deadline day={task.deadline} today={today} />}
+            {!node && task.deadline && <Deadline day={task.deadline} today={today} />}
             {controls}
           </div>
         )}
@@ -1578,6 +1639,8 @@ function App() {
           </a>
           <a className="nav-item" href="#today" aria-current={view === "today" ? "page" : undefined}
             onClick={(event) => void navigate(event, "today")}><span className="nav-mark today-mark" aria-hidden="true" />Today</a>
+          <a className="nav-item" href="#upcoming" aria-current={view === "upcoming" ? "page" : undefined}
+            onClick={(event) => void navigate(event, "upcoming")}><span className="nav-mark upcoming-mark" aria-hidden="true" />Upcoming</a>
           <a className="nav-item" href="#anytime" data-move-target="standalone" aria-current={view === "anytime" ? "page" : undefined}
             onClick={(event) => void navigate(event, "anytime")}><span className="nav-mark anytime-mark" aria-hidden="true" />Anytime</a>
           <a className="nav-item" href="#someday" aria-current={view === "someday" ? "page" : undefined}
@@ -1879,7 +1942,7 @@ function App() {
           {activeView && status === "ready" && (
             <>
               {view !== "someday" && !shortcutView && <form className="capture" onSubmit={addTask}>
-                <label htmlFor="task-title">New task</label>
+                <label htmlFor="task-title">{view === "upcoming" ? `New task for ${formatDay(upcomingCaptureDay)}` : "New task"}</label>
                 <div className="capture-controls">
                   <input
                     id="task-title"
@@ -1950,6 +2013,39 @@ function App() {
                     </section>;
                   })}
                   {projectStatus === "error" && <p role="alert">Projects couldn’t open. Retry from the sidebar.</p>}
+                </>
+              ) : view === "upcoming" ? (
+                <>
+                  <form className="jump-date" onSubmit={(event) => {
+                    event.preventDefault();
+                    goToUpcomingDay(jumpDate || upcomingCaptureDay, false);
+                  }}>
+                    <label htmlFor="upcoming-jump">Jump to date</label>
+                    <input id="upcoming-jump" type="date" min={tomorrow} max="9999-12-31"
+                      value={jumpDate === "" || (jumpDate && jumpDate >= tomorrow) ? jumpDate : upcomingCaptureDay} onChange={(event) => setJumpDate(event.target.value)} required />
+                    <button className="secondary" type="submit">Go</button>
+                  </form>
+                  {projectStatus === "loading" && <p role="status">Opening projects…</p>}
+                  {projectStatus === "error" && <p role="alert">Projects couldn’t open. Retry from the sidebar.</p>}
+                  {projectStatus === "ready" && upcomingDates.map((day) => {
+                    const rows = upcomingGroups.get(day) ?? [];
+                    return <section className="date-section upcoming-day" key={day} aria-labelledby={`upcoming-${day}`}
+                      data-upcoming-day={day}>
+                      <div className="date-view-actions">
+                        <h2 id={`upcoming-${day}`} tabIndex={-1}>{formatDay(day, "full")}</h2>
+                        <button className="secondary" type="button" aria-label={`New task for ${formatDay(day, "full")}`}
+                          disabled={saving} onClick={() => goToUpcomingDay(day, true)}>Add task here</button>
+                      </div>
+                      {!rows.length ? <p className="empty">No tasks or projects scheduled for this date.</p>
+                        : <ul className="task-list" aria-labelledby={`upcoming-${day}`}>
+                          {rows.map((row) => row.kind === "task" ? renderActiveTask(row.item, upcomingActions(row), row)
+                            : <li className="dated-project" key={row.key}>
+                              {projectLink(row.item, "project-link")}
+                              {upcomingActions(row)}
+                            </li>)}
+                        </ul>}
+                    </section>;
+                  })}
                 </>
               ) : view === "anytime" || view === "someday" ? (
                 <>

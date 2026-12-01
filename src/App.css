@@ -454,3 +454,9 @@ dialog p.error { color: var(--danger); }
 .view-results { list-style: none; padding: 0; display: grid; gap: 2px; }
 .view-results button { text-align: start; width: 100%; background: transparent; color: var(--ink); }
 .view-results [aria-selected="true"] { background: var(--selection); }
+
+.jump-date { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }
+.jump-date label { font-size: 0.875rem; color: var(--secondary); }
+.upcoming-actions { display: flex; flex-wrap: wrap; gap: 6px; margin-inline-start: auto; }
+.upcoming-actions .secondary { padding: 4px 8px; }
+.upcoming-mark { border-radius: 2px; border-inline-start-width: 3px; }

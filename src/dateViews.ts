@@ -55,3 +55,15 @@ export function startsTomorrow(dates: Schedule, tomorrow: string, paused: boolea
 export function byDeadline<T extends Schedule>(left: T, right: T) {
   return (left.deadline ?? "").localeCompare(right.deadline ?? "");
 }
+
+export type UpcomingNode = { day: string; start: boolean; due: boolean };
+
+export function upcomingNodes(dates: Schedule, today: string, paused: boolean): UpcomingNode[] {
+  const start = !paused && dates.startDate && dates.startDate > today ? dates.startDate : null;
+  const deadline = dates.deadline && dates.deadline > today ? dates.deadline : null;
+  if (start && start === deadline) return [{ day: start, start: true, due: true }];
+  const nodes: UpcomingNode[] = [];
+  if (start) nodes.push({ day: start, start: true, due: false });
+  if (deadline) nodes.push({ day: deadline, start: false, due: true });
+  return nodes;
+}
