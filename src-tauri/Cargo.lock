@@ -2432,6 +2432,9 @@ name = "pacery"
 version = "0.1.0"
 dependencies = [
  "caseless",
+ "cc",
+ "objc2",
+ "objc2-app-kit",
  "rusqlite",
  "serde",
  "serde_json",

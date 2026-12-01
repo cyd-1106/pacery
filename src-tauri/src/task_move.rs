@@ -22,7 +22,7 @@ pub(crate) enum Destination {
 }
 
 impl Destination {
-    fn columns(&self) -> (Option<&str>, Option<&str>, Option<&str>, bool) {
+    pub(crate) fn columns(&self) -> (Option<&str>, Option<&str>, Option<&str>, bool) {
         match self {
             Self::Inbox => (None, None, None, false),
             Self::Standalone => (None, None, None, true),
@@ -31,7 +31,7 @@ impl Destination {
         }
     }
 
-    fn is_available(&self, connection: &Connection) -> rusqlite::Result<bool> {
+    pub(crate) fn is_available(&self, connection: &Connection) -> rusqlite::Result<bool> {
         match self {
             Self::Inbox | Self::Standalone => Ok(true),
             Self::Area { id } => connection.query_row(

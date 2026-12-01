@@ -84,8 +84,8 @@ pub(crate) struct Catalog {
 }
 
 impl Catalog {
-    pub(crate) fn read(connection: &Connection) -> rusqlite::Result<Self> {
-        let tags = connection
+    pub(crate) fn read_names(connection: &Connection) -> rusqlite::Result<Vec<Tag>> {
+        connection
             .prepare("SELECT id, name FROM tags ORDER BY name_key, id")?
             .query_map([], |row| {
                 Ok(Tag {
@@ -93,7 +93,11 @@ impl Catalog {
                     name: row.get(1)?,
                 })
             })?
-            .collect::<rusqlite::Result<Vec<_>>>()?;
+            .collect()
+    }
+
+    pub(crate) fn read(connection: &Connection) -> rusqlite::Result<Self> {
+        let tags = Self::read_names(connection)?;
         let mut memberships = Vec::new();
         for kind in [Kind::Task, Kind::Project] {
             let mut statement = connection.prepare(&format!(

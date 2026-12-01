@@ -542,3 +542,54 @@ dialog p.error { color: var(--danger); }
   font-size: 0.85rem;
   color: var(--secondary);
 }
+
+.quick-entry {
+  min-height: 100vh;
+  padding: 1.1rem 1.25rem;
+}
+
+.entry-form {
+  display: grid;
+  gap: 0.7rem;
+}
+
+.entry-title-label {
+  font: 1.5rem Georgia, "Songti SC", serif;
+}
+
+.entry-form textarea {
+  display: block;
+  width: 100%;
+  margin-top: 0.3rem;
+}
+
+.entry-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.4rem;
+}
+
+.entry-actions button {
+  overflow-wrap: anywhere;
+  max-width: 100%;
+}
+
+.entry-shortcut {
+  margin-inline-start: auto;
+}
+
+.entry-options {
+  padding-top: 0.5rem;
+  margin-bottom: 0;
+  border-top: 1px solid var(--rule);
+}
+
+.entry-submit {
+  justify-content: flex-end;
+}
+
+.entry-options select {
+  min-width: 0;
+  width: 100%;
+}

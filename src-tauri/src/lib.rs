@@ -9,6 +9,8 @@ mod inbox;
 mod persistence;
 mod project_lifecycle;
 mod projects;
+#[cfg(target_os = "macos")]
+mod quick_entry;
 mod schedule;
 mod search;
 mod tags;
@@ -20,10 +22,16 @@ mod today_order;
 pub fn run() {
     let builder = tauri::Builder::default();
     #[cfg(target_os = "macos")]
-    let builder = builder.menu(history_menu).on_menu_event(|app, event| {
+    let builder = builder.menu(app_menu).on_menu_event(|app, event| {
         use tauri::{Emitter, EventTarget};
 
         let direction = match event.id().as_ref() {
+            "quick-entry-open" => {
+                if let Err(error) = quick_entry::open(app) {
+                    eprintln!("Could not open Quick Entry from the File menu: {error}");
+                }
+                return;
+            }
             "task-undo" => "undo",
             "task-redo" => "redo",
             _ => return,
@@ -45,9 +53,25 @@ pub fn run() {
             std::fs::create_dir_all(&directory)?;
             let connection = persistence::open(&directory.join("pacery.sqlite3"))?;
             app.manage(inbox::InboxStore::new(connection));
+            #[cfg(target_os = "macos")]
+            quick_entry::setup(app.handle(), &directory)?;
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
+            #[cfg(target_os = "macos")]
+            quick_entry::open_quick_entry,
+            #[cfg(target_os = "macos")]
+            quick_entry::finish_quick_entry,
+            #[cfg(target_os = "macos")]
+            quick_entry::quick_entry_shortcut,
+            #[cfg(target_os = "macos")]
+            quick_entry::change_quick_entry_shortcut,
+            #[cfg(target_os = "macos")]
+            inbox::quick_entry_options,
+            #[cfg(target_os = "macos")]
+            inbox::quick_entry_updates,
+            #[cfg(target_os = "macos")]
+            inbox::save_quick_entry,
             search::quick_find,
             tags::list_tags,
             inbox::edit_tags,
@@ -102,23 +126,33 @@ pub fn run() {
 }
 
 #[cfg(target_os = "macos")]
-fn history_menu(app: &tauri::AppHandle) -> tauri::Result<tauri::menu::Menu<tauri::Wry>> {
+fn app_menu(app: &tauri::AppHandle) -> tauri::Result<tauri::menu::Menu<tauri::Wry>> {
     use tauri::menu::{Menu, MenuItem, MenuItemKind};
 
     let menu = Menu::default(app)?;
     for item in menu.items()? {
-        let MenuItemKind::Submenu(edit) = item else {
+        let MenuItemKind::Submenu(submenu) = item else {
             continue;
         };
-        if edit.text()? != "Edit" {
+        if submenu.text()? == "File" {
+            submenu.prepend_items(&[&MenuItem::with_id(
+                app,
+                "quick-entry-open",
+                "Quick Entry…",
+                true,
+                None::<&str>,
+            )?])?;
+            continue;
+        }
+        if submenu.text()? != "Edit" {
             continue;
         }
 
         // Tauri's default Edit menu starts with native Undo and Redo. Route their
         // shortcuts through the webview so the focused control owns the action.
-        edit.remove_at(0)?;
-        edit.remove_at(0)?;
-        edit.prepend_items(&[
+        submenu.remove_at(0)?;
+        submenu.remove_at(0)?;
+        submenu.prepend_items(&[
             &MenuItem::with_id(app, "task-undo", "Undo", true, Some("Cmd+Z"))?,
             &MenuItem::with_id(app, "task-redo", "Redo", true, Some("Cmd+Shift+Z"))?,
         ])?;

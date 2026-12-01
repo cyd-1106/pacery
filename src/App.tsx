@@ -1,6 +1,6 @@
 import { useEffect, useEffectEvent, useRef, useState } from "react";
 import type { FormEvent, KeyboardEvent, MouseEvent, PointerEvent } from "react";
-import { invoke } from "@tauri-apps/api/core";
+import { invoke, isTauri } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { openUrl } from "@tauri-apps/plugin-opener";
 import { AreaNameDialog, NameDialog } from "./AreaNameDialog";
@@ -18,7 +18,7 @@ import { dateConflict, DateActions, readSchedule, ScheduleDialog } from "./Sched
 import type { DateField, Schedule, ScheduleResult, ScheduleTarget } from "./ScheduleDialog";
 import { ProjectEndDialog } from "./ProjectEndDialog";
 import type { ProjectEndTarget } from "./ProjectEndDialog";
-import { destinationKey, PointerDropPreview, TaskDragPreview, TaskMoveDialog, useTaskDrag } from "./TaskMove";
+import { destinationKey, moveChoices, PointerDropPreview, TaskDragPreview, TaskMoveDialog, useTaskDrag } from "./TaskMove";
 import type { Destination, DragPreview, MoveOption, Placement } from "./TaskMove";
 import { emptySelection, selectRow, selectionAfterRemoval, selectionAfterReplay } from "./selection";
 import { dayOffset, formatDay } from "./calendar";
@@ -73,6 +73,8 @@ type Replay = {
   projectId: string | null;
   projection: TaskProjection;
 };
+type QuickEntryUpdate = { revision: number; projection: TaskProjection; history: BusinessHistory; tags: TagCatalog };
+const quickEntryAvailable = isTauri() && /Macintosh/.test(navigator.userAgent);
 const initialBusinessHistory: BusinessHistory = { revision: 0, canUndo: false, canRedo: false };
 const viewTitle = {
   inbox: "Inbox", today: "Today", anytime: "Anytime", someday: "Someday", upcoming: "Upcoming",
@@ -152,6 +154,9 @@ function taskDestination(task: Task): Destination {
 function App() {
   const { day: today, timeZone } = useLocalCalendar();
   const [businessHistory, setBusinessHistory] = useState(initialBusinessHistory);
+  const historyVersion = useRef(initialBusinessHistory.revision);
+  const quickEntryVersion = useRef(0);
+  const quickEntryReading = useRef(false);
   const [selection, setSelection] = useState(emptySelection);
   const [tasks, setTasks] = useState<Task[]>([]);
   const [status, setStatus] = useState<LoadStatus>("loading");
@@ -281,22 +286,7 @@ function App() {
     return activeTagFilters.every((tag) => assigned?.has(tag));
   }
   const inboxCount = tasks.filter((task) => !task.standalone && task.areaId === null && task.projectId === null).length;
-  const moveOptions: MoveOption[] = [
-    { label: "Inbox", destination: { kind: "inbox" } },
-    { label: "Standalone tasks", destination: { kind: "standalone" } },
-    ...areas.map((item): MoveOption => ({ label: item.name, destination: { kind: "area", id: item.id } })),
-    ...projects.flatMap((item): MoveOption[] => {
-      const parent = areas.find((owner) => owner.id === item.areaId)?.name;
-      const path = parent ? `${parent} / ${item.title}` : item.title;
-      return [
-        { label: `${path} / Ungrouped`, destination: { kind: "project", id: item.id, headingId: null } },
-        ...headings.filter((heading) => heading.projectId === item.id).map((heading): MoveOption => ({
-          label: `${path} / ${heading.title}`,
-          destination: { kind: "project", id: item.id, headingId: heading.id },
-        })),
-      ];
-    }),
-  ];
+  const moveOptions = moveChoices(areas, projects, headings);
   const taskDrag = useTaskDrag<Task>((sources, key, placement) => {
     const option = moveOptions.find(({ destination }) => destinationKey(destination) === key);
     if (option) void moveTasks(sources, option, placement).catch((reason) => {
@@ -1081,7 +1071,9 @@ function App() {
   }
 
   function updateBusinessHistory(next: BusinessHistory) {
-    setBusinessHistory((current) => next.revision >= current.revision ? next : current);
+    if (next.revision < historyVersion.current) return;
+    historyVersion.current = next.revision;
+    setBusinessHistory(next);
   }
 
   async function openProjectEnd(action: ProjectEndTarget["action"], trigger: HTMLButtonElement) {
@@ -1120,6 +1112,59 @@ function App() {
     if (projection.projectHistory) setProjectHistory(projection.projectHistory);
     return activeTasks;
   }
+
+  function canSyncQuickEntry() {
+    return !editDraft && !lifecycleNow.current && !editingNow.current && !checklistNow.current
+      && !savingNow.current && !areaMovePending.current && !projectWritePending.current
+      && !headingWritePending.current && !containerRestorePending.current && !document.querySelector("dialog[open]");
+  }
+
+  const applyQuickEntryUpdate = useEffectEvent((update: QuickEntryUpdate, requestedView: View, epoch: number, projectsEpoch: number) => {
+    if (!canSyncQuickEntry() || requestedView !== view || activeRead.current !== epoch
+      || projectRead.current !== projectsEpoch || update.history.revision < historyVersion.current) return;
+    quickEntryVersion.current = update.revision;
+    applyTaskProjection(update.projection);
+    tagRead.current++;
+    setTagCatalog(update.tags);
+    setTagError(false);
+    updateBusinessHistory(update.history);
+  });
+
+  const syncQuickEntry = useEffectEvent(async () => {
+    if (quickEntryReading.current || !canSyncQuickEntry()) return;
+    const epoch = activeRead.current;
+    const projectsEpoch = projectRead.current;
+    quickEntryReading.current = true;
+    try {
+      const update = await invoke<QuickEntryUpdate | null>("quick_entry_updates", {
+        since: quickEntryVersion.current,
+        archive: archiveView,
+      });
+      if (update) applyQuickEntryUpdate(update, view, epoch, projectsEpoch);
+    } catch (error) {
+      console.error("Couldn’t synchronize Quick Entry.", error);
+    } finally {
+      quickEntryReading.current = false;
+    }
+  });
+
+  useEffect(() => {
+    if (!quickEntryAvailable) return;
+    let active = true;
+    const refresh = () => { if (active) void syncQuickEntry(); };
+    const listening = listen<number>("quick-entry-saved", ({ payload }) => {
+      if (payload > quickEntryVersion.current) refresh();
+    }).catch((error) => console.error("Couldn’t listen for Quick Entry saves.", error));
+    window.addEventListener("focus", refresh);
+    const poll = window.setInterval(() => { if (document.hasFocus()) refresh(); }, 2500);
+    refresh();
+    return () => {
+      active = false;
+      window.clearInterval(poll);
+      window.removeEventListener("focus", refresh);
+      void listening.then((unlisten) => unlisten?.());
+    };
+  }, []);
 
   function headingDeleted(projection: TaskProjection, historyState: BusinessHistory) {
     applyTaskProjection(projection);
@@ -1832,6 +1877,10 @@ function App() {
         <nav className="workspace-navigation" aria-label="Workspace">
           <button type="button" className="nav-item view-menu-trigger" aria-keyshortcuts="Meta+Shift+F Control+Shift+F"
             disabled={taskWriteBusy || projectWorking} onClick={(event) => openViewMenu(event.currentTarget)}>Quick Find…</button>
+          {quickEntryAvailable && <button type="button" className="nav-item view-menu-trigger"
+            onClick={() => {
+              void invoke("open_quick_entry").catch(() => setLifecycleError("Quick Entry couldn’t open. Try again."));
+            }}>Quick Entry…</button>}
           <a className="nav-item" href="#inbox" data-move-target="inbox"
             aria-current={view === "inbox" ? "page" : undefined} onClick={(event) => void navigate(event, "inbox")}>
             <span className="nav-mark" aria-hidden="true" />

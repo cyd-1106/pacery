@@ -18,6 +18,36 @@ export function destinationKey(destination: Destination) {
   }
 }
 
+export function moveChoices(
+  areas: { id: string; name: string }[],
+  projects: { id: string; title: string; areaId: string | null }[],
+  headings: { id: string; title: string; projectId: string }[],
+): MoveOption[] {
+  const names = new Map(areas.map(({ id, name }) => [id, name]));
+  const headingsByProject = new Map<string, typeof headings>();
+  for (const heading of headings) {
+    const group = headingsByProject.get(heading.projectId);
+    if (group) group.push(heading);
+    else headingsByProject.set(heading.projectId, [heading]);
+  }
+  return [
+    { label: "Inbox", destination: { kind: "inbox" } },
+    { label: "Standalone tasks", destination: { kind: "standalone" } },
+    ...areas.map((item): MoveOption => ({ label: item.name, destination: { kind: "area", id: item.id } })),
+    ...projects.flatMap((item): MoveOption[] => {
+      const parent = item.areaId && names.get(item.areaId);
+      const path = parent ? `${parent} / ${item.title}` : item.title;
+      return [
+        { label: `${path} / Ungrouped`, destination: { kind: "project", id: item.id, headingId: null } },
+        ...(headingsByProject.get(item.id) ?? []).map((heading): MoveOption => ({
+          label: `${path} / ${heading.title}`,
+          destination: { kind: "project", id: item.id, headingId: heading.id },
+        })),
+      ];
+    }),
+  ];
+}
+
 type DialogProps = {
   options: MoveOption[];
   count: number;
