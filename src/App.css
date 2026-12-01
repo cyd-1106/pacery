@@ -500,6 +500,15 @@ button:disabled {
 .task-editor label { color: var(--secondary); font-size: 14px; }
 .task-editor textarea { min-height: 84px; resize: vertical; }
 .edit-actions { display: flex; flex-wrap: wrap; gap: 8px; margin-block-start: 4px; }
+.task-editor-details { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; margin-top: 12px; }
+.task-editor-note { display: block; color: var(--secondary); margin-top: 6px; }
+.task-summary { min-height: 29px; padding: 3px 6px; color: var(--secondary); font-size: 13px; overflow-wrap: anywhere; }
+.task-read-dialog { max-height: min(80dvh, 600px); overflow: auto; overflow-wrap: anywhere; }
+.task-read-dialog h3 { margin-block-end: 5px; font-size: 16px; }
+.task-read-notes { white-space: pre-wrap; margin-block-start: 4px; }
+.task-read-dialog .note-link { display: block; max-width: 100%; }
+.task-read-dialog ul { padding-inline-start: 19px; }
+.task-read-dialog li { padding-block: 3px; }
 .task-editor-actions { margin-block-start: 16px; }
 .secondary { background: transparent; border-color: transparent; color: var(--ink); }
 .secondary:disabled { background: transparent; border-color: transparent; color: var(--secondary); }

@@ -26,6 +26,8 @@ import { emptySelection, selectRow, selectionAfterRemoval, selectionAfterReplay 
 import { dayOffset, formatDay } from "./calendar";
 import { TagDialog, tagTargetKey } from "./Tags";
 import type { TagCatalog, TagEdit, TagTarget } from "./Tags";
+import { checklistProgress, noteLinks, TaskReadPreview } from "./TaskReadPreview";
+import type { TaskContentSection } from "./TaskReadPreview";
 import { QuickFind } from "./QuickFind";
 import type { SearchHit } from "./QuickFind";
 import { QuickEntryShortcutDialog, useQuickEntryShortcut } from "./QuickEntryShortcut";
@@ -114,11 +116,6 @@ function initialView(): View {
 
 function isTextControl(target: EventTarget | null) {
   return target instanceof Element && Boolean(target.closest("input, textarea, select, [contenteditable]"));
-}
-
-function noteLinks(notes: string) {
-  const links = notes.match(/https?:\/\/[^\s<>"“”。，、；！？]+/gi) ?? [];
-  return Array.from(new Set(links.map((link) => link.replace(/[),.;!?]+$/, ""))));
 }
 
 const todaySections: { id: TodaySection; title: string }[] = [
@@ -259,6 +256,8 @@ function App() {
   const [saveError, setSaveError] = useState<"write" | "destination" | null>(null);
   const [announcement, setAnnouncement] = useState("");
   const [editDraft, setEditDraft] = useState<Task | null>(null);
+  const [readingTask, setReadingTask] = useState<{ task: Task; section?: TaskContentSection } | null>(null);
+  const readingTrigger = useRef<HTMLElement | null>(null);
   const [editError, setEditError] = useState("");
   const [editingBusy, setEditingBusy] = useState(false);
   const editorReturnFocus = useRef<string | null>(null);
@@ -1671,6 +1670,20 @@ function App() {
     focusRow(task.id);
   }
 
+  function readTaskContent(task: Task, trigger: HTMLElement | null, section?: TaskContentSection) {
+    if (document.querySelector("dialog[open]")) return;
+    readingTrigger.current = trigger;
+    setReadingTask({ task, section });
+  }
+
+  function closeTaskContent() {
+    const trigger = readingTrigger.current;
+    const id = readingTask?.task.id;
+    setReadingTask(null);
+    if (trigger?.isConnected) trigger.focus({ preventScroll: true });
+    else if (id) rowControl(id)?.focus();
+  }
+
   function openEditor(task: Task) {
     if (lifecycleNow.current || checklistNow.current || editingNow.current) return;
     setSelectedTodayProject(null);
@@ -1834,7 +1847,8 @@ function App() {
     if (event.key === "Escape" && editDraft && !editingNow.current && !checklistNow.current) {
       event.preventDefault();
       closeEditor(editDraft.id);
-    } else if (event.key === "Enter" && (event.metaKey || event.ctrlKey)) {
+    } else if (event.key === "Enter" && (event.metaKey || event.ctrlKey) &&
+        !(event.target instanceof Element && event.target.closest(".checklist"))) {
       event.preventDefault();
       void saveEdit();
     }
@@ -2044,18 +2058,22 @@ function App() {
     const secondaryNode = node && upcomingTaskDays.get(task.id) !== node.day;
     const selectionProps = selectionControl(task);
     const suffix = secondaryNode ? `-${node.day}` : "";
+    const notes = Boolean(task.notes.trim());
+    const progress = task.checklist.length ? checklistProgress(task.checklist) : "";
+    const contentSummary = [notes && t("Notes"), progress].filter(Boolean).join(" · ");
+    const showPath = !task.standalone && (view === "today" ? !groupToday :
+      view === "upcoming" || view === "tomorrow" || view === "deadlines" || view === "anytime" || view === "someday");
     return (
       <li key={task.id} data-selected={selection.ids.has(task.id)} data-move-row={task.id}
         onContextMenu={(event) => rowContextMenu(event, task)}
         data-move-title={task.title} data-move-target={view === "today" ? todayOrderDestination
           : view === "inbox" || areaId || projectId ? destinationKey(taskDestination(task)) : undefined}>
         {task.id === editDraft?.id && !secondaryNode ? (
-          <div className="task-editor">
+          <div className="task-editor" onKeyDown={editKeys}>
             <form
               className="task-fields"
               id="task-edit-form"
               onSubmit={(event) => { event.preventDefault(); void saveEdit(); }}
-              onKeyDown={editKeys}
               onCompositionStart={() => { composing.current = true; }}
               onCompositionEnd={compositionEnded}
             >
@@ -2097,18 +2115,21 @@ function App() {
               disabled={editingBusy || lifecycleBusy}
               save={(expected, next) => saveChecklist(task.id, expected, next)}
             />
-            <div className="edit-actions task-editor-actions" onKeyDown={editKeys}>
+            <div className="task-editor-details">
+              <DateActions dates={task} paused={task.paused} disabled={taskWriteBusy}
+                onOpen={(field, trigger) => openSchedule("task", task, field, trigger)} />
+              <button className="secondary" type="button" disabled={taskWriteBusy}
+                onClick={(event) => openTags("assign", event.currentTarget, [task])}>{t("Tags…")}</button>
+              {tagCatalog.tags.filter(({ id }) => membershipByTarget.get(`task:${task.id}`)?.has(id))
+                .map(({ id, name }) => <span className="tag-label" key={id}>{name}</span>)}
+            </div>
+            <small className="task-editor-note">{t("Checklist changes are saved separately.")}</small>
+            <div className="edit-actions task-editor-actions">
               <button type="submit" form="task-edit-form" disabled={editingBusy || lifecycleBusy || checklistBusy}>{t("Save changes")}</button>
               <button className="secondary" type="button" disabled={editingBusy || lifecycleBusy || checklistBusy} onClick={() => closeEditor(task.id)}>
                 {t("Discard changes")}
               </button>
               <ActionDisclosure label={t("More actions")}>
-                <DateActions dates={task} paused={task.paused} disabled={taskWriteBusy}
-                  onOpen={(field, trigger) => openSchedule("task", task, field, trigger)} />
-                <button className="secondary" type="button" disabled={taskWriteBusy}
-                  onClick={(event) => openTags("assign", event.currentTarget, [task])}>{t("Tags…")}</button>
-                {tagCatalog.tags.filter(({ id }) => membershipByTarget.get(`task:${task.id}`)?.has(id))
-                  .map(({ id, name }) => <span className="tag-label" key={id}>{name}</span>)}
                 <button className="secondary" type="button" disabled={taskWriteBusy}
                   onClick={(event) => task.paused ? void setTasksPaused([task], false, event.currentTarget)
                     : openTaskPause([task], event.currentTarget)}>{task.paused ? t("Resume task") : t("Pause task…")}</button>
@@ -2135,7 +2156,10 @@ function App() {
             }}>
               {task.title}
             </button>
-            {view === "today" && !groupToday && !task.standalone && <span className="task-source">{activeDestination(task)}</span>}
+            {showPath && <span className="task-source">{taskPath(task)}</span>}
+            {contentSummary && <button type="button" className="secondary task-summary" aria-haspopup="dialog"
+              aria-label={format("{content} for {name}", { content: contentSummary, name: task.title })}
+              onClick={(event) => readTaskContent(task, event.currentTarget)}>{contentSummary}</button>}
             {taskPaused(task) && view !== "someday" && <span className="task-status">
               {task.paused ? t("Paused") : t("Project paused")}</span>}
             {!node && task.deadline && <Deadline day={task.deadline} today={today} />}
@@ -2595,6 +2619,7 @@ function App() {
               </>
             )
           )}
+          {readingTask && <TaskReadPreview {...readingTask.task} section={readingTask.section} onClose={closeTaskContent} />}
           {viewMenuOpen && <QuickFind views={viewChoices} recentViews={recentViews} today={today}
             onCancel={closeViewMenu} onOpen={(hit) => void openFindResult(hit)} />}
           {scheduleEditor && <ScheduleDialog {...scheduleEditor} today={today} batch={Boolean(scheduleEditor.tasks)}
