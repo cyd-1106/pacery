@@ -104,22 +104,63 @@ bool pacery_prefers_chinese(void) {
 
 void pacery_restore_workspace_frame(void *reference, const char *identifier) {
     NSWindow *window = (__bridge NSWindow *)reference;
-    NSString *name = [NSString stringWithFormat:@"%s.workspace", identifier];
-    if ([window setFrameUsingName:name]) {
-        NSScreen *screen = window.screen ?: NSScreen.mainScreen;
-        if (screen != nil) {
-            NSRect frame = window.frame;
-            frame.size.width = MAX(frame.size.width, window.minSize.width);
-            frame.size.height = MAX(frame.size.height, window.minSize.height);
-            [window setFrame:[window constrainFrameRect:frame toScreen:screen] display:NO];
+    NSUserDefaults *defaults = NSUserDefaults.standardUserDefaults;
+    NSString *key = [NSString stringWithFormat:@"%s.workspace.frame", identifier];
+    NSString *saved = [defaults stringForKey:key];
+    if (saved != nil) {
+        NSRect frame = NSRectFromString(saved);
+        NSScreen *target = NSScreen.mainScreen;
+        CGFloat greatestOverlap = 0;
+        for (NSScreen *screen in NSScreen.screens) {
+            NSRect intersection = NSIntersectionRect(frame, screen.frame);
+            CGFloat overlap = intersection.size.width * intersection.size.height;
+            if (overlap > greatestOverlap) {
+                target = screen;
+                greatestOverlap = overlap;
+            }
+        }
+        if (target != nil && !NSIsEmptyRect(frame)) {
+            NSRect available = target.visibleFrame;
+            frame.size.width = MAX(window.minSize.width, MIN(frame.size.width, available.size.width));
+            frame.size.height = MAX(window.minSize.height, MIN(frame.size.height, available.size.height));
+            frame.origin.x = MAX(NSMinX(available), MIN(NSMinX(frame), NSMaxX(available) - NSWidth(frame)));
+            frame.origin.y = MAX(NSMinY(available), MIN(NSMinY(frame), NSMaxY(available) - NSHeight(frame)));
+            [window setFrame:frame display:NO];
         }
     }
-    [window setFrameAutosaveName:name];
+
+    NSNotificationCenter *center = NSNotificationCenter.defaultCenter;
+    __weak NSWindow *workspace = window;
+    __block BOOL fullscreenTransition = NO;
+    void (^saveFrame)(NSNotification *) = ^(NSNotification *notification) {
+        (void)notification;
+        NSWindow *current = workspace;
+        if (current != nil && !fullscreenTransition && !current.miniaturized
+            && !(current.styleMask & NSWindowStyleMaskFullScreen)) {
+            [defaults setObject:NSStringFromRect(current.frame) forKey:key];
+        }
+    };
+    [center addObserverForName:NSWindowDidMoveNotification object:window queue:nil usingBlock:saveFrame];
+    [center addObserverForName:NSWindowDidResizeNotification object:window queue:nil usingBlock:saveFrame];
+    NSArray<NSNotificationName> *start = @[NSWindowWillEnterFullScreenNotification, NSWindowWillExitFullScreenNotification];
+    for (NSNotificationName name in start) {
+        [center addObserverForName:name object:window queue:nil usingBlock:^(NSNotification *notification) {
+            (void)notification;
+            fullscreenTransition = YES;
+        }];
+    }
+    NSArray<NSNotificationName> *end = @[NSWindowDidEnterFullScreenNotification, NSWindowDidExitFullScreenNotification];
+    for (NSNotificationName name in end) {
+        [center addObserverForName:name object:window queue:nil usingBlock:^(NSNotification *notification) {
+            fullscreenTransition = NO;
+            saveFrame(notification);
+        }];
+    }
 }
 
 void pacery_configure_entry_window(void *reference) {
     NSWindow *window = (__bridge NSWindow *)reference;
-    window.collectionBehavior |= NSWindowCollectionBehaviorCanJoinAllSpaces
+    window.collectionBehavior |= NSWindowCollectionBehaviorMoveToActiveSpace
         | NSWindowCollectionBehaviorFullScreenAuxiliary;
     if (@available(macOS 13.0, *)) {
         window.collectionBehavior |= NSWindowCollectionBehaviorCanJoinAllApplications;
