@@ -443,6 +443,8 @@ button:disabled {
   overflow-wrap: anywhere;
 }
 
+.task-list li.virtual-task-gap { min-height: 0; border: 0; pointer-events: none; }
+
 .task-list > li[data-selected="true"] {
   background: var(--selection);
   box-shadow: inset 2px 0 var(--focus);

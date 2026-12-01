@@ -45,7 +45,7 @@
     await wait(() => find(".workspace-navigation"), "workspace");
     const inbox = find('a[href="#inbox"]');
     if (inbox.getAttribute("aria-current") !== "page") inbox.click();
-    await wait(() => find("#edit-bench-0") || (config.count === 0 && find("#task-title")), "Inbox");
+    await wait(() => find(".task-list .task-title") || (config.count === 0 && find("#task-title")), "Inbox");
     await frame();
     await report({ phase: "ready" });
     if (config.count === 0 || config.coldOnly) return;
@@ -55,8 +55,15 @@
     const search = [];
     const queries = ["planning", "Planning 0001", "复核", "复核 0002", "Planning 00", "复核 00"];
     const list = find(".task-list");
+    const page = find(".page");
     for (let i = 0; i < 66; i++) {
-      const title = find(`#edit-bench-${i}`);
+      const id = `#edit-bench-${i}`;
+      if (!find(id)) {
+        // Fixture rows are ordered newest first. Scroll near the older sample
+        // before timing the same click and edit that a user would perform.
+        page.scrollTop = page.scrollHeight - page.clientHeight - Math.max(0, i - 8) * 46;
+      }
+      const title = await wait(() => find(id), id);
       const selected = untilMutation(list, () => title.closest("li").dataset.selected === "true");
       const selectStart = performance.now();
       title.click();
@@ -88,7 +95,6 @@
     key(query, "Escape");
     await wait(() => !find("dialog[open]"), "Quick Find to close");
 
-    const page = find(".page");
     const intervals = [];
     let previous = await frame();
     for (let index = 1; index <= 180; index++) {

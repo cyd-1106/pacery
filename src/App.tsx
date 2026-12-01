@@ -37,6 +37,7 @@ import { applyDayOrder, byDeadline, historyByDay, isAnytime, startsTomorrow, ste
 import type { TodaySection, UpcomingNode } from "./dateViews";
 import { useLocalCalendar } from "./useLocalCalendar";
 import { AppearanceControl } from "./appearance";
+import { VirtualTaskList } from "./VirtualTaskList";
 import "./App.css";
 
 type Task = Schedule & {
@@ -112,6 +113,7 @@ function isBuiltIn(view: string): view is keyof typeof viewTitle {
 }
 
 const lastViewKey = "pacery.lastView";
+const denseTaskListSize = 160;
 
 function readExpandedAreas(): Set<string> {
   try {
@@ -1708,7 +1710,9 @@ function App() {
   }
 
   function focusRow(id: string) {
-    (rowControl(id) ?? document.getElementById("edit-title"))?.focus();
+    const control = rowControl(id) ?? document.getElementById("edit-title");
+    if (control) control.focus();
+    else if (activeView) setFindFocus({ view, id: `edit-${id}` });
   }
 
   function focusAfterRemoval(removed: ReadonlySet<string>, alwaysFocusRow = false) {
@@ -2310,6 +2314,16 @@ function App() {
         )}
       </li>
     );
+  }
+
+  function taskList(records: Task[], labels: { "aria-label"?: string; "aria-labelledby"?: string }) {
+    if (records.length < denseTaskListSize) {
+      return <ul {...labels} className="task-list">{records.map((task) => renderActiveTask(task))}</ul>;
+    }
+    const pendingRow = findFocus?.view === view && findFocus.id.startsWith("edit-") ? findFocus.id.slice(5) : null;
+    const focusedRow = document.activeElement?.closest<HTMLElement>("[data-move-row]")?.dataset.moveRow;
+    return <VirtualTaskList {...labels} items={records} pinnedIds={[activeRow, editDraft?.id, pendingRow, focusedRow]}
+      render={renderActiveTask} />;
   }
 
   const commands = selectionCommands();
@@ -3020,7 +3034,7 @@ function App() {
                       </ActionDisclosure>}
                     </div>
                     {members.length > 0
-                      ? <ul className="task-list" aria-labelledby={labelId}>{members.map((task) => renderActiveTask(task))}</ul>
+                      ? taskList(members, { "aria-labelledby": labelId })
                       : <p className="heading-empty">{t("No tasks")}</p>}
                   </section>;
                 })}
@@ -3038,9 +3052,7 @@ function App() {
               ) : (
                 <section className="capture-list" aria-label={t("Tasks")}>
                   {area && <h2 id="area-direct-tasks" tabIndex={-1}>{t("Tasks")} <span className="task-count">{visibleTasks.length}</span></h2>}
-                  <ul className="task-list" aria-label={format("{name} tasks", { name: pageTitle })}>
-                    {visibleTasks.map((task) => renderActiveTask(task))}
-                  </ul>
+                  {taskList(visibleTasks, { "aria-label": format("{name} tasks", { name: pageTitle }) })}
                 </section>
               )}
             </>
