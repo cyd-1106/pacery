@@ -27,6 +27,8 @@ import { TagDialog, tagTargetKey } from "./Tags";
 import type { TagCatalog, TagEdit, TagTarget } from "./Tags";
 import { QuickFind } from "./QuickFind";
 import type { SearchHit } from "./QuickFind";
+import { QuickEntryShortcutDialog, useQuickEntryShortcut } from "./QuickEntryShortcut";
+import type { ShortcutStatus } from "./QuickEntryShortcut";
 import { applyDayOrder, byDeadline, historyByDay, isAnytime, startsTomorrow, stepSelection, todaySection, upcomingNodes } from "./dateViews";
 import type { TodaySection, UpcomingNode } from "./dateViews";
 import { useLocalCalendar } from "./useLocalCalendar";
@@ -193,6 +195,9 @@ function App() {
   const [tasks, setTasks] = useState<Task[]>([]);
   const [status, setStatus] = useState<LoadStatus>("loading");
   const [view, setView] = useState(initialView);
+  const [quickEntryShortcut, setQuickEntryShortcut] = useQuickEntryShortcut(quickEntryAvailable);
+  const [shortcutSettings, setShortcutSettings] = useState<"workspace" | "capture" | null>(null);
+  const shortcutSettingsTrigger = useRef<HTMLButtonElement | null>(null);
   const [compactNavOpen, setCompactNavOpen] = useState(false);
   const compactNav = useRef<HTMLDivElement>(null);
   const compactNavToggle = useRef<HTMLButtonElement>(null);
@@ -367,6 +372,41 @@ function App() {
   useEffect(() => {
     restoreArchiveView();
   }, []);
+
+  useEffect(() => {
+    if (!quickEntryAvailable) return;
+    let active = true;
+    const listening = listen("quick-entry-shortcut-settings", () => {
+      if (active) {
+        shortcutSettingsTrigger.current = null;
+        setShortcutSettings("capture");
+      }
+    }, { target: { kind: "WebviewWindow", label: "main" } }).catch((error) => {
+      console.error(t("Couldn’t open the shortcut settings."), error);
+    });
+    return () => {
+      active = false;
+      void listening.then((unlisten) => unlisten?.());
+    };
+  }, []);
+
+  function openShortcutSettings(trigger: HTMLButtonElement) {
+    shortcutSettingsTrigger.current = trigger;
+    setShortcutSettings("workspace");
+  }
+
+  function closeShortcutSettings(status?: ShortcutStatus) {
+    if (status) setQuickEntryShortcut(status);
+    const resumeCapture = shortcutSettings === "capture";
+    setShortcutSettings(null);
+    requestAnimationFrame(() => {
+      const trigger = shortcutSettingsTrigger.current;
+      (trigger?.isConnected ? trigger : document.getElementById("workspace-settings-title"))?.focus();
+      if (resumeCapture) {
+        void invoke("open_quick_entry").catch(() => setLifecycleError(t("Quick Entry couldn’t open. Try again.")));
+      }
+    });
+  }
 
   useEffect(() => {
     if (view !== "today") return;
@@ -1998,6 +2038,12 @@ function App() {
               onClick={() => {
                 void invoke("open_quick_entry").catch(() => setLifecycleError(t("Quick Entry couldn’t open. Try again.")));
               }}><span className="add-mark" aria-hidden="true" />{t("Quick Entry…")}</button>}
+            {quickEntryShortcut && !quickEntryShortcut.registered && <div className="shortcut-conflict sidebar-conflict">
+              <p role="status">{format("“{keys}” is unavailable.", { keys: quickEntryShortcut.accelerator })}</p>
+              <button className="nav-item" type="button" onClick={(event) => openShortcutSettings(event.currentTarget)}>
+                {t("Change Quick Entry Shortcut…")}
+              </button>
+            </div>}
           </div>
           <nav className="workspace-navigation" aria-label={t("Workspace")}>
             <a className="nav-item" href="#inbox" data-move-target="inbox"
@@ -2069,9 +2115,11 @@ function App() {
             </a>
           </nav>
           <details className="workspace-settings">
-            <summary className="nav-item">{t("Workspace settings")}</summary>
+            <summary className="nav-item" id="workspace-settings-title">{t("Workspace settings")}</summary>
             <button id="manage-tags" className="nav-item" type="button" disabled={taskWriteBusy}
               onClick={(event) => openTags("manage", event.currentTarget)}>{t("Manage Tags…")}</button>
+            {quickEntryAvailable && <button className="nav-item" type="button" id="quick-entry-shortcut-settings"
+              onClick={(event) => openShortcutSettings(event.currentTarget)}>{t("Quick Entry Shortcut…")}</button>}
             <DataTools restoreBlocked={taskWriteBusy || areaMoving || projectWorking || headingWorking || restoringContainer !== null || Boolean(editDraft)}
               onRestored={refreshRestoredWorkspace} />
             <AppearanceControl />
@@ -2081,6 +2129,7 @@ function App() {
 
       <main className="page">
         <div className="content">
+          {shortcutSettings && <QuickEntryShortcutDialog onClose={closeShortcutSettings} />}
           <header className="page-heading">
             <div className="page-title">
               <h1 id={view} tabIndex={-1}>{pageTitle}</h1>

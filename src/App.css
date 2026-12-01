@@ -790,9 +790,10 @@ dialog p.error { color: var(--danger); }
   max-width: 100%;
 }
 
-.entry-shortcut {
-  margin-inline-start: auto;
-}
+.shortcut-conflict { font-size: 13px; overflow-wrap: anywhere; }
+.shortcut-conflict p { margin-block: 0 6px; }
+.sidebar-conflict { padding-inline: 10px; color: var(--sidebar-ink); }
+.sidebar .sidebar-conflict button { padding-inline: 0; text-decoration: underline; }
 
 .entry-options {
   padding-top: 0.5rem;

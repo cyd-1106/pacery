@@ -174,15 +174,18 @@ fn show(app: &AppHandle) -> tauri::Result<()> {
     let store = app.state::<State>();
     let mut session = store.session.lock().expect("Quick Entry session");
     let first_open = session.is_none();
+    let was_hidden = !window.is_visible()?;
     if first_open {
         let previous = NSWorkspace::sharedWorkspace().frontmostApplication();
         // The Tauri window owns the NSWindow. The observer only keeps a weak reference.
         unsafe { pacery_focus_entry_on_activation(window.ns_window()?) };
         window.show()?;
         *session = Some(Session { previous });
+    } else if was_hidden {
+        window.show()?;
     }
     window.set_focus()?;
-    if first_open {
+    if first_open || was_hidden {
         window.emit_to(WINDOW, "quick-entry-shown", ())?;
     }
     Ok(())
@@ -239,6 +242,25 @@ pub(crate) fn check_window(window: &WebviewWindow) -> Result<(), String> {
 #[tauri::command]
 pub(crate) fn open_quick_entry(app: AppHandle) -> Result<(), String> {
     open(&app).map_err(|_| "Quick Entry couldn’t open.".into())
+}
+
+#[tauri::command]
+pub(crate) fn open_quick_entry_shortcut_settings(window: WebviewWindow) -> Result<(), String> {
+    check_window(&window)?;
+    let error = "Couldn’t open the shortcut settings.";
+    let app = window.app_handle();
+    window.hide().map_err(|_| error)?;
+    let result = crate::desktop::show_workspace(app).and_then(|()| {
+        app.emit_to(
+            tauri::EventTarget::webview_window("main"),
+            "quick-entry-shortcut-settings",
+            (),
+        )
+    });
+    if result.is_err() {
+        let _ = show(app);
+    }
+    result.map_err(|_| error.into())
 }
 
 #[tauri::command]

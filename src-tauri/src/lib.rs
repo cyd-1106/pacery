@@ -63,6 +63,8 @@ pub fn run() {
             #[cfg(target_os = "macos")]
             quick_entry::open_quick_entry,
             #[cfg(target_os = "macos")]
+            quick_entry::open_quick_entry_shortcut_settings,
+            #[cfg(target_os = "macos")]
             quick_entry::finish_quick_entry,
             #[cfg(target_os = "macos")]
             quick_entry::quick_entry_shortcut,

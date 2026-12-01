@@ -1,6 +1,6 @@
 import { format, localizeMessage, t } from "./locale";
 import { useEffect, useEffectEvent, useRef, useState } from "react";
-import type { FormEvent, KeyboardEvent } from "react";
+import type { KeyboardEvent } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import type { Area } from "./AreaNameDialog";
@@ -12,71 +12,11 @@ import type { Tag } from "./Tags";
 import { destinationKey, moveChoices } from "./TaskMove";
 import type { MoveOption } from "./TaskMove";
 import { useLocalCalendar } from "./useLocalCalendar";
+import { useQuickEntryShortcut } from "./QuickEntryShortcut";
 
 type Options = { areas: Area[]; projects: Project[]; headings: Heading[]; tags: Tag[] };
-type ShortcutStatus = { accelerator: string; registered: boolean };
 const noDates: Schedule = { startDate: null, deadline: null, tonightDate: null };
 const inbox: MoveOption = { label: t("Inbox"), destination: { kind: "inbox" } };
-const defaultShortcut = "Control+Shift+Space";
-
-function ShortcutDialog({ onClose }: { onClose: () => void }) {
-  const dialog = useRef<HTMLDialogElement>(null);
-  const pending = useRef(false);
-  const [status, setStatus] = useState<ShortcutStatus | null>(null);
-  const [shortcut, setShortcut] = useState("");
-  const [error, setError] = useState("");
-  const [busy, setBusy] = useState(false);
-  useEffect(() => {
-    if (!dialog.current?.open) dialog.current?.showModal();
-    let active = true;
-    void invoke<ShortcutStatus>("quick_entry_shortcut").then((result) => {
-      if (active) {
-        setStatus(result);
-        setShortcut(result.accelerator);
-      }
-    }).catch(() => {
-      if (active) setError(t("Couldn’t read the shortcut settings."));
-    });
-    return () => { active = false; };
-  }, []);
-
-  async function save(event: FormEvent<HTMLFormElement>) {
-    event.preventDefault();
-    if (pending.current || !shortcut.trim()) return;
-    pending.current = true;
-    setBusy(true);
-    setError("");
-    try {
-      await invoke("change_quick_entry_shortcut", { accelerator: shortcut });
-      onClose();
-    } catch (reason) {
-      setError(typeof reason === "string" ? localizeMessage(reason) : t("Couldn’t change the shortcut."));
-    } finally {
-      pending.current = false;
-      setBusy(false);
-    }
-  }
-
-  return <dialog ref={dialog} aria-labelledby="quick-entry-shortcut-title" onCancel={(event) => {
-    event.preventDefault();
-    if (!pending.current) onClose();
-  }}>
-    <h2 id="quick-entry-shortcut-title">{t("Quick Entry Shortcut")}</h2>
-    {status && !status.registered && <p role="status">{format("“{keys}” is unavailable. Open Quick Entry from the File menu or choose a different shortcut.", { keys: status.accelerator })}</p>}
-    <form className="area-name-form" onSubmit={(event) => void save(event)}>
-      <label htmlFor="entry-accelerator">{t("Global shortcut")}</label>
-      <input id="entry-accelerator" value={shortcut} autoFocus autoComplete="off" spellCheck={false} disabled={busy}
-        placeholder={defaultShortcut} aria-describedby="shortcut-format" onChange={(event) => setShortcut(event.target.value)} />
-      <small id="shortcut-format">{t("Use + between keys, as in Control+Shift+Space. Use a letter, number, Space, or F1–F12 as the final key.")}</small>
-      {error && <p role="alert" className="error">{error}</p>}
-      <div className="edit-actions">
-        <button className="secondary" type="button" disabled={busy} onClick={() => setShortcut(defaultShortcut)}>{t("Use default")}</button>
-        <button className="secondary" type="button" disabled={busy} onClick={onClose}>{t("Cancel")}</button>
-        <button type="submit" disabled={busy || !shortcut.trim()}>{t("Save shortcut")}</button>
-      </div>
-    </form>
-  </dialog>;
-}
 
 export default function QuickEntry() {
   const { day: today } = useLocalCalendar();
@@ -91,14 +31,14 @@ export default function QuickEntry() {
   const [notesOpen, setNotesOpen] = useState(false);
   const [optionsOpen, setOptionsOpen] = useState(false);
   const [schedule, setSchedule] = useState<DateField | null>(null);
-  const [shortcutOpen, setShortcutOpen] = useState(false);
+  const [shortcutStatus] = useQuickEntryShortcut();
+  const [shortcutError, setShortcutError] = useState(false);
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
   const pending = useRef(false);
   const captureRequest = useRef<{ id: string; signature: string } | null>(null);
   const titleInput = useRef<HTMLInputElement>(null);
   const notesInput = useRef<HTMLTextAreaElement>(null);
-  const shortcutTrigger = useRef<HTMLButtonElement>(null);
   const dateTrigger = useRef<HTMLButtonElement | null>(null);
   const composing = useRef(false);
   const compositionEnded = useRef(-Infinity);
@@ -131,8 +71,8 @@ export default function QuickEntry() {
     setDestinationQuery("");
     setDates(noDates);
     setTagIds([]);
-    setShortcutOpen(false);
     setSchedule(null);
+    setShortcutError(false);
     setError("");
     captureRequest.current = null;
     composing.current = false;
@@ -229,8 +169,6 @@ export default function QuickEntry() {
             setOptionsOpen(!optionsOpen);
             if (!optionsOpen) void loadOptions();
           }}>{destination.destination.kind === "inbox" ? t("Options") : destination.label}</button>
-        <button className="secondary entry-shortcut" type="button" ref={shortcutTrigger}
-          disabled={busy} onClick={() => setShortcutOpen(true)}>{t("Shortcut…")}</button>
       </div>
       <div id="entry-notes-area" hidden={!notesOpen}>
         <label htmlFor="entry-notes">{t("Notes")}</label>
@@ -278,6 +216,14 @@ export default function QuickEntry() {
           </ul>
         </fieldset>}
       </fieldset>
+      {shortcutStatus && !shortcutStatus.registered && <div className="shortcut-conflict">
+        <p role="status">{format("“{keys}” is unavailable.", { keys: shortcutStatus.accelerator })}</p>
+        <button className="secondary" type="button" disabled={busy} onClick={() => {
+          setShortcutError(false);
+          void invoke("open_quick_entry_shortcut_settings").catch(() => setShortcutError(true));
+        }}>{t("Change Quick Entry Shortcut…")}</button>
+        {shortcutError && <p className="error" role="alert">{t("Couldn’t open the shortcut settings.")}</p>}
+      </div>}
       {error && <p className="error" role="alert">{error} {t("Your draft is still here.")}</p>}
       <div className="edit-actions entry-submit">
         <button className="secondary" type="button" disabled={busy} onClick={() => void finish(false)}>{t("Cancel")}</button>
@@ -292,9 +238,5 @@ export default function QuickEntry() {
         setSchedule(null);
         requestAnimationFrame(() => dateTrigger.current?.focus());
       }} />}
-    {shortcutOpen && <ShortcutDialog onClose={() => {
-      setShortcutOpen(false);
-      requestAnimationFrame(() => shortcutTrigger.current?.focus());
-    }} />}
   </main>;
 }
