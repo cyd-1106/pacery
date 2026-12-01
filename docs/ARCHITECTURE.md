@@ -9,7 +9,9 @@ Tauri 2 承载原生窗口与菜单，React、TypeScript 和 Vite 构成主窗�
 | [App.tsx](../src/App.tsx) | 工作区导航和任务操作，保留草稿、选择和焦点，按 IPC 确认结果更新界面。 |
 | [dateViews.ts](../src/dateViews.ts) | 从本地日、可用性和保存的日期推导 Today、Upcoming、Anytime、Someday 与日志分组。 |
 | [selection.ts](../src/selection.ts)、[Checklist.tsx](../src/Checklist.tsx) | 列表锚点与选区、检查项编辑及独立撤销。 |
-| [lib.rs](../src-tauri/src/lib.rs)、[inbox.rs](../src-tauri/src/inbox.rs) | 注册 Tauri 命令与原生菜单。把储存操作交给阻塞线程池，串行访问连接。 |
+| [lib.rs](../src-tauri/src/lib.rs)、[inbox.rs](../src-tauri/src/inbox.rs) | 注册 Tauri 命令。把储存操作交给阻塞线程池，串行访问连接。 |
+| [desktop.rs](../src-tauri/src/desktop.rs)、[macos_quick_entry.m](../src-tauri/src/macos_quick_entry.m) | 管理 macOS 菜单、当前窗口的内容缩放、主窗框架恢复和启动故障提示。 |
+| [appearance.tsx](../src/appearance.tsx)、[locale.ts](../src/locale.ts) | 同步窗口外观偏好，按系统首选语言加载简中或英文界面，日期仍使用系统地区格式。 |
 | [persistence.rs](../src-tauri/src/persistence.rs) | 随应用构建的 SQLite、WAL、外键、事务迁移及库标识与版本检查。 |
 | [areas.rs](../src-tauri/src/areas.rs) | Area 创建、改名、稳定顺序和侧栏读取。 |
 | [projects.rs](../src-tauri/src/projects.rs) | Project 创建、编辑、组内顺序和跨 Area 移动。 |
@@ -26,6 +28,8 @@ Tauri 2 承载原生窗口与菜单，React、TypeScript 和 Vite 构成主窗�
 | [backup.rs](../src-tauri/src/backup.rs) | 创建 SQLite 一致快照，校验并暂存预览数据，按表恢复记录。 |
 
 ### 写入与恢复
+
+- 旧 Pacery 工作区升级前，在写入保留锁下用另一只读连接制作 SQLite 一致副本，包含已提交到 WAL 的记录。升级前副本 `pacery.v<旧版本>.sqlite3` 位于资料库目录，封存为单文件后同步到磁盘。副本发布失败会终止升级。迁移事务失败会回滚主库的表结构、内容和版本号。
 
 - 捕获由请求 UUID 去重，写失败保留草稿。单行和批量状态操作共用 `change_tasks`，按稳定 ID 去重，以 `BEGIN IMMEDIATE` 提交。任一条失败则整批回滚。
 - 任务状态区分待办、完成和取消。结束时间及移入废纸篓时间用 UTC。软删除保留原记录和顺序。永久删除前校验已确认的 ID 及移入废纸篓时间。保留不含任务内容的 ID 防止迟到的捕获重试重新创建已清除任务。
@@ -48,8 +52,21 @@ Tauri 2 承载原生窗口与菜单，React、TypeScript 和 Vite 构成主窗�
 - **容器与排序**。任务归属为个人容器或有效的项目与可选 Heading。持久层约束 Heading 与父项目一致。手工位置按独立整数顺序键与 ID 排序。间隔耗尽时在同一事务中重排。
 - **日期与投影**。开始与截止为本地日历日 `YYYY-MM-DD`。完成、取消和修改事件有确定时间点。窗口聚焦、可见性变化和定时检查会刷新本地日和时区。视图从保存的记录重新计算，同一对象的多个节点共用 ID。
 - **跨窗口**。Quick Entry 和主窗共享串行储存连接。Quick Entry 由稳定请求 UUID 去重，任务、日期和标签一起提交，成功后才清空并隐藏窗口。新捕获推进录入版本并通知主窗。主窗也在回焦时检查版本，遗漏通知时读取同一版本的任务、项目、标签和撤销状态快照。主窗正在编辑、写入或显示模态窗口时延后接收，版本过期时重读。
-- **原生录入**。macOS 的全局快捷键独占注册。更换时先注册新键并持久化，再释放旧键。File 菜单和工作区侧栏可直接打开同一窗口。窗口保存或取消后尝试重新激活唤出前的应用，由其恢复原编辑控件。
+- **原生录入**。macOS 的全局快捷键独占注册。更换时先注册新键并持久化，再释放旧键。File 菜单和工作区侧栏可直接打开同一窗口。AppKit 将录入窗口放到活动 Space，主窗隐藏时仍可录入。窗口保存或取消后尝试重新激活唤出前的应用，由其恢复原编辑控件。
 - **搜索**。名称范围包括活跃任务、项目、领域、Heading、标签与内置视图。全量范围加入 Notes、Checklist 与 Logbook。已删除及不能导航的归档内容不进入搜索。库中候选按 Unicode 规范化后的名称匹配，匹配优先级依次为完全、开头、连续片段和内容。搜索每次读取当前数据，无独立索引需要迁移或同步。首批最多显示 40 条。
 - **性能与诊断**。以真实发行配置测量后再选大列表和搜索方案。虚拟化需要保留活动行、编辑行及拖拽源。诊断测量使用临时资料目录，与发布的用户路径隔离。迁移、备份及性能门槛见[产品需求](PRODUCT_REQUIREMENTS.md#5-技术与发布验收)。
+
+## 发布候选与回滚
+
+macOS Release 从项目根目录运行以下命令。对外发行使用 Developer ID Application，并通过 Tauri 的 Apple 公证配置提供认证。内部验收可用 `APPLE_SIGNING_IDENTITY=-` 构建临时签名包。挂载磁盘映像前用 `hdiutil verify` 检查，并在复制 App 后运行 `codesign --verify --deep --strict`。正式发行还要验证公证票据和 Gatekeeper。
+
+```sh
+./node_modules/.bin/tauri build --bundles app,dmg --ci -- --locked
+shasum -a 256 /path/to/Pacery_0.1.0_aarch64.dmg
+```
+
+升级演练使用隔离资料目录。回滚前退出所有 Pacery 窗口，整体保留当前资料目录（包括 SQLite 的 WAL 和 SHM），在另一个空目录中用升级前副本作为 `pacery.sqlite3` 启动原版本。核对稳定 ID、内容和版本号后再切换使用。用户可通过应用内「预览备份」恢复独立的 `.pacery-backup` 快照。升级快照和应用内备份有各自的文件标识和恢复入口。
+
+`python3 tests/macos/release-benchmark.py` 使用独立应用标识、构建目录和临时资料库。脚本生成三档 Inbox 夹具，并记录前台进程的 RSS 和样本期间新出现的 WebKit 服务进程 RSS 估算。基准与故障注入代码留在测试环境。
 
 旧版原型和当前验证缺项见[项目台账](PROJECT_LEDGER.md#m0-需求与基线)。
