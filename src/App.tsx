@@ -58,7 +58,7 @@ function standaloneCapture(day: string | null): CaptureTarget {
   return { destination: { kind: "standalone" }, day, label: t("Standalone tasks") };
 }
 type UpcomingRow = TodayRow & UpcomingNode;
-type ScheduleOptions = { initialStart?: string; moveStart?: boolean };
+type ScheduleOptions = { initialStart?: string; moveStart?: boolean; switchField?: boolean };
 type UpcomingDragSource = { id: string; row: UpcomingRow; field: DateField; trigger: HTMLButtonElement };
 type LoadStatus = "loading" | "ready" | "error";
 type ArchiveView = "logbook" | "trash";
@@ -364,7 +364,7 @@ function App() {
   const captureHeading = captureTarget.destination.kind === "project" && captureTarget.destination.id === projectId
     ? captureTarget.destination.headingId : undefined;
   const captureVisible = status === "ready" &&
-    ((activeView && view !== "someday" && !shortcutView) || captureRequested || !!captureDraft);
+    ((activeView && view !== "someday" && view !== "today" && !shortcutView) || captureRequested || !!captureDraft);
   const taskDrag = useTaskDrag<Task>((sources, key, placement) => {
     if (key === todayOrderDestination && placement) {
       void reorderDayByDrop(sources, placement);
@@ -1979,6 +1979,9 @@ function App() {
     const available = selectedTasks.filter((item) => !item.paused);
     const paused = selectedTasks.filter((item) => item.paused);
     return [
+      ...(view === "today" && selectedTask ? [command("schedule", t("Schedule…"),
+        (trigger) => openSchedule("task", selectedTask, selectedTask.paused ? "deadline" : "startDate", trigger,
+          { switchField: !selectedTask.paused }), dateBusy)] : []),
       ...(selectedTask ? [command("edit", t("Edit task"), () => openEditor(selectedTask))] : []),
       command("complete", t("Complete selected"), (trigger) => void changeLifecycle(selectedTasks, "complete", trigger)),
       command("move", t("Move…"), (trigger) => void openTaskMove(selectedTasks, trigger),
@@ -2132,6 +2135,7 @@ function App() {
             }}>
               {task.title}
             </button>
+            {view === "today" && !groupToday && !task.standalone && <span className="task-source">{activeDestination(task)}</span>}
             {taskPaused(task) && view !== "someday" && <span className="task-status">
               {task.paused ? t("Paused") : t("Project paused")}</span>}
             {!node && task.deadline && <Deadline day={task.deadline} today={today} />}
@@ -2145,6 +2149,7 @@ function App() {
   const commands = selectionCommands();
   const orderButtons = todayControls();
   const primaryKeys = activeView ? [selectedTask ? "edit" : "complete", "move"] : ["restore", "remove", "project"];
+  if (view === "today" && selectedTask) primaryKeys.push("schedule");
   const primaryCommands = primaryKeys.flatMap((key) => commands.find((command) => command.key === key) ?? []);
 
 
@@ -2337,7 +2342,7 @@ function App() {
             {view === "inbox" && status === "ready" && activeTagFilters.length > 0 && <span className="tag-label" role="status">
               {visibleTasks.length === 1 ? t("1 matching task") : format("{count} matching tasks", { count: visibleTasks.length })}
             </span>}
-            {!!projects.length && !project && <button type="button" className="secondary" disabled={taskWriteBusy}
+            {view === "all-projects" && !!projects.length && <button type="button" className="secondary" disabled={taskWriteBusy}
               onClick={(event) => openTags("assign", event.currentTarget)}>{t("Tag projects…")}</button>}
           </div>}
           {projectArea && <a className="project-parent" href={`#area:${projectArea.id}`}
@@ -2435,7 +2440,14 @@ function App() {
             <div className="capture-controls">
               <input id="task-title" ref={input} value={title} readOnly={saving}
                 aria-describedby={captureTargetMissing ? "capture-destination capture-destination-error" : "capture-destination"}
-                onKeyDown={guardComposition}
+                onKeyDown={(event) => {
+                  if (guardComposition(event)) return;
+                  if (event.key === "Escape" && view === "today" && !title.trim() && !savingNow.current) {
+                    event.preventDefault();
+                    setCaptureRequested(false);
+                    setFindFocus({ view, id: "today-new-task" });
+                  }
+                }}
                 onCompositionStart={() => { composing.current = true; }}
                 onCompositionEnd={compositionEnded}
                 onChange={(event) => updateCaptureTitle(event.target.value)}
@@ -2620,7 +2632,9 @@ function App() {
             <>
               {view === "today" ? (
                 <>
-                  <div className="date-view-actions">
+                  <div className="date-view-actions today-view-actions">
+                    {!captureVisible && <button id="today-new-task" className="secondary" type="button"
+                      aria-keyshortcuts={shortcut("N")} onClick={focusCaptureInput}>{t("New task")}</button>}
                     <label><input type="checkbox" checked={groupToday} onChange={(event) => {
                       setSelection(emptySelection);
                       setSelectedTodayProject(null);

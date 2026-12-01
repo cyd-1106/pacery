@@ -31,8 +31,8 @@ export function DateActions({ dates, paused, disabled, onOpen }: {
   </div>;
 }
 
-export function ScheduleDialog({ target, field, initialStart, moveStart, batch, today, onSave, onClose }: {
-  target: ScheduleTarget; field: DateField; initialStart?: string; moveStart?: boolean; batch?: boolean; today: string;
+export function ScheduleDialog({ target, field, initialStart, moveStart, batch, switchField, today, onSave, onClose }: {
+  target: ScheduleTarget; field: DateField; initialStart?: string; moveStart?: boolean; batch?: boolean; switchField?: boolean; today: string;
   onSave: (expected: Schedule, dates: Schedule) => Promise<ScheduleResult>;
   onClose: () => void;
 }) {
@@ -95,6 +95,13 @@ export function ScheduleDialog({ target, field, initialStart, moveStart, batch, 
     <h2 id="schedule-title">{selectedField === "startDate" ? t("Plan start") : t("Set deadline")}</h2>
     <p>{target.title}</p>
     <form className="area-name-form" onSubmit={(event) => void save(event)}>
+      {switchField && <div className="date-actions" role="group" aria-label={t("Schedule")}>
+        <button className="secondary" type="button" aria-pressed={selectedField === "startDate"} disabled={saving}
+          onClick={() => setSelectedField("startDate")}>{t("Plan start")}</button>
+        <button className="secondary" type="button" aria-pressed={selectedField === "deadline"} disabled={saving}
+          onClick={() => setSelectedField("deadline")}>{t("Set deadline")}</button>
+      </div>}
+      {batch && <small>{t("Only start dates change. Existing deadlines are kept.")}</small>}
       <label htmlFor="schedule-date">{selectedField === "startDate" ? t("Start date") : t("Deadline")}</label>
       <input ref={dateInput} id="schedule-date" type="date" min="0001-01-01" max="9999-12-31"
         value={draft[selectedField] ?? ""} readOnly={saving}

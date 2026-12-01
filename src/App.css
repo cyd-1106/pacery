@@ -456,6 +456,8 @@ button:disabled {
 
 .task-row { display: flex; align-items: center; gap: 4px 8px; padding-inline: 4px 8px; }
 .task-row .task-title { flex: 1 1 0; min-width: 0; }
+.task-source { flex: 0 1 auto; min-width: 0; max-width: 38%; color: var(--secondary); font-size: 0.8rem; overflow-wrap: anywhere; }
+.today-view-actions button { min-height: 34px; padding: 5px 10px; }
 
 .complete-task {
   display: grid;
