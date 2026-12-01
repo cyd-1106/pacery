@@ -596,6 +596,8 @@ dialog {
   box-shadow: 0 12px 48px rgb(0 0 0 / 18%);
 }
 
+.keyboard-shortcuts { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 6px 10px; }
+.keyboard-shortcuts dd { margin: 0; white-space: nowrap; }
 dialog::backdrop { background: rgb(0 0 0 / 48%); }
 dialog h2 { margin: 0; font: 25px/1.25 Georgia, "Songti SC", serif; }
 dialog p { color: var(--secondary); }

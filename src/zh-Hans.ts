@@ -42,6 +42,8 @@ export const chinese = {
   "{subject} canceled and moved to Logbook.": "{subject}已取消并移入日志。",
   "Originally in {name}": "原位置为{name}",
   "Original location is unavailable": "原位置已不可用",
+  "Keyboard shortcuts": "键盘快捷键",
+  "Complete or restore tasks": "完成或恢复任务",
   "1 matching task": "匹配 1 项任务",
   "1 task": "1 个任务",
   "Actions": "操作",

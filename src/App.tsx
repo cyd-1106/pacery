@@ -80,6 +80,8 @@ type ResolvedSearchHit = SearchHit & { task?: Task };
 type FindFocus ={ view: View; id: string; detail?: { taskId: string; section: TaskContentSection } };
 type PurgeTarget = { id: string; trashedAt: string };
 type HistoryDirection = "undo" | "redo";
+type WorkspaceMenuAction = "workspace-new" | "workspace-find" | "workspace-go" | "workspace-help" |
+  "workspace-complete" | "workspace-move" | "workspace-trash";
 type BusinessHistory = { revision: number; canUndo: boolean; canRedo: boolean };
 type TaskWrite<T> = { value: T; history: BusinessHistory };
 type TaskWriteWithProjects<T> = TaskWrite<T> & { projects: Project[] };
@@ -216,6 +218,10 @@ function App() {
   const tagTrigger = useRef<HTMLElement | null>(null);
   const tagRead = useRef(0);
   const [viewMenuOpen, setViewMenuOpen] = useState(false);
+  const [viewMenuOnly, setViewMenuOnly] = useState(false);
+  const [keyboardHelpOpen, setKeyboardHelpOpen] = useState(false);
+  const keyboardHelp = useRef<HTMLDialogElement>(null);
+  const keyboardHelpTrigger = useRef<HTMLElement | null>(null);
   const viewMenuTrigger = useRef<HTMLElement | null>(null);
   const [recentViews, setRecentViews] = useState<string[]>([]);
   const [findFocus, setFindFocus] = useState<FindFocus | null>(null);
@@ -575,9 +581,54 @@ function App() {
       // The macOS menu owns this shortcut, so ask WebKit to use its editing history.
       document.execCommand(direction);
     } else if (!document.querySelector("dialog[open]")) {
-      void replayHistory(direction);
+      routeTaskHistory(direction, document.activeElement);
     }
   });
+
+  function routeTaskHistory(direction: HistoryDirection, target: EventTarget | null) {
+    const checklist = target instanceof Element && target.closest(".checklist");
+    if (checklist) checklist.dispatchEvent(new CustomEvent("pacery-checklist-history", { detail: direction }));
+    else void replayHistory(direction);
+  }
+
+  const onWorkspaceMenu = useEffectEvent((action: WorkspaceMenuAction) => {
+    if (composing.current || document.querySelector("dialog[open]")) return;
+    const control = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+    if (action === "workspace-new") focusCaptureInput();
+    if (action === "workspace-find" || action === "workspace-go") openViewMenu(control, action === "workspace-go");
+    if (action === "workspace-help") {
+      keyboardHelpTrigger.current = control;
+      setKeyboardHelpOpen(true);
+    }
+    if (!selectedTasks.length || taskWriteBusy || editDraft) return;
+    if (action === "workspace-move") void openTaskMove(selectedTasks, control);
+    const trigger = control instanceof HTMLButtonElement ? control : undefined;
+    if (action === "workspace-complete") {
+      void changeLifecycle(selectedTasks, activeView ? "complete" : view === "logbook" ? "restore" : "restoreFromTrash", trigger);
+    }
+    if (action === "workspace-trash" && view !== "trash") void changeLifecycle(selectedTasks, "trash", trigger);
+  });
+  useEffect(() => {
+    if (!quickEntryAvailable) return;
+    let active = true;
+    const listening = listen<WorkspaceMenuAction>("workspace-menu", ({ payload }) => {
+      if (active) onWorkspaceMenu(payload);
+    }, { target: { kind: "WebviewWindow", label: "main" } });
+    return () => {
+      active = false;
+      void listening.then((unlisten) => unlisten()).catch(() => {});
+    };
+  }, []);
+
+  useLayoutEffect(() => {
+    if (keyboardHelpOpen && !keyboardHelp.current?.open) keyboardHelp.current?.showModal();
+  }, [keyboardHelpOpen]);
+
+  function closeKeyboardHelp() {
+    keyboardHelp.current?.close();
+    setKeyboardHelpOpen(false);
+    keyboardHelpTrigger.current?.focus();
+  }
 
   useEffect(() => {
     let active = true;
@@ -1303,6 +1354,15 @@ function App() {
   const activeRow = visibleIds.find((id) => id !== editDraft?.id && id === selection.active)
     ?? visibleIds.find((id) => id !== editDraft?.id);
   const taskWriteBusy = lifecycleBusy || editingBusy || checklistBusy || saving;
+  const menuHasSelection = Boolean(selectedTasks.length && !taskWriteBusy && !editDraft);
+  const menuCanMove = menuHasSelection && activeView && !projectWorking && !areaMoving && !headingWorking;
+  const menuCanTrash = menuHasSelection && view !== "trash";
+  useEffect(() => {
+    if (quickEntryAvailable) {
+      void invoke("set_workspace_menu_actions", { complete: menuHasSelection, moveTasks: menuCanMove, trash: menuCanTrash })
+        .catch(() => {});
+    }
+  }, [menuHasSelection, menuCanMove, menuCanTrash]);
   const historyAvailable = !isContainerArchive && !editDraft && !purgeTargets && (activeView ? status : historyStatus) === "ready";
   const showSelectionDock = !editDraft && (activeView ? Boolean(selectedTasks.length || showSelectedProject)
     : Boolean(archiveView && historyStatus === "ready" && selectedTasks.length));
@@ -1595,9 +1655,10 @@ function App() {
     }
   }
 
-  function openViewMenu(trigger: HTMLElement | null) {
+  function openViewMenu(trigger: HTMLElement | null, viewsOnly = false) {
     if (taskWriteBusy || projectWorking || areaMoving || headingWorking || restoringContainer || document.querySelector("dialog[open]")) return;
     viewMenuTrigger.current = trigger;
+    setViewMenuOnly(viewsOnly);
     setViewMenuOpen(true);
   }
 
@@ -1712,10 +1773,10 @@ function App() {
       composing.current || performance.now() - compositionEndAt.current < 35 ||
       isTextControl(event.target) ||
       document.querySelector("dialog[open]") ||
-      !historyAvailable
+      (!historyAvailable && !(event.target instanceof Element && event.target.closest(".checklist")))
     ) return;
     event.preventDefault();
-    if (!event.repeat) void replayHistory(event.shiftKey ? "redo" : "undo");
+    if (!event.repeat) routeTaskHistory(event.shiftKey ? "redo" : "undo", event.target);
   }
 
   function rowControl(id: string) {
@@ -2835,8 +2896,23 @@ function App() {
             )
           )}
           {readingTask && <TaskReadPreview {...readingTask.task} section={readingTask.section} onClose={closeTaskContent} />}
-          {viewMenuOpen && <QuickFind views={viewChoices} recentViews={recentViews} today={today}
+          {viewMenuOpen && <QuickFind views={viewChoices} recentViews={recentViews} today={today} viewsOnly={viewMenuOnly}
             onCancel={closeViewMenu} onOpen={openFindResult} />}
+          {keyboardHelpOpen && <dialog ref={keyboardHelp} aria-labelledby="keyboard-help-title"
+            onCancel={(event) => { event.preventDefault(); closeKeyboardHelp(); }}>
+            <h2 id="keyboard-help-title">{t("Keyboard shortcuts")}</h2>
+            <dl className="keyboard-shortcuts">
+              <dt>{t("New task")}</dt><dd>⌘N</dd>
+              <dt>{t("Quick Find")}</dt><dd>⇧⌘F</dd>
+              <dt>{t("Selected task actions")}</dt><dd>⇧F10</dd>
+              <dt>{t("Move…")}</dt><dd>⇧⌘M</dd>
+              <dt>{t("Complete or restore tasks")}</dt><dd>⌘K</dd>
+              <dt>{t("Move to Trash")}</dt><dd>⌘⌫</dd>
+              <dt>{t("Undo")} / {t("Redo")}</dt><dd>⌘Z / ⇧⌘Z</dd>
+              <dt>{t("Back to search origin")}</dt><dd>⌥←</dd>
+            </dl>
+            <button className="secondary" type="button" onClick={closeKeyboardHelp}>{t("Close")}</button>
+          </dialog>}
           {scheduleEditor && <ScheduleDialog {...scheduleEditor} today={today} batch={Boolean(scheduleEditor.tasks)}
             onSave={(expected, dates) => saveSchedule(scheduleEditor.target, expected, dates, scheduleEditor.tasks)} onClose={closeSchedule} />}
           {pauseTargets && <dialog ref={pauseTaskDialog} aria-labelledby="task-pause-title" aria-describedby="task-pause-description"

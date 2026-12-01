@@ -58,10 +58,51 @@ fn focused_window(app: &AppHandle) -> Option<WebviewWindow> {
         .find(|window| window.is_focused().unwrap_or(false))
 }
 
+#[tauri::command]
+pub(crate) fn set_workspace_menu_actions(
+    app: AppHandle,
+    complete: bool,
+    move_tasks: bool,
+    trash: bool,
+) -> Result<(), String> {
+    let Some(menu) = app.menu() else {
+        return Ok(());
+    };
+    let update = || -> tauri::Result<()> {
+        for entry in menu.items()? {
+            if let MenuItemKind::Submenu(submenu) = entry {
+                for entry in submenu.items()? {
+                    if let MenuItemKind::MenuItem(item) = entry {
+                        let enabled = match item.id().as_ref() {
+                            "workspace-complete" => complete,
+                            "workspace-move" => move_tasks,
+                            "workspace-trash" => trash,
+                            _ => continue,
+                        };
+                        item.set_enabled(enabled)?;
+                    }
+                }
+            }
+        }
+        Ok(())
+    };
+    update().map_err(|error| error.to_string())
+}
+
 pub(crate) fn menu_event(app: &AppHandle, event: tauri::menu::MenuEvent) {
     let result = match event.id().as_ref() {
         "quick-entry-open" => crate::quick_entry::open(app),
         "show-workspace" => show_workspace(app),
+        id @ ("workspace-new" | "workspace-find" | "workspace-go" | "workspace-help"
+        | "workspace-complete" | "workspace-move" | "workspace-trash") => focused_window(app)
+            .filter(|window| window.label() == "main")
+            .map_or(Ok(()), |window| {
+                window.emit_to(
+                    tauri::EventTarget::webview_window(window.label()),
+                    "workspace-menu",
+                    id,
+                )
+            }),
         direction @ ("task-undo" | "task-redo") => focused_window(app).map_or(Ok(()), |window| {
             window.emit_to(
                 tauri::EventTarget::webview_window(window.label()),
@@ -99,6 +140,13 @@ pub(crate) fn menu(app: &AppHandle) -> tauri::Result<Menu<Wry>> {
                 submenu.prepend_items(&[
                     &MenuItem::with_id(
                         app,
+                        "workspace-new",
+                        localized("New Task", "新建任务"),
+                        true,
+                        Some("Cmd+N"),
+                    )?,
+                    &MenuItem::with_id(
+                        app,
                         "quick-entry-open",
                         localized("Quick Entry…", "快速录入…"),
                         true,
@@ -134,6 +182,28 @@ pub(crate) fn menu(app: &AppHandle) -> tauri::Result<Menu<Wry>> {
                         true,
                         Some("Cmd+Shift+Z"),
                     )?,
+                    &PredefinedMenuItem::separator(app)?,
+                    &MenuItem::with_id(
+                        app,
+                        "workspace-complete",
+                        localized("Complete or Restore Tasks", "完成或恢复任务"),
+                        false,
+                        None::<&str>,
+                    )?,
+                    &MenuItem::with_id(
+                        app,
+                        "workspace-move",
+                        localized("Move Tasks…", "移动任务…"),
+                        false,
+                        None::<&str>,
+                    )?,
+                    &MenuItem::with_id(
+                        app,
+                        "workspace-trash",
+                        localized("Move Tasks to Trash", "将任务移到废纸篓"),
+                        false,
+                        None::<&str>,
+                    )?,
                 ])?;
                 submenu.set_text(localized("Edit", "编辑"))?;
             }
@@ -148,11 +218,36 @@ pub(crate) fn menu(app: &AppHandle) -> tauri::Result<Menu<Wry>> {
                         (percent == 100).then_some("Cmd+0"),
                     )?)?;
                 }
-                submenu.prepend(&zoom)?;
+                submenu.prepend_items(&[
+                    &MenuItem::with_id(
+                        app,
+                        "workspace-find",
+                        localized("Quick Find…", "快速查找…"),
+                        true,
+                        Some("Cmd+Shift+F"),
+                    )?,
+                    &MenuItem::with_id(
+                        app,
+                        "workspace-go",
+                        localized("Go to View…", "前往视图…"),
+                        true,
+                        None::<&str>,
+                    )?,
+                    &zoom,
+                ])?;
                 submenu.set_text(localized("View", "显示"))?;
             }
             "Window" => submenu.set_text(localized("Window", "窗口"))?,
-            "Help" => submenu.set_text(localized("Help", "帮助"))?,
+            "Help" => {
+                submenu.prepend(&MenuItem::with_id(
+                    app,
+                    "workspace-help",
+                    localized("Keyboard Shortcuts…", "键盘快捷键…"),
+                    true,
+                    None::<&str>,
+                )?)?;
+                submenu.set_text(localized("Help", "帮助"))?;
+            }
             _ => {}
         }
     }

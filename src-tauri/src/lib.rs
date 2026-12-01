@@ -61,6 +61,8 @@ pub fn run() {
         })
         .invoke_handler(tauri::generate_handler![
             #[cfg(target_os = "macos")]
+            desktop::set_workspace_menu_actions,
+            #[cfg(target_os = "macos")]
             quick_entry::open_quick_entry,
             #[cfg(target_os = "macos")]
             quick_entry::open_quick_entry_shortcut_settings,

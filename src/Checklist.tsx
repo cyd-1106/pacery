@@ -1,5 +1,5 @@
 import { format, t } from "./locale";
-import { useRef, useState } from "react";
+import { useEffect, useEffectEvent, useRef, useState } from "react";
 import type { FormEvent, KeyboardEvent } from "react";
 import { ActionDisclosure, closeActionDisclosure } from "./ActionDisclosure";
 
@@ -21,6 +21,7 @@ export function Checklist({ taskId, items, history, disabled, save }: Props) {
   const [editing, setEditing] = useState<ChecklistItem | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState(false);
+  const checklist = useRef<HTMLDetailsElement>(null);
   const pending = useRef(false);
   const pendingItem = useRef<ChecklistItem | null>(null);
   const composing = useRef(false);
@@ -108,8 +109,21 @@ export function Checklist({ taskId, items, history, disabled, save }: Props) {
   const unavailable = disabled || busy;
   const previous = versions.undo[versions.undo.length - 1];
   const following = versions.redo[versions.redo.length - 1];
+  const onHistory = useEffectEvent((direction: "undo" | "redo") => {
+    if (editing) return;
+    const next = direction === "undo" ? previous : following;
+    if (next) void apply(next, direction);
+  });
+
+  useEffect(() => {
+    const control = checklist.current;
+    const receive = (event: Event) => onHistory((event as CustomEvent<"undo" | "redo">).detail);
+    control?.addEventListener("pacery-checklist-history", receive);
+    return () => control?.removeEventListener("pacery-checklist-history", receive);
+  }, []);
+
   return (
-    <details className="checklist">
+    <details className="checklist" ref={checklist}>
       <summary>{t("Checklist")}{items.length > 0 ? ` · ${items.filter((item) => item.done).length}/${items.length}` : ""}</summary>
       {items.length > 0 && (
         <ol className="checklist-items">
