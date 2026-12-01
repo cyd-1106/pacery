@@ -6,10 +6,11 @@ import { listen } from "@tauri-apps/api/event";
 import type { Area } from "./AreaNameDialog";
 import type { Heading } from "./HeadingDeleteDialog";
 import type { Project } from "./ProjectDialog";
+import { formatDay } from "./calendar";
 import { DateActions, ScheduleDialog } from "./ScheduleDialog";
 import type { DateField, Schedule } from "./ScheduleDialog";
 import type { Tag } from "./Tags";
-import { destinationKey, moveChoices } from "./TaskMove";
+import { DestinationPicker, destinationKey, moveChoices, rememberDestination } from "./TaskMove";
 import type { MoveOption } from "./TaskMove";
 import { useLocalCalendar } from "./useLocalCalendar";
 import { useQuickEntryShortcut } from "./QuickEntryShortcut";
@@ -23,7 +24,9 @@ export default function QuickEntry() {
   const [title, setTitle] = useState("");
   const [notes, setNotes] = useState("");
   const [destination, setDestination] = useState(inbox);
-  const [destinationQuery, setDestinationQuery] = useState("");
+  const [pickingDestination, setPickingDestination] = useState(false);
+  const destinationTrigger = useRef<HTMLButtonElement>(null);
+  const optionsTrigger = useRef<HTMLButtonElement>(null);
   const [dates, setDates] = useState(noDates);
   const [tagIds, setTagIds] = useState<string[]>([]);
   const [options, setOptions] = useState<Options | null>(null);
@@ -44,10 +47,16 @@ export default function QuickEntry() {
   const compositionEnded = useRef(-Infinity);
   const reads = useRef(0);
   const destinationKeyValue = destinationKey(destination.destination);
-  const choices = optionsOpen && options ? moveChoices(options.areas, options.projects, options.headings) : [inbox];
-  const needle = destinationQuery.trim().normalize("NFKC").toLowerCase();
-  const filtered = choices.filter(({ label, destination }) => destinationKey(destination) === destinationKeyValue
-    || label.normalize("NFKC").toLowerCase().includes(needle));
+  const choices = options ? moveChoices(options.areas, options.projects, options.headings) : [inbox];
+  const chosenDestination = choices.find(({ destination }) => destinationKey(destination) === destinationKeyValue);
+  const destinationMissing = !!options && !chosenDestination;
+  const review = [
+    chosenDestination?.label ?? destination.label,
+    dates.startDate && format("Start {date}", { date: formatDay(dates.startDate) }),
+    dates.deadline && format("Due {date}", { date: formatDay(dates.deadline) }),
+    dates.tonightDate === today && t("Tonight"),
+    tagIds.length > 0 && format("{count} tags", { count: tagIds.length }),
+  ].filter(Boolean).join(" · ");
   const availableTags = new Set(options?.tags.map(({ id }) => id));
   const missingTags = options ? tagIds.filter((id) => !availableTags.has(id)) : [];
 
@@ -68,7 +77,7 @@ export default function QuickEntry() {
     setNotesOpen(false);
     setOptionsOpen(false);
     setDestination(inbox);
-    setDestinationQuery("");
+    setPickingDestination(false);
     setDates(noDates);
     setTagIds([]);
     setSchedule(null);
@@ -81,7 +90,7 @@ export default function QuickEntry() {
 
   async function finish(save: boolean) {
     if (pending.current || composing.current || performance.now() - compositionEnded.current < 35
-      || (save && !title.trim())) return;
+      || (save && (!title.trim() || destinationMissing))) return;
     pending.current = true;
     setBusy(true);
     setError("");
@@ -93,12 +102,13 @@ export default function QuickEntry() {
           captureRequest.current = { id: crypto.randomUUID(), signature };
         }
         await invoke("save_quick_entry", { draft: { requestId: captureRequest.current.id, ...fields } });
+        rememberDestination(destination.destination);
       }
       await invoke("finish_quick_entry");
       clear();
     } catch (reason) {
       setError(typeof reason === "string" ? localizeMessage(reason) : t("Quick Entry couldn’t finish."));
-      if (optionsOpen) void loadOptions();
+      void loadOptions();
     } finally {
       pending.current = false;
       setBusy(false);
@@ -141,11 +151,20 @@ export default function QuickEntry() {
     }
     if (event.key === "Escape") {
       event.preventDefault();
-      void finish(false);
+      if (pickingDestination) closePicker();
+      else if (optionsOpen) {
+        setOptionsOpen(false);
+        optionsTrigger.current?.focus();
+      } else void finish(false);
     } else if (event.key === "Enter" && (event.metaKey || event.ctrlKey)) {
       event.preventDefault();
       void finish(true);
     }
+  }
+
+  function closePicker() {
+    setPickingDestination(false);
+    destinationTrigger.current?.focus();
   }
 
   return <main className="quick-entry" aria-label={t("Quick Entry")} onKeyDown={keys}
@@ -155,6 +174,7 @@ export default function QuickEntry() {
       event.preventDefault();
       void finish(true);
     }}>
+      <div className="entry-fields">
       <label className="entry-title-label" htmlFor="entry-title">{t("New task")}</label>
       <input id="entry-title" ref={titleInput} autoFocus required autoComplete="off" value={title} readOnly={busy}
         placeholder={t("What needs doing?")} onChange={(event) => setTitle(event.target.value)} />
@@ -164,11 +184,12 @@ export default function QuickEntry() {
             setNotesOpen(!notesOpen);
             if (!notesOpen) requestAnimationFrame(() => notesInput.current?.focus());
           }}>{t("Notes")}</button>
-        <button className="secondary" type="button" disabled={busy} aria-expanded={optionsOpen} aria-controls="entry-options"
-          onClick={() => {
+        <button className="secondary" type="button" disabled={busy} ref={optionsTrigger}
+          aria-expanded={optionsOpen} aria-controls="entry-options" onClick={() => {
             setOptionsOpen(!optionsOpen);
             if (!optionsOpen) void loadOptions();
-          }}>{destination.destination.kind === "inbox" ? t("Options") : destination.label}</button>
+            else setPickingDestination(false);
+          }}>{t("Options")}</button>
       </div>
       <div id="entry-notes-area" hidden={!notesOpen}>
         <label htmlFor="entry-notes">{t("Notes")}</label>
@@ -177,25 +198,14 @@ export default function QuickEntry() {
       </div>
       <fieldset id="entry-options" className="tag-fields entry-options" hidden={!optionsOpen} disabled={busy}>
         <legend>{t("Capture options")}</legend>
-        <label>{t("Find destination")}
-          <input autoComplete="off" value={destinationQuery} onChange={(event) => setDestinationQuery(event.target.value)}
-            onKeyDown={(event) => {
-              if (event.key === "Enter" && !event.metaKey && !event.ctrlKey && !event.nativeEvent.isComposing) {
-                event.preventDefault();
-                document.getElementById("entry-destination")?.focus();
-              }
-            }} />
-        </label>
-        <label>{t("Destination")}
-          <select id="entry-destination" value={destinationKeyValue} onChange={(event) => {
-            const choice = filtered.find(({ destination }) => destinationKey(destination) === event.target.value);
-            if (choice) setDestination(choice);
-          }}>
-            {!filtered.some(({ destination }) => destinationKey(destination) === destinationKeyValue)
-              && <option value={destinationKeyValue}>{destination.label} {t("(unavailable)")}</option>}
-            {filtered.map((option) => <option key={destinationKey(option.destination)} value={destinationKey(option.destination)}>{option.label}</option>)}
-          </select>
-        </label>
+        <button ref={destinationTrigger} className="secondary" type="button" disabled={busy}
+          aria-expanded={pickingDestination} onClick={() => setPickingDestination((open) => !open)}>{t("Change destination…")}</button>
+        {pickingDestination && <DestinationPicker id="entry-destination-query" options={choices}
+          selected={destinationKeyValue} disabled={busy} onCancel={closePicker} onChoose={(option) => {
+            setDestination(option);
+            setError("");
+            closePicker();
+          }} />}
         {optionError && <p className="error" role="alert">{t("Destinations and tags couldn’t load.")} <button type="button"
           className="secondary" onClick={() => void loadOptions()}>{t("Try again")}</button></p>}
         <DateActions dates={dates} disabled={busy} onOpen={(field, trigger) => {
@@ -225,11 +235,21 @@ export default function QuickEntry() {
         {shortcutError && <p className="error" role="alert">{t("Couldn’t open the shortcut settings.")}</p>}
       </div>}
       {error && <p className="error" role="alert">{error} {t("Your draft is still here.")}</p>}
+      {destinationMissing && <div className="capture-destination-error">
+        <p className="error" role="alert">{t("This capture destination is unavailable.")}</p>
+        <button className="secondary" type="button" onClick={() => { setDestination(inbox); setError(""); }}>
+          {t("Use Inbox")}
+        </button>
+      </div>}
+      </div>
+      <div className="entry-footer">
+      <p className="destination-summary" id="entry-save-to" title={review}>{format("Save to {name}", { name: review })}</p>
       <div className="edit-actions entry-submit">
         <button className="secondary" type="button" disabled={busy} onClick={() => void finish(false)}>{t("Cancel")}</button>
-        <button type="submit" disabled={busy || !title.trim()} aria-keyshortcuts="Meta+Enter Control+Enter">
+        <button type="submit" disabled={busy || !title.trim() || destinationMissing} aria-describedby="entry-save-to" aria-keyshortcuts="Meta+Enter Control+Enter">
           {busy ? t("Working…") : error ? t("Try again") : t("Add task")}
         </button>
+      </div>
       </div>
     </form>
     {schedule && <ScheduleDialog target={{ kind: "task", id: "", title: title.trim() || t("New task"), dates }}
