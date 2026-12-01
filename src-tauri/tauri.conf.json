@@ -26,6 +26,12 @@
   "bundle": {
     "active": true,
     "targets": "all",
+    "category": "Productivity",
+    "shortDescription": "A local workspace for personal task planning",
+    "macOS": {
+      "minimumSystemVersion": "14.0",
+      "bundleVersion": "1"
+    },
     "icon": [
       "icons/32x32.png",
       "icons/128x128.png",
