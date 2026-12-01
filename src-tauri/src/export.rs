@@ -11,6 +11,7 @@ use crate::areas::{self, Area};
 use crate::headings::{self, Heading};
 use crate::inbox::{self, InboxStore, Task};
 use crate::projects::{self, Project};
+use crate::today_order::{self, DayOrder};
 
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -21,6 +22,7 @@ pub(crate) struct Snapshot {
     projects: Vec<Project>,
     headings: Vec<Heading>,
     tasks: Vec<ExportTask>,
+    today_order: Vec<DayOrder>,
 }
 
 #[derive(Serialize)]
@@ -38,17 +40,18 @@ impl Snapshot {
         let areas = areas::read(&transaction, true)?;
         let projects = projects::read(&transaction, true)?;
         let headings = headings::read(&transaction, true)?;
+        let today_order = today_order::all(&transaction)?;
         let tasks = {
             let mut statement = transaction.prepare(
-                "SELECT id, title, notes, status, ended_at, trashed_at, checklist, area_id, project_id, heading_id, start_date, deadline, tonight_date, created_at, position
+                "SELECT id, title, notes, status, ended_at, trashed_at, checklist, area_id, project_id, heading_id, start_date, deadline, tonight_date, standalone, paused, created_at, position
                  FROM tasks ORDER BY coalesce(position, rowid) DESC, rowid DESC",
             )?;
             statement
                 .query_map([], |row| {
                     Ok(ExportTask {
                         task: Task::read(row)?,
-                        created_at: row.get(13)?,
-                        position: row.get(14)?,
+                        created_at: row.get(15)?,
+                        position: row.get(16)?,
                     })
                 })?
                 .collect::<rusqlite::Result<_>>()?
@@ -56,11 +59,12 @@ impl Snapshot {
         transaction.commit()?;
         Ok(Self {
             format: "pacery-export",
-            format_version: 8,
+            format_version: 9,
             areas,
             projects,
             headings,
             tasks,
+            today_order,
         })
     }
 
@@ -143,7 +147,7 @@ mod tests {
             serde_json::from_reader(std::fs::File::open(&destination).unwrap()).unwrap();
         assert_eq!(
             empty,
-            json!({ "format": "pacery-export", "formatVersion": 8, "areas": [], "projects": [], "headings": [], "tasks": [] })
+            json!({ "format": "pacery-export", "formatVersion": 9, "areas": [], "projects": [], "headings": [], "tasks": [], "todayOrder": [] })
         );
 
         connection.execute_batch(
@@ -219,6 +223,8 @@ mod tests {
                 "projectId": null,
                 "headingId": null,
                 "position": null,
+                "standalone": false,
+                "paused": false,
                 "startDate": "2028-02-29", "deadline": null, "tonightDate": "2028-02-29",
                 "endedAt": "2026-11-30T12:00:00.000Z",
                 "trashedAt": "2026-11-30T13:00:00.000Z",
@@ -237,11 +243,12 @@ mod tests {
         let directory = tempfile::tempdir().unwrap();
         let snapshot = Snapshot {
             format: "pacery-export",
-            format_version: 8,
+            format_version: 9,
             areas: Vec::new(),
             projects: Vec::new(),
             headings: Vec::new(),
             tasks: Vec::new(),
+            today_order: Vec::new(),
         };
         let destination = directory.path().join("export");
         std::fs::create_dir(&destination).unwrap();

@@ -5,6 +5,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::headings::Heading;
 use crate::schedule::Schedule;
+use crate::today_order;
 
 const LIMIT: usize = 100;
 
@@ -62,13 +63,15 @@ struct RowState {
     heading_id: Option<String>,
     position: Option<i64>,
     dates: Schedule,
+    standalone: bool,
+    paused: bool,
 }
 
 impl RowState {
     fn read(connection: &Connection, id: &str) -> rusqlite::Result<Option<Self>> {
         connection
             .query_row(
-                "SELECT rowid, created_at, title, notes, status, ended_at, trashed_at, area_id, project_id, heading_id, position, start_date, deadline, tonight_date
+                "SELECT rowid, created_at, title, notes, status, ended_at, trashed_at, area_id, project_id, heading_id, position, start_date, deadline, tonight_date, standalone, paused
                  FROM tasks WHERE id = ?1",
                 [id],
                 |row| {
@@ -85,6 +88,8 @@ impl RowState {
                         heading_id: row.get(9)?,
                         position: row.get(10)?,
                         dates: Schedule::read(row, 11)?,
+                        standalone: row.get(14)?,
+                        paused: row.get(15)?,
                     })
                 },
             )
@@ -114,7 +119,7 @@ impl Change {
                 let updated = connection.execute(
                     "UPDATE tasks SET title = ?2, notes = ?3, status = ?4, ended_at = ?5,
                         trashed_at = ?6, area_id = ?7, project_id = ?8, heading_id = ?9, position = ?10,
-                        start_date = ?11, deadline = ?12, tonight_date = ?13 WHERE id = ?1",
+                        start_date = ?11, deadline = ?12, tonight_date = ?13, standalone = ?14, paused = ?15 WHERE id = ?1",
                     params![
                         self.id,
                         row.title,
@@ -128,7 +133,9 @@ impl Change {
                         row.position,
                         row.dates.start_date,
                         row.dates.deadline,
-                        row.dates.tonight_date
+                        row.dates.tonight_date,
+                        row.standalone,
+                        row.paused
                     ],
                 )?;
                 if updated != 1 {
@@ -154,9 +161,9 @@ impl Change {
                     .as_deref()
                     .ok_or(rusqlite::Error::QueryReturnedNoRows)?;
                 let inserted = connection.execute(
-                    "INSERT INTO tasks (rowid, id, created_at, title, notes, status, ended_at, trashed_at, checklist, area_id, project_id, heading_id, position, start_date, deadline, tonight_date)
-                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16)",
-                    params![row.rowid, self.id, row.created_at, row.title, row.notes, row.status, row.ended_at, row.trashed_at, checklist, row.area_id, row.project_id, row.heading_id, row.position, row.dates.start_date, row.dates.deadline, row.dates.tonight_date],
+                    "INSERT INTO tasks (rowid, id, created_at, title, notes, status, ended_at, trashed_at, checklist, area_id, project_id, heading_id, position, start_date, deadline, tonight_date, standalone, paused)
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18)",
+                    params![row.rowid, self.id, row.created_at, row.title, row.notes, row.status, row.ended_at, row.trashed_at, checklist, row.area_id, row.project_id, row.heading_id, row.position, row.dates.start_date, row.dates.deadline, row.dates.tonight_date, row.standalone, row.paused],
                 )?;
                 if inserted != 1 {
                     return Err(rusqlite::Error::QueryReturnedNoRows);
@@ -175,6 +182,7 @@ struct Entry {
     deleted_heading: Option<Heading>,
     selection: Option<SelectionContext>,
     moved_ids: Option<Vec<String>>,
+    today: Option<TodayChange>,
 }
 
 impl Entry {
@@ -233,10 +241,31 @@ struct ProjectChange {
     after: ProjectState,
 }
 
+#[derive(Clone)]
+struct TodayChange {
+    day: String,
+    before: Vec<String>,
+    after: Vec<String>,
+}
+
+impl TodayChange {
+    fn replay(&self, connection: &Connection, direction: Direction) -> rusqlite::Result<()> {
+        let (expected, target) = match direction {
+            Direction::Undo => (&self.after, &self.before),
+            Direction::Redo => (&self.before, &self.after),
+        };
+        if today_order::read(connection, &self.day)? != *expected {
+            return Err(rusqlite::Error::QueryReturnedNoRows);
+        }
+        today_order::write(connection, &self.day, target)
+    }
+}
+
 enum RelatedChange<'a> {
     TaskInsertion(&'a [String]),
     Project(&'a str),
     HeadingDeletion(&'a str),
+    Today(&'a str),
 }
 
 impl ProjectChange {
@@ -350,6 +379,22 @@ impl TaskHistory {
         )
     }
 
+    pub(crate) fn record_today_order<T>(
+        &mut self,
+        connection: &mut Connection,
+        day: &str,
+        selection: Option<SelectionContext>,
+        apply: impl FnOnce(&Connection) -> rusqlite::Result<T>,
+    ) -> rusqlite::Result<WriteResult<T>> {
+        self.record_changes(
+            connection,
+            &[],
+            Some(RelatedChange::Today(day)),
+            selection,
+            apply,
+        )
+    }
+
     fn record_changes<T>(
         &mut self,
         connection: &mut Connection,
@@ -367,6 +412,10 @@ impl TaskHistory {
             Some(RelatedChange::HeadingDeletion(id)) => Heading::get(&transaction, id)?,
             _ => None,
         };
+        let today_before = match related {
+            Some(RelatedChange::Today(day)) => Some((day, today_order::read(&transaction, day)?)),
+            _ => None,
+        };
         let before = ids
             .iter()
             .map(|id| RowState::read(&transaction, id))
@@ -376,6 +425,16 @@ impl TaskHistory {
             let after = ProjectState::read(&transaction, id)?;
             (before != after).then(|| ProjectChange {
                 id: id.to_owned(),
+                before,
+                after,
+            })
+        } else {
+            None
+        };
+        let today = if let Some((day, before)) = today_before {
+            let after = today_order::read(&transaction, day)?;
+            (before != after).then(|| TodayChange {
+                day: day.to_owned(),
                 before,
                 after,
             })
@@ -399,12 +458,14 @@ impl TaskHistory {
             }
         }
         transaction.commit()?;
-        if !changes.is_empty() || project.is_some() || deleted_heading.is_some() {
+        if !changes.is_empty() || project.is_some() || deleted_heading.is_some() || today.is_some()
+        {
             self.entries.truncate(self.cursor);
             self.entries.push_back(Entry {
                 changes,
                 project,
                 deleted_heading,
+                today,
                 selection,
                 moved_ids: match related {
                     Some(RelatedChange::TaskInsertion(ids)) => Some(ids.to_vec()),
@@ -484,6 +545,9 @@ impl TaskHistory {
                 return Err(rusqlite::Error::QueryReturnedNoRows);
             }
             transaction.execute("DELETE FROM headings WHERE id = ?1", [&heading.id])?;
+        }
+        if let Some(today) = &entry.today {
+            today.replay(&transaction, direction)?;
         }
         let value = entry.response(read(&transaction)?);
         transaction.commit()?;

@@ -12,6 +12,7 @@ mod projects;
 mod schedule;
 mod task_history;
 mod task_move;
+mod today_order;
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
@@ -65,7 +66,10 @@ pub fn run() {
             projects::edit_project,
             projects::move_project,
             inbox::set_project_paused,
+            inbox::set_tasks_paused,
             inbox::set_schedule,
+            inbox::get_today_order,
+            inbox::reorder_today,
             inbox::preview_project_end,
             inbox::end_project,
             inbox::reopen_project,

@@ -31,3 +31,11 @@ test("Logbook honors status and recomputes local days from the same UTC timestam
   assert.deepEqual([...historyByDay(entries, "completed", "Asia/Shanghai")], [["2028-02-29", [entries[0]]]]);
   assert.deepEqual([...historyByDay(entries, "all", "America/Los_Angeles")], [["2028-02-28", entries]]);
 });
+
+test("a selected batch moves one position while preserving selected order", async () => {
+  const { applyDayOrder, stepSelection } = await import("../src/dateViews.ts");
+  const rows = ["task:a", "task:b", "project:c", "task:d"].map((key) => ({ key }));
+  const batch = new Set(["task:b", "task:d"]);
+  assert.deepEqual(stepSelection(rows, batch, "up").map(({ key }) => key), ["task:b", "task:a", "task:d", "project:c"]);
+  assert.deepEqual(applyDayOrder(rows, ["task:d", "task:b"]).map(({ key }) => key), ["task:d", "task:b", "task:a", "project:c"]);
+});

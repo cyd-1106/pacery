@@ -13,10 +13,11 @@ use crate::areas;
 use crate::headings;
 use crate::inbox::{self, InboxStore, Task};
 use crate::persistence::{
-    AREA_SCHEMA_VERSION, HEADING_SCHEMA_VERSION, PROJECT_SCHEMA_VERSION, SCHEMA_VERSION,
-    TASK_POSITION_SCHEMA_VERSION,
+    AREA_SCHEMA_VERSION, DAY_PLAN_SCHEMA_VERSION, HEADING_SCHEMA_VERSION, PROJECT_SCHEMA_VERSION,
+    SCHEMA_VERSION, TASK_POSITION_SCHEMA_VERSION,
 };
 use crate::projects;
+use crate::today_order;
 
 const BACKUP_APPLICATION_ID: i32 = 0x5041_4342;
 const EXTENSION: &str = "pacery-backup";
@@ -29,6 +30,7 @@ const FIRST_BACKUP_VERSION: i32 = 6;
 struct BackupSummary {
     file_name: String,
     inbox: usize,
+    standalone: usize,
     area_tasks: usize,
     areas: usize,
     projects: usize,
@@ -166,13 +168,19 @@ fn summarize(connection: &Connection, path: &Path) -> Result<BackupSummary, &'st
             "NULL"
         };
         let dates = crate::schedule::backup_columns(version);
+        let placement = if version >= DAY_PLAN_SCHEMA_VERSION {
+            today_order::all(connection)?;
+            "standalone, paused"
+        } else {
+            "0, 0"
+        };
         let mut tasks = connection.prepare(&format!(
-            "SELECT id, title, notes, status, ended_at, trashed_at, checklist, {area_column}, {project_column}, {heading_column}, {dates}, created_at, rowid
+            "SELECT id, title, notes, status, ended_at, trashed_at, checklist, {area_column}, {project_column}, {heading_column}, {dates}, {placement}, created_at, rowid
              FROM tasks",
         ))?;
         for task in tasks.query_map([], |row| {
-            let _: String = row.get(13)?;
-            let _: i64 = row.get(14)?;
+            let _: String = row.get(15)?;
+            let _: i64 = row.get(16)?;
             Task::read(row)
         })? {
             let task = task?;
@@ -180,6 +188,7 @@ fn summarize(connection: &Connection, path: &Path) -> Result<BackupSummary, &'st
                 ("pending" | "completed" | "canceled", true) => preview.trash += 1,
                 ("pending", false) if task.project_id.is_some() => preview.project_tasks += 1,
                 ("pending", false) if task.area_id.is_some() => preview.area_tasks += 1,
+                ("pending", false) if task.standalone => preview.standalone += 1,
                 ("pending", false) => preview.inbox += 1,
                 ("completed", false) => preview.completed += 1,
                 ("canceled", false) => preview.canceled += 1,
@@ -255,7 +264,7 @@ pub(crate) fn replace_tasks(
         .connection
         .pragma_query_value(None, "user_version", |row| row.get(0))?;
     transaction.execute_batch(
-        "DELETE FROM tasks; DELETE FROM purged_task_ids; DELETE FROM headings; DELETE FROM projects; DELETE FROM areas;",
+        "DELETE FROM today_order; DELETE FROM tasks; DELETE FROM purged_task_ids; DELETE FROM headings; DELETE FROM projects; DELETE FROM areas;",
     )?;
     let area_column = if version >= AREA_SCHEMA_VERSION {
         let mut insert = transaction.prepare(
@@ -307,15 +316,23 @@ pub(crate) fn replace_tasks(
         "NULL"
     };
     let dates = crate::schedule::backup_columns(version);
+    let placement = if version >= DAY_PLAN_SCHEMA_VERSION {
+        for plan in today_order::all(&staged.connection)? {
+            today_order::write(transaction, &plan.day, &plan.entries)?;
+        }
+        "standalone, paused"
+    } else {
+        "0, 0"
+    };
     {
         let mut read = staged.connection.prepare(&format!(
-            "SELECT rowid, id, title, created_at, notes, status, ended_at, trashed_at, checklist, {area_column}, {project_column}, {heading_column}, {position_column}, {dates}
+            "SELECT rowid, id, title, created_at, notes, status, ended_at, trashed_at, checklist, {area_column}, {project_column}, {heading_column}, {position_column}, {dates}, {placement}
              FROM tasks ORDER BY rowid",
         ))?;
         let mut rows = read.query([])?;
         let mut insert = transaction.prepare(
-            "INSERT INTO tasks (rowid, id, title, created_at, notes, status, ended_at, trashed_at, checklist, area_id, project_id, heading_id, position, start_date, deadline, tonight_date)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16)",
+            "INSERT INTO tasks (rowid, id, title, created_at, notes, status, ended_at, trashed_at, checklist, area_id, project_id, heading_id, position, start_date, deadline, tonight_date, standalone, paused)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18)",
         )?;
         while let Some(row) = rows.next()? {
             insert.execute(params![
@@ -335,6 +352,8 @@ pub(crate) fn replace_tasks(
                 row.get::<_, Option<String>>(13)?,
                 row.get::<_, Option<String>>(14)?,
                 row.get::<_, Option<String>>(15)?,
+                row.get::<_, bool>(16)?,
+                row.get::<_, bool>(17)?,
             ])?;
         }
     }
@@ -442,6 +461,9 @@ mod tests {
              DROP INDEX tasks_heading_id;
              ALTER TABLE tasks DROP COLUMN heading_id;
              ALTER TABLE tasks DROP COLUMN position;
+             ALTER TABLE tasks DROP COLUMN standalone;
+             ALTER TABLE tasks DROP COLUMN paused;
+             DROP TABLE today_order;
              DROP TABLE headings;",
             )
             .unwrap();
@@ -464,6 +486,8 @@ mod tests {
                 UPDATE tasks SET status = 'completed', ended_at = created_at WHERE id IN ('b','d');
                 UPDATE tasks SET status = 'canceled', ended_at = created_at WHERE id = 'c';
                 UPDATE tasks SET trashed_at = created_at WHERE id = 'd';
+                UPDATE tasks SET standalone = 1, paused = 1 WHERE id = 'c';
+                INSERT INTO today_order VALUES ('2028-02-29', '["task:a","project:project"]');
                 UPDATE tasks SET area_id = 'work', start_date = '2028-02-29', tonight_date = '2028-02-29' WHERE id = 'a';
                 UPDATE tasks SET project_id = 'project', heading_id = 'heading', position = -12 WHERE id = 'b';
                 INSERT INTO purged_task_ids VALUES ('purged');
@@ -522,6 +546,19 @@ mod tests {
         let transaction = restored.transaction().unwrap();
         replace_tasks(&transaction, &staged).unwrap();
         transaction.commit().unwrap();
+        assert_eq!(
+            today_order::read(&restored, "2028-02-29").unwrap(),
+            ["task:a", "project:project"]
+        );
+        assert!(
+            restored
+                .query_row(
+                    "SELECT standalone AND paused FROM tasks WHERE id = 'c'",
+                    [],
+                    |row| row.get::<_, bool>(0)
+                )
+                .unwrap()
+        );
         let dates = |table, id| {
             restored
                 .query_row(

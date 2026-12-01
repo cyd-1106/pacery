@@ -22,7 +22,7 @@ import { destinationKey, TaskDragPreview, TaskMoveDialog, useTaskDrag } from "./
 import type { Destination, MoveOption, Placement } from "./TaskMove";
 import { emptySelection, selectRow, selectionAfterRemoval, selectionAfterReplay } from "./selection";
 import { formatDay } from "./calendar";
-import { historyByDay, todaySection } from "./dateViews";
+import { applyDayOrder, historyByDay, isAnytime, stepSelection, todaySection } from "./dateViews";
 import type { TodaySection } from "./dateViews";
 import { useLocalCalendar } from "./useLocalCalendar";
 import "./App.css";
@@ -38,10 +38,14 @@ type Task = Schedule & {
   areaId: string | null;
   projectId: string | null;
   headingId: string | null;
+  standalone: boolean;
+  paused: boolean;
 };
+type TodayRow = { key: string; kind: "task"; item: Task } | { key: string; kind: "project"; item: Project };
+type CapturePlan = { startDate: string | null };
 type LoadStatus = "loading" | "ready" | "error";
 type ArchiveView = "logbook" | "trash";
-type View = "today" | "inbox" | "archive" | ArchiveView | `area:${string}` | `project:${string}`;
+type View = "today" | "anytime" | "someday" | "inbox" | "archive" | ArchiveView | `area:${string}` | `project:${string}`;
 type TaskAction = "complete" | "cancel" | "restore" | "trash" | "restoreFromTrash";
 type HistoryFilter = "completed" | "canceled" | "all";
 type PurgeTarget = { id: string; trashedAt: string };
@@ -52,7 +56,7 @@ type TaskWriteWithProjects<T> = TaskWrite<T> & { projects: Project[] };
 type SelectionContext = { view: View; ids: string[]; anchor: string | null; active: string | null };
 type ProjectLog = { id: string; title: string; status: "completed" | "canceled"; endedAt: string; canReopen: boolean };
 type TaskProjection = {
-  inbox: Task[]; areaTasks: Task[]; projectTasks: Task[]; archive: Task[] | null;
+  inbox: Task[]; standaloneTasks: Task[]; areaTasks: Task[]; projectTasks: Task[]; archive: Task[] | null;
   projects: Project[]; projectHistory: ProjectLog[] | null;
   headings: Heading[];
 };
@@ -63,7 +67,7 @@ type Replay = {
   projection: TaskProjection;
 };
 const initialBusinessHistory: BusinessHistory = { revision: 0, canUndo: false, canRedo: false };
-const viewTitle = { today: "Today", inbox: "Inbox", logbook: "Logbook", trash: "Trash", archive: "Archive" };
+const viewTitle = { today: "Today", anytime: "Anytime", someday: "Someday", inbox: "Inbox", logbook: "Logbook", trash: "Trash", archive: "Archive" };
 
 function isTextControl(target: EventTarget | null) {
   return target instanceof Element && Boolean(target.closest("input, textarea, select, [contenteditable]"));
@@ -100,7 +104,7 @@ function groupProjectTasks(tasks: Task[], headings: Heading[]) {
 function taskDestination(task: Task): Destination {
   if (task.projectId) return { kind: "project", id: task.projectId, headingId: task.headingId };
   if (task.areaId) return { kind: "area", id: task.areaId };
-  return { kind: "inbox" };
+  return { kind: task.standalone ? "standalone" : "inbox" };
 }
 
 function App() {
@@ -109,7 +113,11 @@ function App() {
   const [selection, setSelection] = useState(emptySelection);
   const [tasks, setTasks] = useState<Task[]>([]);
   const [status, setStatus] = useState<LoadStatus>("loading");
-  const [view, setView] = useState<View>("inbox");
+  const [view, setView] = useState<View>("today");
+  const [groupToday, setGroupToday] = useState(false);
+  const [todayOrder, setTodayOrder] = useState<{ day: string; entries: string[] } | null>(null);
+  const [todayOrderError, setTodayOrderError] = useState(false);
+  const [orderAttempt, setOrderAttempt] = useState(0);
   const [areas, setAreas] = useState<Area[]>([]);
   const [areaStatus, setAreaStatus] = useState<LoadStatus>("loading");
   const [areaLoadAttempt, setAreaLoadAttempt] = useState(0);
@@ -122,6 +130,8 @@ function App() {
   const [projectEditor, setProjectEditor] = useState<{ project: Project | null; defaultArea: string | null } | null>(null);
   const [projectWorking, setProjectWorking] = useState(false);
   const [projectError, setProjectError] = useState("");
+  const [pauseTargets, setPauseTargets] = useState<Task[] | null>(null);
+  const [pauseError, setPauseError] = useState("");
   const [scheduleEditor, setScheduleEditor] = useState<{ target: ScheduleTarget; field: DateField; initialStart?: string } | null>(null);
   const scheduleTrigger = useRef<HTMLElement | null>(null);
   const [headings, setHeadings] = useState<Heading[]>([]);
@@ -158,10 +168,12 @@ function App() {
   const [checklistBusy, setChecklistBusy] = useState(false);
   const input = useRef<HTMLInputElement>(null);
   const navigationFocus = useRef<string | null>(null);
+  const pauseTaskDialog = useRef<HTMLDialogElement>(null);
+  const pauseTaskTrigger = useRef<HTMLElement | null>(null);
   const pauseProjectDialog = useRef<HTMLDialogElement>(null);
   const purgeDialog = useRef<HTMLDialogElement>(null);
   const purgeTrigger = useRef<HTMLButtonElement>(null);
-  const pendingCapture = useRef<{ id: string; title: string; areaId: string | null; projectId: string | null; headingId: string | null } | null>(null);
+  const pendingCapture = useRef<{ id: string; title: string; areaId: string | null; projectId: string | null; headingId: string | null; plan: CapturePlan | null } | null>(null);
   const areaEditorTrigger = useRef<HTMLButtonElement>(null);
   const areaMovePending = useRef(false);
   const projectEditorTrigger = useRef<HTMLButtonElement>(null);
@@ -199,10 +211,11 @@ function App() {
   const projectSiblings = project ? projects.filter((item) => item.areaId === project.areaId) : [];
   const projectIndex = projectSiblings.findIndex(({ id }) => id === projectId);
   const pageTitle = project?.title ?? area?.name ?? (projectId ? "Project" : areaId ? "Area"
-    : viewTitle[archiveView ?? (isContainerArchive ? "archive" : view === "today" ? "today" : "inbox")]);
-  const inboxCount = tasks.filter((task) => task.areaId === null && task.projectId === null).length;
+    : viewTitle[archiveView ?? (isContainerArchive ? "archive" : view === "today" || view === "anytime" || view === "someday" ? view : "inbox")]);
+  const inboxCount = tasks.filter((task) => !task.standalone && task.areaId === null && task.projectId === null).length;
   const moveOptions: MoveOption[] = [
     { label: "Inbox", destination: { kind: "inbox" } },
+    { label: "Standalone tasks", destination: { kind: "standalone" } },
     ...areas.map((item): MoveOption => ({ label: item.name, destination: { kind: "area", id: item.id } })),
     ...projects.flatMap((item): MoveOption[] => {
       const parent = areas.find((owner) => owner.id === item.areaId)?.name;
@@ -223,6 +236,18 @@ function App() {
       requestAnimationFrame(() => focusRow(sources[0].id));
     });
   });
+
+  useEffect(() => {
+    if (view !== "today") return;
+    let active = true;
+    setTodayOrderError(false);
+    void invoke<string[]>("get_today_order", { day: today }).then((entries) => {
+      if (active) setTodayOrder({ day: today, entries });
+    }).catch(() => {
+      if (active) setTodayOrderError(true);
+    });
+    return () => { active = false; };
+  }, [view, today, businessHistory.revision, orderAttempt]);
 
   useEffect(() => {
     const read = ++activeRead.current;
@@ -322,6 +347,11 @@ function App() {
       (control ?? input.current ?? document.getElementById(view))?.focus();
     }
   }, [status, activeView, view]);
+
+  useEffect(() => {
+    const dialog = pauseTaskDialog.current;
+    if (dialog && !dialog.open) dialog.showModal();
+  }, [pauseTargets]);
 
   useEffect(() => {
     const dialog = purgeDialog.current;
@@ -520,16 +550,19 @@ function App() {
 
   function activeDestination(task: Task) {
     return projects.find(({ id }) => id === task.projectId)?.title
-      ?? areas.find(({ id }) => id === task.areaId)?.name ?? "Inbox";
+      ?? areas.find(({ id }) => id === task.areaId)?.name ?? (task.standalone ? "Standalone tasks" : "Inbox");
   }
 
   function taskPaused(task: Task, availableProjects = projects) {
-    return availableProjects.some((item) => item.id === task.projectId && item.paused);
+    return task.paused || availableProjects.some((item) => item.id === task.projectId && item.paused);
   }
 
   function matchesActiveView(task: Task, availableProjects = projects) {
     if (view === "today") return todaySection(task, today, taskPaused(task, availableProjects)) !== null;
-    return task.areaId === areaId && task.projectId === projectId;
+    if (view === "anytime") return isAnytime(task, today, taskPaused(task, availableProjects),
+      task.standalone || task.areaId !== null || task.projectId !== null);
+    if (view === "someday") return task.paused;
+    return task.areaId === areaId && task.projectId === projectId && !task.standalone;
   }
 
   async function openHeadingDialog(mode: "edit" | "delete", heading: Heading | "new", trigger: HTMLButtonElement) {
@@ -654,6 +687,52 @@ function App() {
     return result.value;
   }
 
+  function closeTaskPause() {
+    setPauseTargets(null);
+    requestAnimationFrame(() => {
+      const trigger = pauseTaskTrigger.current;
+      (trigger?.isConnected ? trigger : document.getElementById(view))?.focus();
+    });
+  }
+
+  async function setTasksPaused(records: Task[], paused: boolean, trigger: HTMLButtonElement | null) {
+    if (lifecycleNow.current || taskWriteBusy || projectWorking || headingWorking || restoringContainer) return;
+    if (trigger) pauseTaskTrigger.current = trigger;
+    lifecycleNow.current = true;
+    setLifecycleBusy(true);
+    setPauseError("");
+    setLifecycleError("");
+    try {
+      if (editDraft && !await saveEdit(undefined, false)) return;
+      const result = await invoke<TaskWrite<Task[]>>("set_tasks_paused", {
+        targets: records.map((item) => ({ id: item.id, expected: readSchedule(item) })),
+        paused,
+        selection: selectionContext,
+      });
+      const updated = new Map(result.value.map((item) => [item.id, item]));
+      setTasks((items) => items.map((item) => updated.get(item.id) ?? item));
+      updateBusinessHistory(result.history);
+      const removed = new Set(result.value.filter((item) => !matchesActiveView(item)).map(({ id }) => id));
+      if (removed.size > 0) setSelection((current) => selectionAfterRemoval(current, visibleIds, removed));
+      setAnnouncement(paused ? "Tasks paused." : "Tasks resumed.");
+      closeTaskPause();
+    } catch (reason) {
+      const message = typeof reason === "string" ? reason : "Couldn’t update availability. Try again.";
+      if (paused) setPauseError(message);
+      else setLifecycleError(message);
+    } finally {
+      lifecycleNow.current = false;
+      setLifecycleBusy(false);
+    }
+  }
+
+  function openTaskPause(records: Task[], trigger: HTMLButtonElement) {
+    if (taskWriteBusy || projectWorking || headingWorking || restoringContainer) return;
+    pauseTaskTrigger.current = trigger;
+    setPauseError("");
+    setPauseTargets(records);
+  }
+
   async function toggleProjectPause(confirmed = false) {
     if (!project || projectWritePending.current || lifecycleNow.current || editingNow.current
         || checklistNow.current || savingNow.current) return;
@@ -769,8 +848,26 @@ function App() {
     : new Map<string, (Task | ProjectLog)[]>();
   const activeTasksInView = activeView ? tasks.filter((task) => matchesActiveView(task)) : [];
   const projectGroups = project ? groupProjectTasks(activeTasksInView, projectHeadings) : [];
+  const orderForDay = todayOrder?.day === today ? todayOrder.entries : null;
+  const dayRows = view === "today" ? applyDayOrder<TodayRow>([
+    ...projects.filter((item) => todaySection(item, today, item.paused)).map((item): TodayRow => ({ key: `project:${item.id}`, kind: "project", item })),
+    ...activeTasksInView.map((item): TodayRow => ({ key: `task:${item.id}`, kind: "task", item })),
+  ], orderForDay ?? []) : [];
+  const dayGroups = todaySections.map(({ id, title }) => {
+    const groups = new Map<string | null, TodayRow[]>();
+    for (const row of dayRows) {
+      const paused = row.kind === "project" ? row.item.paused : taskPaused(row.item);
+      if (todaySection(row.item, today, paused) !== id) continue;
+      const owner = !groupToday ? null : row.kind === "project" ? row.item.id : row.item.projectId;
+      const group = groups.get(owner);
+      if (group) group.push(row);
+      else groups.set(owner, [row]);
+    }
+    return { id, title, groups };
+  });
   const visibleTasks = activeView ? project ? projectGroups.flatMap((group) => group.tasks)
-    : view === "today" ? todaySections.flatMap(({ id }) => activeTasksInView.filter((task) => todaySection(task, today, taskPaused(task)) === id))
+    : view === "today" ? dayGroups.flatMap(({ groups }) => Array.from(groups.values()).flat()
+      .flatMap((row) => row.kind === "task" ? [row.item] : []))
       : activeTasksInView
     : view === "trash" ? history : Array.from(historyDays.values()).flat().filter((entry): entry is Task => !("canReopen" in entry));
   const visibleIds = visibleTasks.map(({ id }) => id);
@@ -812,7 +909,7 @@ function App() {
   function applyTaskProjection(projection: TaskProjection) {
     activeRead.current++;
     headingRead.current++;
-    const activeTasks = [...projection.inbox, ...projection.areaTasks, ...projection.projectTasks];
+    const activeTasks = [...projection.inbox, ...projection.standaloneTasks, ...projection.areaTasks, ...projection.projectTasks];
     setTasks(activeTasks);
     setStatus("ready");
     applyProjects(projection.projects);
@@ -883,6 +980,7 @@ function App() {
     setBusinessHistory((current) => ({ ...current, canUndo: false, canRedo: false }));
     setSelection(emptySelection);
     setTasks([]);
+    setTodayOrder(null);
     setAreas([]);
     setAreaStatus("loading");
     setAreaLoadAttempt((attempt) => attempt + 1);
@@ -1241,11 +1339,13 @@ function App() {
       return;
     }
 
+    const plan = view === "today" ? { startDate: today } : view === "anytime" ? { startDate: null } : null;
     const previous = pendingCapture.current;
     const request =
-      previous?.title === trimmed && previous.areaId === areaId && previous.projectId === projectId && previous.headingId === headingId
+      previous?.title === trimmed && previous.areaId === areaId && previous.projectId === projectId
+        && previous.headingId === headingId && Boolean(previous.plan) === Boolean(plan)
         ? previous
-        : { id: crypto.randomUUID(), title: trimmed, areaId, projectId, headingId };
+        : { id: crypto.randomUUID(), title: trimmed, areaId, projectId, headingId, plan };
     pendingCapture.current = request;
     savingNow.current = true;
     setSaving(true);
@@ -1259,6 +1359,7 @@ function App() {
         areaId: request.areaId,
         projectId: request.projectId,
         headingId: request.headingId,
+        plan: request.plan,
         selection: selectionContext,
       });
       updateBusinessHistory(history);
@@ -1280,10 +1381,52 @@ function App() {
     }
   }
 
-  function renderActiveTask(task: Task) {
+  async function reorderDay(group: TodayRow[], selected: ReadonlySet<string>, direction: "up" | "down", trigger: HTMLButtonElement) {
+    if (lifecycleNow.current || !orderForDay || taskWriteBusy || projectWorking) return;
+    const steps = stepSelection(group, selected, direction);
+    if (steps.every((row, index) => row === group[index])) return;
+    const groupKeys = new Set(group.map(({ key }) => key));
+    const replacement = steps.map(({ key }) => key).values();
+    const entries = dayRows.map(({ key }) => groupKeys.has(key) ? replacement.next().value ?? key : key);
+    lifecycleNow.current = true;
+    setLifecycleBusy(true);
+    setLifecycleError("");
+    try {
+      const result = await invoke<TaskWrite<string[]>>("reorder_today", { day: today, expected: orderForDay, entries, selection: selectionContext });
+      setTodayOrder({ day: today, entries: result.value });
+      updateBusinessHistory(result.history);
+      setAnnouncement("Today order updated.");
+    } catch (reason) {
+      setLifecycleError(typeof reason === "string" ? reason : "Couldn’t reorder Today. Try again.");
+      setOrderAttempt((attempt) => attempt + 1);
+    } finally {
+      lifecycleNow.current = false;
+      setLifecycleBusy(false);
+      requestAnimationFrame(() => trigger.focus());
+    }
+  }
+
+  function todayControls(row: TodayRow, group: TodayRow[], index: number, selected: ReadonlySet<string>,
+    batchSteps: { up: boolean; down: boolean }) {
+    const batch = selected.has(row.key) && selected.size > 1;
+    return <div className="day-order-controls" role="group" aria-label={`Order ${row.item.title} in Today`}>
+      {(["up", "down"] as const).map((direction) => {
+        const canMove = batch ? batchSteps[direction] : direction === "up" ? index > 0 : index < group.length - 1;
+        return <button key={direction} className="secondary" type="button"
+          aria-label={`Move ${batch ? "selected tasks" : row.item.title} ${direction} in Today`}
+          aria-disabled={!orderForDay || todayOrderError || taskWriteBusy || Boolean(editDraft) || !canMove}
+          onClick={(event) => {
+            if (event.currentTarget.getAttribute("aria-disabled") !== "true")
+              void reorderDay(group, batch ? selected : new Set([row.key]), direction, event.currentTarget);
+          }}>{direction === "up" ? "↑" : "↓"}</button>;
+      })}
+    </div>;
+  }
+
+  function renderActiveTask(task: Task, controls?: React.ReactNode) {
     return (
       <li key={task.id} data-selected={selection.ids.has(task.id)} data-move-row={task.id}
-        data-move-title={task.title} data-move-target={view === "today" ? undefined : destinationKey(taskDestination(task))}>
+        data-move-title={task.title} data-move-target={view === "today" || view === "anytime" || view === "someday" ? undefined : destinationKey(taskDestination(task))}>
         {task.id === editDraft?.id ? (
           <div className="task-editor">
             <form
@@ -1332,13 +1475,16 @@ function App() {
               disabled={editingBusy || lifecycleBusy}
               save={(expected, next) => saveChecklist(task.id, expected, next)}
             />
-            <DateActions dates={task} disabled={taskWriteBusy}
+            <DateActions dates={task} paused={task.paused} disabled={taskWriteBusy}
               onOpen={(field, trigger) => openSchedule("task", task, field, trigger)} />
             <div className="edit-actions task-editor-actions" onKeyDown={editKeys}>
               <button type="submit" form="task-edit-form" disabled={editingBusy || lifecycleBusy || checklistBusy}>Save changes</button>
               <button className="secondary" type="button" disabled={editingBusy || lifecycleBusy || checklistBusy} onClick={() => closeEditor(task.id)}>
                 Discard changes
               </button>
+              <button className="secondary" type="button" disabled={taskWriteBusy}
+                onClick={(event) => task.paused ? void setTasksPaused([task], false, event.currentTarget)
+                  : openTaskPause([task], event.currentTarget)}>{task.paused ? "Resume task" : "Pause task…"}</button>
               <button className="task-cancel" type="button" disabled={editingBusy || lifecycleBusy || checklistBusy} onClick={() => void changeLifecycle([task], "cancel")}>
                 Cancel task
               </button>
@@ -1362,7 +1508,10 @@ function App() {
             }}>
               {task.title}
             </button>
+            {taskPaused(task) && view !== "someday" && <span className="task-status">
+              {task.paused ? "Paused" : "Project paused"}</span>}
             {task.deadline && <Deadline day={task.deadline} today={today} />}
+            {controls}
           </div>
         )}
       </li>
@@ -1393,6 +1542,10 @@ function App() {
           </a>
           <a className="nav-item" href="#today" aria-current={view === "today" ? "page" : undefined}
             onClick={(event) => void navigate(event, "today")}><span className="nav-mark today-mark" aria-hidden="true" />Today</a>
+          <a className="nav-item" href="#anytime" data-move-target="standalone" aria-current={view === "anytime" ? "page" : undefined}
+            onClick={(event) => void navigate(event, "anytime")}><span className="nav-mark anytime-mark" aria-hidden="true" />Anytime</a>
+          <a className="nav-item" href="#someday" aria-current={view === "someday" ? "page" : undefined}
+            onClick={(event) => void navigate(event, "someday")}><span className="nav-mark someday-mark" aria-hidden="true" />Someday</a>
           <a className="nav-item" href="#logbook" aria-current={view === "logbook" ? "page" : undefined} onClick={(event) => void navigate(event, "logbook")}>
             <span className="nav-mark logbook-mark" aria-hidden="true" />
             Logbook
@@ -1642,6 +1795,16 @@ function App() {
           )}
           {scheduleEditor && <ScheduleDialog {...scheduleEditor} today={today}
             onSave={(expected, dates) => saveSchedule(scheduleEditor.target, expected, dates)} onClose={closeSchedule} />}
+          {pauseTargets && <dialog ref={pauseTaskDialog} aria-labelledby="task-pause-title" aria-describedby="task-pause-description"
+            onCancel={(event) => { event.preventDefault(); if (!lifecycleNow.current) closeTaskPause(); }}>
+            <h2 id="task-pause-title">{pauseTargets.length === 1 ? "Pause task?" : `Pause ${pauseTargets.length} tasks?`}</h2>
+            <p id="task-pause-description">Pausing clears the start date and Tonight setting. Deadlines are kept.</p>
+            {pauseError && <p className="error" role="alert">{pauseError}</p>}
+            <div className="edit-actions">
+              <button type="button" className="secondary" autoFocus disabled={lifecycleBusy} onClick={closeTaskPause}>Cancel</button>
+              <button type="button" disabled={lifecycleBusy} onClick={() => void setTasksPaused(pauseTargets, true, null)}>Pause</button>
+            </div>
+          </dialog>}
           {purgeTargets && (
             <dialog ref={purgeDialog} aria-labelledby="purge-title" aria-describedby="purge-description" onCancel={(event) => {
               event.preventDefault();
@@ -1672,7 +1835,7 @@ function App() {
           )}
           {activeView && status === "ready" && (
             <>
-              {view !== "today" && <form className="capture" onSubmit={addTask}>
+              {view !== "someday" && <form className="capture" onSubmit={addTask}>
                 <label htmlFor="task-title">New task</label>
                 <div className="capture-controls">
                   <input
@@ -1703,26 +1866,64 @@ function App() {
               </form>}
               {view === "today" ? (
                 <>
-                  <p className="view-date"><time dateTime={today}>{formatDay(today, "full")}</time></p>
+                  <div className="date-view-actions">
+                    <p className="view-date"><time dateTime={today}>{formatDay(today, "full")}</time></p>
+                    <label><input type="checkbox" checked={groupToday} onChange={(event) => {
+                      setSelection(emptySelection);
+                      setGroupToday(event.target.checked);
+                    }} /> Group by project</label>
+                  </div>
+                  {todayOrderError && <p role="alert">Today order couldn’t load. <button type="button" className="secondary"
+                    onClick={() => setOrderAttempt((attempt) => attempt + 1)}>Try again</button></p>}
                   {projectStatus === "loading" && <p role="status">Opening projects…</p>}
-                  {projectStatus === "ready" && todaySections.map(({ id, title }) => {
-                    const members = visibleTasks.filter((task) => todaySection(task, today, taskPaused(task)) === id);
-                    const cards = projects.filter((item) => todaySection(item, today, item.paused) === id);
-                    if (!members.length && !cards.length && id !== "daytime") return null;
+                  {projectStatus === "ready" && dayGroups.map(({ id, title, groups }) => {
+                    if (groups.size === 0 && id !== "daytime") return null;
                     return <section className="date-section" key={id} aria-labelledby={`today-${id}`}>
                       <h2 id={`today-${id}`}>{title}</h2>
-                      {cards.length + members.length === 0
-                        ? <p className="empty">No tasks or projects planned for this section.</p>
-                        : <ul className="task-list" aria-labelledby={`today-${id}`}>
-                          {cards.map((item) => <li className="dated-project" key={`project:${item.id}`}>
-                            {projectLink(item, "project-link")}
-                            {item.deadline && <Deadline day={item.deadline} today={today} />}
-                          </li>)}
-                          {members.map(renderActiveTask)}
-                        </ul>}
+                      {groups.size === 0 && <p className="empty">No tasks or projects planned for this section.</p>}
+                      {Array.from(groups, ([owner, rows]) => {
+                        const project = projects.find(({ id }) => id === owner);
+                        const label = project?.title ?? (groupToday ? "Outside projects" : title);
+                        const selected = new Set(rows.filter((row) => row.kind === "task" && selection.ids.has(row.item.id)).map(({ key }) => key));
+                        const batchSteps = {
+                          up: selected.size > 1 && stepSelection(rows, selected, "up").some((item, index) => item !== rows[index]),
+                          down: selected.size > 1 && stepSelection(rows, selected, "down").some((item, index) => item !== rows[index]),
+                        };
+                        return <div key={owner ?? "outside"} className="today-group">
+                          {groupToday && <h3>{project
+                            ? <a href={`#project:${project.id}`} onClick={(event) => navigate(event, `project:${project.id}`)}>{label}</a>
+                            : label}</h3>}
+                          <ul className="task-list" aria-label={label}>
+                            {rows.map((row, index) => row.kind === "task"
+                              ? renderActiveTask(row.item, todayControls(row, rows, index, selected, batchSteps))
+                              : <li className="dated-project" key={row.key}>
+                                {projectLink(row.item, "project-link")}
+                                {row.item.deadline && <Deadline day={row.item.deadline} today={today} />}
+                                {todayControls(row, rows, index, selected, batchSteps)}
+                              </li>)}
+                          </ul>
+                        </div>;
+                      })}
                     </section>;
                   })}
                   {projectStatus === "error" && <p role="alert">Projects couldn’t open. Retry from the sidebar.</p>}
+                </>
+              ) : view === "anytime" || view === "someday" ? (
+                <>
+                  {projectStatus === "loading" && <p role="status">Opening projects…</p>}
+                  {projectStatus === "error" && <p role="alert">Projects couldn’t open. Retry from the sidebar.</p>}
+                  {projectStatus === "ready" && (() => {
+                    const cards = projects.filter((item) => view === "someday" ? item.paused : isAnytime(item, today, item.paused));
+                    if (!cards.length && !visibleTasks.length) return <p className="empty">
+                      {view === "someday" ? "No paused tasks or projects." : "No organized tasks or projects available."}</p>;
+                    return <ul className="task-list" aria-label={`${pageTitle} tasks and projects`}>
+                      {cards.map((item) => <li className="dated-project" key={`project:${item.id}`}>
+                        {projectLink(item, "project-link")}
+                        {item.deadline && <Deadline day={item.deadline} today={today} />}
+                      </li>)}
+                      {visibleTasks.map((task) => renderActiveTask(task))}
+                    </ul>;
+                  })()}
                 </>
               ) : project ? (
                 headingStatus === "ready" ? projectGroups.map(({ heading, tasks: members }, groupIndex) => {
@@ -1748,7 +1949,7 @@ function App() {
                       </div>}
                     </div>
                     {members.length > 0
-                      ? <ul className="task-list" aria-labelledby={labelId}>{members.map(renderActiveTask)}</ul>
+                      ? <ul className="task-list" aria-labelledby={labelId}>{members.map((task) => renderActiveTask(task))}</ul>
                       : <p className="heading-empty">No tasks</p>}
                   </section>;
                 }) : headingStatus === "loading" ? <p role="status">Opening headings…</p> : <div role="alert">
@@ -1771,7 +1972,7 @@ function App() {
                 </div>
               ) : (
                 <ul className="task-list" aria-label={`${pageTitle} tasks`}>
-                  {visibleTasks.map(renderActiveTask)}
+                  {visibleTasks.map((task) => renderActiveTask(task))}
                 </ul>
               )}
             </>
@@ -1796,7 +1997,7 @@ function App() {
                   Edit task
                 </button>
               )}
-              {activeView && selectedTasks.length === 1 && !editDraft && <DateActions dates={selectedTasks[0]}
+              {activeView && selectedTasks.length === 1 && !editDraft && <DateActions dates={selectedTasks[0]} paused={selectedTasks[0].paused}
                 disabled={taskWriteBusy || projectWorking}
                 onOpen={(field, trigger) => openSchedule("task", selectedTasks[0], field, trigger)} />}
               {activeView && (
@@ -1804,6 +2005,10 @@ function App() {
                   disabled={taskWriteBusy || headingWorking || projectWorking || areaMoving}
                   onClick={(event) => void openTaskMove(selectedTasks, event.currentTarget)}>Move…</button>
               )}
+              {activeView && selectedTasks.some((item) => !item.paused) && <button type="button" className="secondary" disabled={taskWriteBusy}
+                onClick={(event) => openTaskPause(selectedTasks.filter((item) => !item.paused), event.currentTarget)}>Pause…</button>}
+              {activeView && selectedTasks.some((item) => item.paused) && <button type="button" className="secondary" disabled={taskWriteBusy}
+                onClick={(event) => void setTasksPaused(selectedTasks.filter((item) => item.paused), false, event.currentTarget)}>Resume</button>}
               <button className="secondary" type="button" disabled={taskWriteBusy} onClick={(event) => {
                 const action = activeView ? "complete" : view === "logbook" ? "restore" : "restoreFromTrash";
                 void changeLifecycle(selectedTasks, action, event.currentTarget);

@@ -10,7 +10,8 @@ pub(crate) const PROJECT_LIFECYCLE_SCHEMA_VERSION: i32 = 11;
 pub(crate) const HEADING_SCHEMA_VERSION: i32 = 12;
 pub(crate) const TASK_POSITION_SCHEMA_VERSION: i32 = 13;
 pub(crate) const SCHEDULE_SCHEMA_VERSION: i32 = 14;
-pub(crate) const SCHEMA_VERSION: i32 = SCHEDULE_SCHEMA_VERSION;
+pub(crate) const DAY_PLAN_SCHEMA_VERSION: i32 = 15;
+pub(crate) const SCHEMA_VERSION: i32 = DAY_PLAN_SCHEMA_VERSION;
 
 pub(crate) fn open(path: &Path) -> Result<Connection, Box<dyn std::error::Error>> {
     let mut connection = Connection::open(path)?;
@@ -167,6 +168,18 @@ pub(crate) fn open(path: &Path) -> Result<Connection, Box<dyn std::error::Error>
             }
         }
     }
+    if version < DAY_PLAN_SCHEMA_VERSION {
+        migration.execute_batch(&format!(
+            "ALTER TABLE tasks ADD COLUMN standalone INTEGER NOT NULL DEFAULT 0
+                CHECK (standalone IN (0, 1) AND (NOT standalone OR (area_id IS NULL AND project_id IS NULL)));
+             ALTER TABLE tasks ADD COLUMN paused INTEGER NOT NULL DEFAULT 0 CHECK (paused IN (0, 1));
+             CREATE TABLE today_order (
+                 day TEXT NOT NULL PRIMARY KEY CHECK ({}),
+                 entries TEXT NOT NULL CHECK (json_valid(entries))
+             ) STRICT;",
+            crate::schedule::valid_date("day"),
+        ))?;
+    }
     if version < SCHEMA_VERSION {
         migration.pragma_update(None, "user_version", SCHEMA_VERSION)?;
     }
@@ -189,6 +202,8 @@ mod tests {
             "INSERT INTO projects (id, title, position) VALUES ('project', 'Old project', 1);
              INSERT INTO tasks (id, title, project_id, position) VALUES ('task', 'Old task', 'project', 42);",
         ).unwrap();
+        old.execute_batch("ALTER TABLE tasks DROP COLUMN standalone; ALTER TABLE tasks DROP COLUMN paused; DROP TABLE today_order;")
+            .unwrap();
         for table in ["tasks", "projects"] {
             for column in ["start_date", "deadline", "tonight_date"] {
                 old.execute_batch(&format!("ALTER TABLE {table} DROP COLUMN {column};"))

@@ -15,6 +15,7 @@ use crate::task_history::{
     Direction, HistoryState, Replayed, SelectionContext, TaskHistory, WriteResult,
 };
 use crate::task_move::{self, Destination, MoveSource, Placement};
+use crate::today_order;
 
 pub(crate) struct InboxStore(Arc<Mutex<Store>>);
 
@@ -84,6 +85,8 @@ pub(crate) struct Task {
     pub(crate) heading_id: Option<String>,
     #[serde(flatten)]
     dates: Schedule,
+    pub(crate) standalone: bool,
+    pub(crate) paused: bool,
 }
 
 impl Task {
@@ -100,6 +103,8 @@ impl Task {
             project_id: row.get(8)?,
             heading_id: row.get(9)?,
             dates: Schedule::read(row, 10)?,
+            standalone: row.get(13)?,
+            paused: row.get(14)?,
         })
     }
 }
@@ -140,7 +145,7 @@ fn write_checklist(
 ) -> rusqlite::Result<Task> {
     let transaction = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
     let current = transaction.query_row(
-        "SELECT id, title, notes, status, ended_at, trashed_at, checklist, area_id, project_id, heading_id, start_date, deadline, tonight_date FROM tasks
+        "SELECT id, title, notes, status, ended_at, trashed_at, checklist, area_id, project_id, heading_id, start_date, deadline, tonight_date, standalone, paused FROM tasks
          WHERE id = ?1 AND status = 'pending' AND trashed_at IS NULL",
         [id],
         Task::read,
@@ -155,7 +160,7 @@ fn write_checklist(
         .map_err(|error| rusqlite::Error::ToSqlConversionFailure(Box::new(error)))?;
     let updated = transaction.query_row(
         "UPDATE tasks SET checklist = ?2 WHERE id = ?1
-         RETURNING id, title, notes, status, ended_at, trashed_at, checklist, area_id, project_id, heading_id, start_date, deadline, tonight_date",
+         RETURNING id, title, notes, status, ended_at, trashed_at, checklist, area_id, project_id, heading_id, start_date, deadline, tonight_date, standalone, paused",
         params![id, json],
         Task::read,
     )?;
@@ -282,9 +287,9 @@ pub(crate) fn read_active_tasks(
     inbox_only: bool,
 ) -> rusqlite::Result<Vec<Task>> {
     let mut statement = connection.prepare(
-        "SELECT id, title, notes, status, ended_at, trashed_at, checklist, area_id, project_id, heading_id, start_date, deadline, tonight_date FROM tasks
+        "SELECT id, title, notes, status, ended_at, trashed_at, checklist, area_id, project_id, heading_id, start_date, deadline, tonight_date, standalone, paused FROM tasks
          WHERE status = 'pending' AND trashed_at IS NULL AND (
-             (area_id IS NULL AND project_id IS NULL) OR (NOT ?1 AND (
+             (area_id IS NULL AND project_id IS NULL AND (NOT ?1 OR NOT standalone)) OR (NOT ?1 AND (
                  EXISTS (SELECT 1 FROM areas WHERE areas.id = tasks.area_id AND areas.archived_at IS NULL)
                  OR EXISTS (SELECT 1 FROM active_projects WHERE id = tasks.project_id)
              ))
@@ -293,6 +298,7 @@ pub(crate) fn read_active_tasks(
     statement.query_map([inbox_only], Task::read)?.collect()
 }
 
+#[cfg(test)]
 fn capture_at_heading(
     connection: &Connection,
     id: &str,
@@ -301,16 +307,34 @@ fn capture_at_heading(
     project_id: Option<&str>,
     heading_id: Option<&str>,
 ) -> rusqlite::Result<Task> {
+    capture(connection, id, title, area_id, project_id, heading_id, None)
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct CapturePlan {
+    start_date: Option<String>,
+}
+
+fn capture(
+    connection: &Connection,
+    id: &str,
+    title: &str,
+    area_id: Option<&str>,
+    project_id: Option<&str>,
+    heading_id: Option<&str>,
+    plan: Option<&CapturePlan>,
+) -> rusqlite::Result<Task> {
     connection.execute(
-        "INSERT INTO tasks (id, title, area_id, project_id, heading_id)
-         SELECT ?1, ?2, ?3, ?4, ?5 WHERE NOT EXISTS (SELECT 1 FROM purged_task_ids WHERE id = ?1)
+        "INSERT INTO tasks (id, title, area_id, project_id, heading_id, standalone, start_date)
+         SELECT ?1, ?2, ?3, ?4, ?5, ?6, ?7 WHERE NOT EXISTS (SELECT 1 FROM purged_task_ids WHERE id = ?1)
          AND (?3 IS NULL OR EXISTS (SELECT 1 FROM areas WHERE id = ?3 AND archived_at IS NULL))
          AND (?4 IS NULL OR EXISTS (SELECT 1 FROM active_projects WHERE id = ?4))
          ON CONFLICT(id) DO NOTHING",
-        params![id, title, area_id, project_id, heading_id],
+        params![id, title, area_id, project_id, heading_id, plan.is_some(), plan.and_then(|dates| dates.start_date.as_deref())],
     )?;
     connection.query_row(
-        "SELECT id, title, notes, status, ended_at, trashed_at, checklist, area_id, project_id, heading_id, start_date, deadline, tonight_date FROM tasks WHERE id = ?1",
+        "SELECT id, title, notes, status, ended_at, trashed_at, checklist, area_id, project_id, heading_id, start_date, deadline, tonight_date, standalone, paused FROM tasks WHERE id = ?1",
         [id],
         Task::read,
     )
@@ -319,7 +343,7 @@ fn capture_at_heading(
 fn edit(connection: &Connection, id: &str, title: &str, notes: &str) -> rusqlite::Result<Task> {
     connection.query_row(
         "UPDATE tasks SET title = ?2, notes = ?3 WHERE id = ?1 AND status = 'pending' AND trashed_at IS NULL
-         RETURNING id, title, notes, status, ended_at, trashed_at, checklist, area_id, project_id, heading_id, start_date, deadline, tonight_date",
+         RETURNING id, title, notes, status, ended_at, trashed_at, checklist, area_id, project_id, heading_id, start_date, deadline, tonight_date, standalone, paused",
         params![id, title, notes],
         Task::read,
     )
@@ -364,7 +388,7 @@ fn apply_task_action(
                  SELECT 1 FROM active_projects WHERE id = tasks.project_id
              ) THEN NULL ELSE heading_id END
          WHERE id = ?1 AND trashed_at IS NULL AND (status = 'pending' OR status = ?2 OR ?2 = 'pending')
-         RETURNING id, title, notes, status, ended_at, trashed_at, checklist, area_id, project_id, heading_id, start_date, deadline, tonight_date",
+         RETURNING id, title, notes, status, ended_at, trashed_at, checklist, area_id, project_id, heading_id, start_date, deadline, tonight_date, standalone, paused",
         params![id, status],
         Task::read,
     )
@@ -372,7 +396,7 @@ fn apply_task_action(
 
 fn read_history(connection: &Connection) -> rusqlite::Result<Vec<Task>> {
     let mut statement = connection.prepare(
-        "SELECT id, title, notes, status, ended_at, trashed_at, checklist, area_id, project_id, heading_id, start_date, deadline, tonight_date FROM tasks
+        "SELECT id, title, notes, status, ended_at, trashed_at, checklist, area_id, project_id, heading_id, start_date, deadline, tonight_date, standalone, paused FROM tasks
          WHERE status IN ('completed', 'canceled') AND trashed_at IS NULL ORDER BY ended_at DESC, rowid DESC",
     )?;
     statement.query_map([], Task::read)?.collect()
@@ -380,7 +404,7 @@ fn read_history(connection: &Connection) -> rusqlite::Result<Vec<Task>> {
 
 fn read_trash(connection: &Connection) -> rusqlite::Result<Vec<Task>> {
     let mut statement = connection.prepare(
-        "SELECT id, title, notes, status, ended_at, trashed_at, checklist, area_id, project_id, heading_id, start_date, deadline, tonight_date FROM tasks
+        "SELECT id, title, notes, status, ended_at, trashed_at, checklist, area_id, project_id, heading_id, start_date, deadline, tonight_date, standalone, paused FROM tasks
          WHERE trashed_at IS NOT NULL ORDER BY trashed_at DESC, rowid DESC",
     )?;
     statement.query_map([], Task::read)?.collect()
@@ -401,7 +425,7 @@ fn set_trashed(connection: &Connection, id: &str, trashed: bool) -> rusqlite::Re
          heading_id = CASE WHEN NOT ?2 AND NOT EXISTS (
              SELECT 1 FROM active_projects WHERE id = tasks.project_id
          ) THEN NULL ELSE heading_id END WHERE id = ?1
-         RETURNING id, title, notes, status, ended_at, trashed_at, checklist, area_id, project_id, heading_id, start_date, deadline, tonight_date",
+         RETURNING id, title, notes, status, ended_at, trashed_at, checklist, area_id, project_id, heading_id, start_date, deadline, tonight_date, standalone, paused",
         params![id, trashed],
         Task::read,
     )
@@ -493,6 +517,7 @@ pub(crate) async fn capture_task(
     project_id: Option<String>,
     heading_id: Option<String>,
     selection: Option<SelectionContext>,
+    plan: Option<CapturePlan>,
 ) -> Result<TaskWrite<Task>, String> {
     let id = Uuid::parse_str(&request_id)
         .map_err(|_| "Invalid task capture request")?
@@ -506,13 +531,14 @@ pub(crate) async fn capture_task(
                 std::slice::from_ref(&id),
                 selection,
                 |connection| {
-                    let task = capture_at_heading(
+                    let task = capture(
                         connection,
                         &id,
                         &title,
                         area_id.as_deref(),
                         project_id.as_deref(),
                         heading_id.as_deref(),
+                        plan.as_ref(),
                     )?;
                     Ok((task, projects::read(connection, false)?))
                 },
@@ -593,6 +619,71 @@ fn apply_project_pause(
     )
 }
 
+#[derive(Deserialize)]
+pub(crate) struct TaskPauseTarget {
+    id: String,
+    expected: Schedule,
+}
+
+fn apply_tasks_pause(
+    store: &mut Store,
+    targets: Vec<TaskPauseTarget>,
+    paused: bool,
+    selection: Option<SelectionContext>,
+) -> rusqlite::Result<WriteResult<Vec<Task>>> {
+    let mut seen = HashSet::new();
+    let targets: Vec<_> = targets
+        .into_iter()
+        .filter(|target| seen.insert(target.id.clone()))
+        .collect();
+    let ids: Vec<_> = targets.iter().map(|target| target.id.clone()).collect();
+    store.history.record(&mut store.connection, &ids, selection, |connection| {
+        let mut results = Vec::with_capacity(ids.len());
+        for target in targets {
+            let mut task = connection.query_row(
+                "SELECT id, title, notes, status, ended_at, trashed_at, checklist, area_id, project_id, heading_id,
+                        start_date, deadline, tonight_date, standalone, paused
+                 FROM tasks WHERE id = ?1 AND status = 'pending' AND trashed_at IS NULL
+                   AND (area_id IS NULL OR area_id IN (SELECT id FROM areas WHERE archived_at IS NULL))
+                   AND (project_id IS NULL OR project_id IN (SELECT id FROM active_projects))",
+                [&target.id],
+                Task::read,
+            )?;
+            if task.paused != paused {
+                if paused && (task.dates.start_date != target.expected.start_date ||
+                    task.dates.tonight_date != target.expected.tonight_date) {
+                    return Err(rusqlite::Error::QueryReturnedNoRows);
+                }
+                if paused {
+                    task.dates.start_date = None;
+                    task.dates.tonight_date = None;
+                }
+                connection.execute(
+                    "UPDATE tasks SET paused = ?2, start_date = ?3, tonight_date = ?4 WHERE id = ?1",
+                    params![task.id, paused, task.dates.start_date, task.dates.tonight_date],
+                )?;
+                task.paused = paused;
+            }
+            results.push(task);
+        }
+        Ok(results)
+    })
+}
+
+#[tauri::command]
+pub(crate) async fn set_tasks_paused(
+    store: State<'_, InboxStore>,
+    targets: Vec<TaskPauseTarget>,
+    paused: bool,
+    selection: Option<SelectionContext>,
+) -> Result<WriteResult<Vec<Task>>, String> {
+    with_store(store, move |store| {
+        apply_tasks_pause(store, targets, paused, selection)
+    })
+    .await
+    .map_err(|_| "Couldn’t update availability. Try again.".into())
+}
+
 #[tauri::command]
 pub(crate) async fn set_project_paused(
     store: State<'_, InboxStore>,
@@ -605,6 +696,33 @@ pub(crate) async fn set_project_paused(
     })
     .await
     .map_err(|_| "Couldn’t update the project. Try again.".into())
+}
+
+#[tauri::command]
+pub(crate) async fn get_today_order(
+    store: State<'_, InboxStore>,
+    day: String,
+) -> Result<Vec<String>, String> {
+    with_connection(store, move |connection| today_order::read(connection, &day)).await
+}
+
+#[tauri::command]
+pub(crate) async fn reorder_today(
+    store: State<'_, InboxStore>,
+    day: String,
+    expected: Vec<String>,
+    entries: Vec<String>,
+    selection: Option<SelectionContext>,
+) -> Result<WriteResult<Vec<String>>, String> {
+    with_store(store, move |store| {
+        store
+            .history
+            .record_today_order(&mut store.connection, &day, selection, |connection| {
+                today_order::reorder(connection, &day, &expected, &entries)
+            })
+    })
+    .await
+    .map_err(|_| "Couldn’t reorder Today. Try again.".into())
 }
 
 #[tauri::command]
@@ -685,6 +803,7 @@ pub(crate) enum Archive {
 #[serde(rename_all = "camelCase")]
 pub(crate) struct TaskProjection {
     inbox: Vec<Task>,
+    standalone_tasks: Vec<Task>,
     area_tasks: Vec<Task>,
     project_tasks: Vec<Task>,
     archive: Option<Vec<Task>>,
@@ -706,6 +825,7 @@ impl TaskProjection {
         };
         let mut projection = Self {
             inbox: Vec::new(),
+            standalone_tasks: Vec::new(),
             area_tasks: Vec::new(),
             project_tasks: Vec::new(),
             archive: history,
@@ -717,6 +837,7 @@ impl TaskProjection {
             match (&task.area_id, &task.project_id) {
                 (_, Some(_)) => projection.project_tasks.push(task),
                 (Some(_), None) => projection.area_tasks.push(task),
+                (None, None) if task.standalone => projection.standalone_tasks.push(task),
                 (None, None) => projection.inbox.push(task),
             }
         }
@@ -1156,6 +1277,79 @@ mod tests {
         assert_eq!(
             read_active_tasks(&store.connection, false).unwrap()[0].dates,
             child_dates
+        );
+    }
+
+    #[test]
+    fn task_pause_replays_atomically_and_resume_preserves_legacy_schedule() {
+        let directory = tempfile::tempdir().unwrap();
+        let mut store =
+            Store::new(persistence::open(&directory.path().join("pacery.sqlite3")).unwrap());
+        store
+            .connection
+            .execute_batch(
+                "INSERT INTO tasks (id, title, start_date, deadline, tonight_date) VALUES
+               ('first', 'First', '2028-02-29', '2028-03-02', '2028-02-29'),
+               ('second', 'Second', '2028-02-29', '2028-03-02', '2028-02-29');
+             CREATE TRIGGER reject_pause BEFORE UPDATE OF paused ON tasks WHEN OLD.id='second'
+             BEGIN SELECT RAISE(ABORT,'injected failure'); END;",
+            )
+            .unwrap();
+        let targets = || {
+            ["first", "second", "first"]
+                .map(|id| TaskPauseTarget {
+                    id: id.into(),
+                    expected: Schedule {
+                        start_date: Some("2028-02-29".into()),
+                        deadline: Some("2028-03-02".into()),
+                        tonight_date: Some("2028-02-29".into()),
+                    },
+                })
+                .into_iter()
+                .collect::<Vec<_>>()
+        };
+        assert!(apply_tasks_pause(&mut store, targets(), true, None).is_err());
+        assert!(
+            read_tasks(&store.connection)
+                .unwrap()
+                .iter()
+                .all(|task| !task.paused && task.dates.start_date.is_some())
+        );
+        store
+            .connection
+            .execute_batch("DROP TRIGGER reject_pause")
+            .unwrap();
+        let paused = apply_tasks_pause(&mut store, targets(), true, None).unwrap();
+        assert_eq!(paused.value.len(), 2);
+        assert!(paused.value.iter().all(|task| task.paused
+            && task.dates.start_date.is_none()
+            && task.dates.tonight_date.is_none()
+            && task.dates.deadline.as_deref() == Some("2028-03-02")));
+        store
+            .history
+            .replay(
+                &mut store.connection,
+                Direction::Undo,
+                paused.history.revision,
+                read_tasks,
+            )
+            .unwrap();
+        assert!(
+            read_tasks(&store.connection)
+                .unwrap()
+                .iter()
+                .all(|task| !task.paused && task.dates.tonight_date.is_some())
+        );
+        store
+            .connection
+            .execute_batch("UPDATE tasks SET paused=1 WHERE id='second'")
+            .unwrap();
+        let resumed = apply_tasks_pause(&mut store, targets(), false, None).unwrap();
+        assert!(
+            resumed
+                .value
+                .iter()
+                .all(|task| !task.paused && task.dates.start_date.as_deref() == Some("2028-02-29"))
         );
     }
 

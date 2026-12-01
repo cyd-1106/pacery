@@ -439,3 +439,13 @@ dialog p.error { color: var(--danger); }
 .task-deadline[data-overdue] { color: var(--danger); }
 .dated-project { display: flex; align-items: center; gap: 10px; padding-inline-end: 10px; }
 .today-mark { border-radius: 50%; }
+
+.date-view-actions, .day-order-controls { display: flex; align-items: center; gap: 8px; }
+.date-view-actions { justify-content: space-between; flex-wrap: wrap; }
+.day-order-controls .secondary { padding: 2px 7px; }
+.day-order-controls [aria-disabled="true"] { opacity: 0.45; cursor: default; }
+.today-group h3 { margin-block: 10px 6px; font-size: 0.95rem; font-weight: 600; }
+.today-group h3 a { color: inherit; }
+.anytime-mark { border-radius: 3px; }
+.someday-mark { border-style: dashed; }
+.task-row > .task-status { margin: 0; white-space: nowrap; }

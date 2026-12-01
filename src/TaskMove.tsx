@@ -3,6 +3,7 @@ import type { FormEvent, PointerEvent as ReactPointerEvent } from "react";
 
 export type Destination =
   | { kind: "inbox" }
+  | { kind: "standalone" }
   | { kind: "area"; id: string }
   | { kind: "project"; id: string; headingId: string | null };
 
@@ -11,6 +12,7 @@ export type MoveOption = { label: string; destination: Destination };
 export function destinationKey(destination: Destination) {
   switch (destination.kind) {
     case "inbox": return "inbox";
+    case "standalone": return "standalone";
     case "area": return `area:${destination.id}`;
     case "project": return `project:${destination.id}:${destination.headingId ?? ""}`;
   }

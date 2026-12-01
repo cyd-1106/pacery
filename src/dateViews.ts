@@ -24,3 +24,26 @@ export function historyByDay<T extends { endedAt: string | null; status: string 
   }
   return days;
 }
+
+export function applyDayOrder<T extends { key: string }>(rows: T[], entries: string[]): T[] {
+  const rank = new Map(entries.map((key, index) => [key, index]));
+  return [...rows].sort((left, right) =>
+    (rank.get(left.key) ?? entries.length) - (rank.get(right.key) ?? entries.length));
+}
+
+export function stepSelection<T extends { key: string }>(
+  rows: T[], moved: ReadonlySet<string>, direction: "up" | "down",
+): T[] {
+  const next = [...rows];
+  if (direction === "down") next.reverse();
+  for (let index = 1; index < next.length; index++) {
+    if (moved.has(next[index].key) && !moved.has(next[index - 1].key)) {
+      [next[index - 1], next[index]] = [next[index], next[index - 1]];
+    }
+  }
+  return direction === "down" ? next.reverse() : next;
+}
+
+export function isAnytime(dates: Schedule, today: string, paused: boolean, organized = true) {
+  return organized && !paused && (dates.startDate === null || dates.startDate <= today);
+}
