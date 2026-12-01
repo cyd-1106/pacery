@@ -206,7 +206,15 @@ body { margin: 0; }
 }
 .areas-navigation .nav-item .project-pause-label { flex: 0 1 auto; }
 
+.workspace-body {
+  display: grid;
+  grid-template-rows: minmax(0, 1fr) auto;
+  min-width: 0;
+  min-height: 0;
+}
+
 .page {
+  scroll-padding-block: 5px;
   overflow: auto;
   padding: clamp(30px, 6vh, 56px) clamp(20px, 5vw, 64px) 40px;
 }
@@ -426,14 +434,12 @@ button:disabled {
   box-shadow: inset 2px 0 var(--focus);
 }
 .selection-actions {
-  position: sticky;
-  inset-block-end: 0;
-  z-index: 1;
   display: flex;
   align-items: center;
   flex-wrap: wrap;
   gap: 8px;
-  margin-block-start: 12px;
+  margin-inline: auto;
+  max-width: 780px;
   padding: 8px 10px;
   border: 1px solid var(--panel-border);
   border-radius: 9px;
@@ -442,6 +448,11 @@ button:disabled {
   color: var(--secondary);
   font-size: 13px;
 }
+
+.selection-dock { padding: 0 clamp(20px, 5vw, 64px) 10px; }
+.selection-menu { max-block-size: min(70dvh, 470px); overflow: auto; }
+.selection-menu-actions { display: flex; flex-wrap: wrap; gap: 6px; margin-block: 12px; }
+.selection-menu-actions button { min-height: 34px; padding: 5px 10px; overflow-wrap: anywhere; }
 
 .task-row { display: flex; align-items: center; gap: 4px 8px; padding-inline: 4px 8px; }
 .task-row .task-title { flex: 1 1 0; min-width: 0; }
@@ -627,7 +638,10 @@ dialog p.error { color: var(--danger); }
   .tag-toolbar details > summary { padding-block: 5px; }
   .capture-list { margin-block-start: 12px; }
   .capture-list > .task-list:first-child { margin-block-start: 0; }
-  .selection-actions { position: static; }
+  .selection-dock { padding: 0 10px 5px; }
+  .selection-actions { gap: 5px; padding: 5px 7px; }
+  .selection-actions button { min-height: 31px; padding: 4px 8px; }
+  .selection-actions :is([data-command="edit"], [data-command="remove"], [data-command="project"], .selection-desktop-order) { display: none; }
   .task-row, .dated-project, .history-row { flex-wrap: wrap; }
   .task-row > .task-title { min-width: min(10rem, calc(100% - 42px)); }
   .task-deadline, .task-row > .task-status { white-space: normal; }
