@@ -13,7 +13,9 @@ import { DataTools } from "./DataTools";
 import { HeadingDeleteDialog } from "./HeadingDeleteDialog";
 import type { Heading } from "./HeadingDeleteDialog";
 import { ProjectDialog } from "./ProjectDialog";
-import type { Project, Schedule } from "./ProjectDialog";
+import type { Project } from "./ProjectDialog";
+import { DateActions, readSchedule, ScheduleDialog, todayForSchedule } from "./ScheduleDialog";
+import type { DateField, Schedule, ScheduleResult, ScheduleTarget } from "./ScheduleDialog";
 import { ProjectEndDialog } from "./ProjectEndDialog";
 import type { ProjectEndTarget } from "./ProjectEndDialog";
 import { destinationKey, TaskDragPreview, TaskMoveDialog, useTaskDrag } from "./TaskMove";
@@ -116,6 +118,8 @@ function App() {
   const [projectEditor, setProjectEditor] = useState<{ project: Project | null; defaultArea: string | null } | null>(null);
   const [projectWorking, setProjectWorking] = useState(false);
   const [projectError, setProjectError] = useState("");
+  const [scheduleEditor, setScheduleEditor] = useState<{ target: ScheduleTarget; field: DateField; initialStart?: string } | null>(null);
+  const scheduleTrigger = useRef<HTMLElement | null>(null);
   const [headings, setHeadings] = useState<Heading[]>([]);
   const [headingStatus, setHeadingStatus] = useState<LoadStatus>("loading");
   const [headingLoadAttempt, setHeadingLoadAttempt] = useState(0);
@@ -607,6 +611,38 @@ function App() {
       projectWritePending.current = false;
       setProjectWorking(false);
     }
+  }
+
+  function openSchedule(kind: ScheduleTarget["kind"], record: Pick<ScheduleTarget, "id" | "title"> & Schedule,
+    field: DateField, trigger: HTMLElement | null, initialStart?: string) {
+    if (taskWriteBusy || projectWorking || headingWorking || restoringContainer) return;
+    scheduleTrigger.current = trigger;
+    setScheduleEditor({ target: { kind, id: record.id, title: record.title, dates: readSchedule(record) }, field, initialStart });
+  }
+
+  function closeSchedule() {
+    setScheduleEditor(null);
+    requestAnimationFrame(() => {
+      const trigger = scheduleTrigger.current;
+      (trigger?.isConnected ? trigger : document.getElementById(view))?.focus();
+    });
+  }
+
+  async function saveSchedule(target: ScheduleTarget, expected: Schedule, dates: Schedule) {
+    const result = await invoke<TaskWrite<ScheduleResult>>("set_schedule", {
+      target: { kind: target.kind, id: target.id }, expected, dates, selection: selectionContext,
+    });
+    updateBusinessHistory(result.history);
+    if (result.value.status === "invalidDate") return result.value;
+    const saved = result.value.status === "changed" ? result.value.dates : dates;
+    if (target.kind === "task") {
+      setTasks((items) => items.map((item) => item.id === target.id ? { ...item, ...saved } : item));
+      setEditDraft((item) => item?.id === target.id ? { ...item, ...saved } : item);
+    } else {
+      setProjects((items) => items.map((item) => item.id === target.id ? { ...item, ...saved } : item));
+    }
+    if (result.value.status === "saved") setAnnouncement("Schedule saved.");
+    return result.value;
   }
 
   async function toggleProjectPause(confirmed = false) {
@@ -1285,6 +1321,8 @@ function App() {
               disabled={editingBusy || lifecycleBusy}
               save={(expected, next) => saveChecklist(task.id, expected, next)}
             />
+            <DateActions dates={task} disabled={taskWriteBusy}
+              onOpen={(field, trigger) => openSchedule("task", task, field, trigger)} />
             <div className="edit-actions task-editor-actions" onKeyDown={editKeys}>
               <button type="submit" form="task-edit-form" disabled={editingBusy || lifecycleBusy || checklistBusy}>Save changes</button>
               <button className="secondary" type="button" disabled={editingBusy || lifecycleBusy || checklistBusy} onClick={() => closeEditor(task.id)}>
@@ -1455,6 +1493,8 @@ function App() {
                   <button type="button" onClick={() => void toggleProjectPause(true)}>Pause</button>
                 </div>
               </dialog>
+              <DateActions dates={project} paused={project.paused} disabled={taskWriteBusy || projectWorking}
+                onOpen={(field, trigger) => openSchedule("project", project, field, trigger)} />
               {project.paused && <p className="project-pause-state">Project paused</p>}
               {project.notes && <p className="project-notes">{project.notes}</p>}
               <div className="project-progress">
@@ -1583,6 +1623,8 @@ function App() {
               </>
             )
           )}
+          {scheduleEditor && <ScheduleDialog {...scheduleEditor} today={todayForSchedule()}
+            onSave={(expected, dates) => saveSchedule(scheduleEditor.target, expected, dates)} onClose={closeSchedule} />}
           {purgeTargets && (
             <dialog ref={purgeDialog} aria-labelledby="purge-title" aria-describedby="purge-description" onCancel={(event) => {
               event.preventDefault();
@@ -1714,6 +1756,9 @@ function App() {
                   Edit task
                 </button>
               )}
+              {activeView && selectedTasks.length === 1 && !editDraft && <DateActions dates={selectedTasks[0]}
+                disabled={taskWriteBusy || projectWorking}
+                onOpen={(field, trigger) => openSchedule("task", selectedTasks[0], field, trigger)} />}
               {activeView && (
                 <button className="secondary" type="button" aria-keyshortcuts="Meta+Shift+M Control+Shift+M"
                   disabled={taskWriteBusy || headingWorking || projectWorking || areaMoving}

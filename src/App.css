@@ -427,3 +427,7 @@ dialog p.error { color: var(--danger); }
   .page { padding: 28px 18px; }
   h1 { font-size: 38px; margin-block-end: 24px; }
 }
+
+.date-actions { display: flex; flex-wrap: wrap; gap: 8px; }
+.date-conflict { border-inline-start: 2px solid var(--danger); padding-inline-start: 10px; }
+.date-conflict p { margin-block: 4px 8px; }
