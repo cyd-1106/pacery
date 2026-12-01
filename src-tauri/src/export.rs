@@ -98,7 +98,7 @@ pub(crate) async fn export_tasks(
             .dialog()
             .file()
             .set_parent(&window)
-            .set_title("Export Pacery Data")
+            .set_title(crate::localized("Export Pacery Data", "导出 Pacery 数据"))
             .set_file_name("Pacery Export.json")
             .add_filter("JSON", &["json"])
             .blocking_save_file()

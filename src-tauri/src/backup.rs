@@ -387,12 +387,15 @@ async fn choose_backup(window: WebviewWindow, save: bool) -> Result<Option<PathB
             .add_filter("Pacery Backup", &[EXTENSION]);
         let file = if save {
             dialog
-                .set_title("Create Pacery Backup")
+                .set_title(crate::localized("Create Pacery Backup", "创建 Pacery 备份"))
                 .set_file_name("Pacery Backup.pacery-backup")
                 .blocking_save_file()
         } else {
             dialog
-                .set_title("Preview Pacery Backup")
+                .set_title(crate::localized(
+                    "Preview Pacery Backup",
+                    "预览 Pacery 备份",
+                ))
                 .blocking_pick_file()
         };
         file.map(|file| {

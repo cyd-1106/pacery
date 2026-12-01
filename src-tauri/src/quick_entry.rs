@@ -24,6 +24,7 @@ unsafe extern "C" {
         callback: extern "C" fn(u32),
     ) -> usize;
     fn pacery_unregister_hotkey(reference: usize) -> i32;
+    fn pacery_configure_entry_window(window: *mut std::ffi::c_void);
     fn pacery_focus_entry_on_activation(window: *mut std::ffi::c_void);
 }
 
@@ -133,7 +134,7 @@ pub(crate) fn setup(app: &AppHandle, directory: &Path) -> tauri::Result<()> {
     let _ = APP.set(app.clone());
 
     let window = WebviewWindowBuilder::new(app, WINDOW, WebviewUrl::App("index.html".into()))
-        .title("Quick Entry")
+        .title(crate::desktop::localized("Quick Entry", "快速录入"))
         .inner_size(500.0, 318.0)
         .min_inner_size(420.0, 300.0)
         .maximizable(false)
@@ -143,6 +144,8 @@ pub(crate) fn setup(app: &AppHandle, directory: &Path) -> tauri::Result<()> {
         .focused(false)
         .center()
         .build()?;
+    // The window was just created on the AppKit thread.
+    unsafe { pacery_configure_entry_window(window.ns_window()?) };
     let target = window.clone();
     window.on_window_event(move |event| {
         if let WindowEvent::CloseRequested { api, .. } = event {

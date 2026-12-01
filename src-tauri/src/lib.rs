@@ -3,6 +3,8 @@ use tauri::Manager;
 mod archive;
 mod areas;
 mod backup;
+#[cfg(target_os = "macos")]
+mod desktop;
 mod export;
 mod headings;
 mod inbox;
@@ -18,43 +20,43 @@ mod task_history;
 mod task_move;
 mod today_order;
 
+fn localized(english: &str, chinese: &str) -> String {
+    #[cfg(target_os = "macos")]
+    return desktop::localized(english, chinese);
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = chinese;
+        english.into()
+    }
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     let builder = tauri::Builder::default();
     #[cfg(target_os = "macos")]
-    let builder = builder.menu(app_menu).on_menu_event(|app, event| {
-        use tauri::{Emitter, EventTarget};
-
-        let direction = match event.id().as_ref() {
-            "quick-entry-open" => {
-                if let Err(error) = quick_entry::open(app) {
-                    eprintln!("Could not open Quick Entry from the File menu: {error}");
-                }
-                return;
-            }
-            "task-undo" => "undo",
-            "task-redo" => "redo",
-            _ => return,
-        };
-        if let Err(error) = app.emit_to(
-            EventTarget::webview_window("main"),
-            "task-history-menu",
-            direction,
-        ) {
-            eprintln!("Could not forward the Edit menu action: {error}");
-        }
-    });
+    let builder = builder
+        .menu(desktop::menu)
+        .on_menu_event(desktop::menu_event);
 
     builder
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_opener::init())
         .setup(|app| {
             let directory = app.path().app_data_dir()?;
-            std::fs::create_dir_all(&directory)?;
-            let connection = persistence::open(&directory.join("pacery.sqlite3"))?;
+            let connection = (|| {
+                std::fs::create_dir_all(&directory)?;
+                persistence::open(&directory.join("pacery.sqlite3"))
+            })()
+            .inspect_err(|_| {
+                #[cfg(target_os = "macos")]
+                desktop::show_storage_error();
+            })?;
             app.manage(inbox::InboxStore::new(connection));
             #[cfg(target_os = "macos")]
-            quick_entry::setup(app.handle(), &directory)?;
+            {
+                desktop::setup(app.handle())?;
+                quick_entry::setup(app.handle(), &directory)?;
+            }
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
@@ -121,42 +123,17 @@ pub fn run() {
             inbox::task_history_state,
             inbox::replay_task_history
         ])
-        .run(tauri::generate_context!())
-        .expect("error while running tauri application");
-}
-
-#[cfg(target_os = "macos")]
-fn app_menu(app: &tauri::AppHandle) -> tauri::Result<tauri::menu::Menu<tauri::Wry>> {
-    use tauri::menu::{Menu, MenuItem, MenuItemKind};
-
-    let menu = Menu::default(app)?;
-    for item in menu.items()? {
-        let MenuItemKind::Submenu(submenu) = item else {
-            continue;
-        };
-        if submenu.text()? == "File" {
-            submenu.prepend_items(&[&MenuItem::with_id(
-                app,
-                "quick-entry-open",
-                "Quick Entry…",
-                true,
-                None::<&str>,
-            )?])?;
-            continue;
-        }
-        if submenu.text()? != "Edit" {
-            continue;
-        }
-
-        // Tauri's default Edit menu starts with native Undo and Redo. Route their
-        // shortcuts through the webview so the focused control owns the action.
-        submenu.remove_at(0)?;
-        submenu.remove_at(0)?;
-        submenu.prepend_items(&[
-            &MenuItem::with_id(app, "task-undo", "Undo", true, Some("Cmd+Z"))?,
-            &MenuItem::with_id(app, "task-redo", "Redo", true, Some("Cmd+Shift+Z"))?,
-        ])?;
-        break;
-    }
-    Ok(menu)
+        .build(tauri::generate_context!())
+        .expect("error while initializing Pacery")
+        .run(|_app, _event| {
+            #[cfg(target_os = "macos")]
+            if let tauri::RunEvent::Reopen {
+                has_visible_windows: false,
+                ..
+            } = _event
+                && let Err(error) = desktop::show_workspace(_app)
+            {
+                eprintln!("Could not reopen the workspace: {error}");
+            }
+        });
 }

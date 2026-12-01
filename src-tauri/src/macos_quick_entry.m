@@ -96,3 +96,44 @@ void pacery_focus_entry_on_activation(void *reference) {
             });
         }];
 }
+
+bool pacery_prefers_chinese(void) {
+    NSString *language = NSLocale.preferredLanguages.firstObject.lowercaseString;
+    return [language isEqualToString:@"zh"] || [language hasPrefix:@"zh-"];
+}
+
+void pacery_restore_workspace_frame(void *reference, const char *identifier) {
+    NSWindow *window = (__bridge NSWindow *)reference;
+    NSString *name = [NSString stringWithFormat:@"%s.workspace", identifier];
+    if ([window setFrameUsingName:name]) {
+        NSScreen *screen = window.screen ?: NSScreen.mainScreen;
+        if (screen != nil) {
+            NSRect frame = window.frame;
+            frame.size.width = MAX(frame.size.width, window.minSize.width);
+            frame.size.height = MAX(frame.size.height, window.minSize.height);
+            [window setFrame:[window constrainFrameRect:frame toScreen:screen] display:NO];
+        }
+    }
+    [window setFrameAutosaveName:name];
+}
+
+void pacery_configure_entry_window(void *reference) {
+    NSWindow *window = (__bridge NSWindow *)reference;
+    window.collectionBehavior |= NSWindowCollectionBehaviorCanJoinAllSpaces
+        | NSWindowCollectionBehaviorFullScreenAuxiliary;
+    if (@available(macOS 13.0, *)) {
+        window.collectionBehavior |= NSWindowCollectionBehaviorCanJoinAllApplications;
+    }
+}
+
+void pacery_show_storage_error(void) {
+    bool chinese = pacery_prefers_chinese();
+    NSAlert *alert = [[NSAlert alloc] init];
+    alert.alertStyle = NSAlertStyleCritical;
+    alert.messageText = chinese ? @"无法打开 Pacery 资料库" : @"Pacery couldn’t open its workspace";
+    alert.informativeText = chinese
+        ? @"请检查可用磁盘空间及资料库目录的权限。升级失败时，请保留原资料库及其升级前副本。"
+        : @"Check available disk space and access to the workspace folder. If an upgrade failed, keep the original database and its pre-upgrade copy.";
+    [alert addButtonWithTitle:chinese ? @"退出 Pacery" : @"Quit Pacery"];
+    [alert runModal];
+}
