@@ -17,9 +17,19 @@ export function ViewMenu<Id extends string>({ choices, onOpen, onCancel }: {
     input.current?.focus();
   }, []);
 
+  function choose(id: Id) {
+    dialog.current?.close();
+    onOpen(id);
+  }
+
+  function cancel() {
+    dialog.current?.close();
+    onCancel();
+  }
+
   return <dialog ref={dialog} aria-labelledby="view-menu-title" onCancel={(event) => {
     event.preventDefault();
-    onCancel();
+    cancel();
   }}>
     <h2 id="view-menu-title">Go to view</h2>
     <label className="sr-only" htmlFor="view-query">Search views</label>
@@ -33,7 +43,7 @@ export function ViewMenu<Id extends string>({ choices, onOpen, onCancel }: {
         if (event.nativeEvent.isComposing || event.nativeEvent.keyCode === 229 || !current) return;
         if (event.key === "Enter") {
           event.preventDefault();
-          onOpen(current.id);
+          choose(current.id);
         } else if (event.key === "ArrowDown" || event.key === "ArrowUp") {
           event.preventDefault();
           const change = event.key === "ArrowDown" ? 1 : -1;
@@ -43,10 +53,10 @@ export function ViewMenu<Id extends string>({ choices, onOpen, onCancel }: {
     <ul className="view-results" id="view-results" role="listbox" aria-label="Views">
       {matches.map(({ id, title }) => <li key={id} role="presentation">
         <button id={`view-option-${id}`} type="button" role="option" aria-selected={id === current?.id} tabIndex={-1}
-          onClick={() => onOpen(id)}>{title}</button>
+          onClick={() => choose(id)}>{title}</button>
       </li>)}
     </ul>
     {!matches.length && <p role="status">No matching views.</p>}
-    <button className="secondary" type="button" onClick={onCancel}>Cancel</button>
+    <button className="secondary" type="button" onClick={cancel}>Cancel</button>
   </dialog>;
 }

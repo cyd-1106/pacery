@@ -68,6 +68,7 @@ pub fn run() {
             inbox::set_project_paused,
             inbox::set_tasks_paused,
             inbox::set_schedule,
+            inbox::set_task_start_dates,
             inbox::get_today_order,
             inbox::reorder_today,
             inbox::preview_project_end,

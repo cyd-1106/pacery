@@ -1,5 +1,5 @@
 import { useEffect, useEffectEvent, useRef, useState } from "react";
-import type { FormEvent, KeyboardEvent, MouseEvent } from "react";
+import type { FormEvent, KeyboardEvent, MouseEvent, PointerEvent } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { openUrl } from "@tauri-apps/plugin-opener";
@@ -14,12 +14,12 @@ import { HeadingDeleteDialog } from "./HeadingDeleteDialog";
 import type { Heading } from "./HeadingDeleteDialog";
 import { ProjectDialog } from "./ProjectDialog";
 import type { Project } from "./ProjectDialog";
-import { DateActions, readSchedule, ScheduleDialog } from "./ScheduleDialog";
+import { dateConflict, DateActions, readSchedule, ScheduleDialog } from "./ScheduleDialog";
 import type { DateField, Schedule, ScheduleResult, ScheduleTarget } from "./ScheduleDialog";
 import { ProjectEndDialog } from "./ProjectEndDialog";
 import type { ProjectEndTarget } from "./ProjectEndDialog";
-import { destinationKey, TaskDragPreview, TaskMoveDialog, useTaskDrag } from "./TaskMove";
-import type { Destination, MoveOption, Placement } from "./TaskMove";
+import { destinationKey, PointerDropPreview, TaskDragPreview, TaskMoveDialog, useTaskDrag } from "./TaskMove";
+import type { Destination, DragPreview, MoveOption, Placement } from "./TaskMove";
 import { emptySelection, selectRow, selectionAfterRemoval, selectionAfterReplay } from "./selection";
 import { dayOffset, formatDay } from "./calendar";
 import { ViewMenu } from "./ViewMenu";
@@ -45,6 +45,8 @@ type Task = Schedule & {
 type TodayRow = { key: string; kind: "task"; item: Task } | { key: string; kind: "project"; item: Project };
 type CapturePlan = { startDate: string | null };
 type UpcomingRow = TodayRow & UpcomingNode;
+type ScheduleOptions = { initialStart?: string; moveStart?: boolean };
+type UpcomingDragSource = { id: string; row: UpcomingRow; field: DateField; trigger: HTMLButtonElement };
 type LoadStatus = "loading" | "ready" | "error";
 type ArchiveView = "logbook" | "trash";
 type View = keyof typeof viewTitle | `area:${string}` | `project:${string}`;
@@ -76,8 +78,18 @@ const viewTitle = {
 };
 const viewChoices = (Object.keys(viewTitle) as (keyof typeof viewTitle)[]).map((id) => ({ id, title: viewTitle[id] }));
 
-function isBuiltIn(view: View): view is keyof typeof viewTitle {
+function isBuiltIn(view: string): view is keyof typeof viewTitle {
   return Object.prototype.hasOwnProperty.call(viewTitle, view);
+}
+
+const lastViewKey = "pacery.lastView";
+
+function initialView(): View {
+  const saved = localStorage.getItem(lastViewKey);
+  if (saved && isBuiltIn(saved)) return saved;
+  if (saved?.startsWith("area:") && saved.length > 5) return `area:${saved.slice(5)}`;
+  if (saved?.startsWith("project:") && saved.length > 8) return `project:${saved.slice(8)}`;
+  return "today";
 }
 
 function isTextControl(target: EventTarget | null) {
@@ -99,6 +111,22 @@ function Deadline({ day, today }: { day: string; today: string }) {
   return <time className="task-deadline" dateTime={day} data-overdue={day < today || undefined}>
     {day < today ? "Overdue" : "Due"} {formatDay(day)}
   </time>;
+}
+
+const deadlineDragHint = "Use the deadline action to change this date.";
+
+function UpcomingDragPreview({ preview }: { preview: DragPreview<UpcomingDragSource> }) {
+  const { row, field } = preview.source;
+  const day = preview.target?.key;
+  const reason = field === "deadline" ? deadlineDragHint : preview.target?.reason ?? (day ? null : "Drop on a date");
+  return <PointerDropPreview preview={preview} reason={reason}>
+    <strong>{row.item.title}</strong>
+    {field === "startDate" && <>
+      <span>{day ? `${formatDay(row.day)} → ${formatDay(day)}` : `Start ${formatDay(row.day)}`}</span>
+      {row.item.deadline && <span>Deadline stays {formatDay(row.item.deadline)}</span>}
+      {day && dateConflict({ ...row.item, startDate: day }) && <span>Start is later than the deadline.</span>}
+    </>}
+  </PointerDropPreview>;
 }
 
 function groupProjectTasks(tasks: Task[], headings: Heading[]) {
@@ -124,7 +152,7 @@ function App() {
   const [selection, setSelection] = useState(emptySelection);
   const [tasks, setTasks] = useState<Task[]>([]);
   const [status, setStatus] = useState<LoadStatus>("loading");
-  const [view, setView] = useState<View>("today");
+  const [view, setView] = useState(initialView);
   const [viewMenuOpen, setViewMenuOpen] = useState(false);
   const viewMenuTrigger = useRef<HTMLElement | null>(null);
   const [upcomingDay, setUpcomingDay] = useState<string | null>(null);
@@ -147,7 +175,7 @@ function App() {
   const [projectError, setProjectError] = useState("");
   const [pauseTargets, setPauseTargets] = useState<Task[] | null>(null);
   const [pauseError, setPauseError] = useState("");
-  const [scheduleEditor, setScheduleEditor] = useState<{ target: ScheduleTarget; field: DateField; initialStart?: string } | null>(null);
+  const [scheduleEditor, setScheduleEditor] = useState<({ target: ScheduleTarget; field: DateField; tasks?: Task[] } & ScheduleOptions) | null>(null);
   const scheduleTrigger = useRef<HTMLElement | null>(null);
   const [headings, setHeadings] = useState<Heading[]>([]);
   const [headingStatus, setHeadingStatus] = useState<LoadStatus>("loading");
@@ -253,6 +281,31 @@ function App() {
       requestAnimationFrame(() => focusRow(sources[0].id));
     });
   });
+
+  const dateDrag = useTaskDrag<UpcomingDragSource>(([source], day) => {
+    if (view === "upcoming" && day > today && source.field === "startDate") {
+      openSchedule(source.row.kind, source.row.item, "startDate", source.trigger, { initialStart: day, moveStart: true });
+    }
+  }, "date");
+
+  useEffect(() => {
+    localStorage.setItem(lastViewKey, view);
+  }, [view]);
+
+  useEffect(() => {
+    if ((projectId && projectStatus === "ready" && !project) || (areaId && areaStatus === "ready" && !area)) {
+      setView("today");
+    }
+  }, [projectId, projectStatus, project, areaId, areaStatus, area]);
+
+  const restoreArchiveView = useEffectEvent(() => {
+    if (archiveView) void loadArchive(archiveView);
+    if (isContainerArchive) void loadContainerArchive();
+  });
+
+  useEffect(() => {
+    restoreArchiveView();
+  }, []);
 
   useEffect(() => {
     if (view !== "today") return;
@@ -677,21 +730,54 @@ function App() {
   }
 
   function openSchedule(kind: ScheduleTarget["kind"], record: Pick<ScheduleTarget, "id" | "title"> & Schedule,
-    field: DateField, trigger: HTMLElement | null, initialStart?: string) {
+    field: DateField, trigger: HTMLElement | null, options?: ScheduleOptions) {
     if (taskWriteBusy || projectWorking || headingWorking || restoringContainer) return;
     scheduleTrigger.current = trigger;
-    setScheduleEditor({ target: { kind, id: record.id, title: record.title, dates: readSchedule(record) }, field, initialStart });
+    setScheduleEditor({ target: { kind, id: record.id, title: record.title, dates: readSchedule(record) }, field, ...options });
   }
 
   function closeSchedule() {
+    const target = scheduleEditor?.target;
     setScheduleEditor(null);
     requestAnimationFrame(() => {
       const trigger = scheduleTrigger.current;
-      (trigger?.isConnected ? trigger : document.getElementById(view))?.focus();
+      const record = target?.kind === "task" ? document.getElementById(`edit-${target.id}`) : null;
+      (trigger?.isConnected ? trigger : record ?? document.getElementById(view))?.focus();
     });
   }
 
-  async function saveSchedule(target: ScheduleTarget, expected: Schedule, dates: Schedule) {
+  function updateTaskSchedules(writes: { id: string; dates: Schedule }[]) {
+    const updated = new Map(writes.map(({ id, dates }) => [id, dates]));
+    function withDates(item: Task) {
+      const dates = updated.get(item.id);
+      return dates ? { ...item, ...dates } : item;
+    }
+    setTasks((items) => items.map(withDates));
+    setEditDraft((item) => item && withDates(item));
+  }
+
+  function openBatchStart(records: Task[], trigger: HTMLButtonElement) {
+    if (taskWriteBusy || projectWorking || headingWorking || restoringContainer) return;
+    const deadline = records.flatMap((item) => item.deadline ? [item.deadline] : []).sort()[0] ?? null;
+    const dates = { startDate: null, deadline, tonightDate: null };
+    scheduleTrigger.current = trigger;
+    setScheduleEditor({
+      target: { kind: "task", id: records[0].id, title: `${records.length} selected tasks`, dates },
+      field: "startDate", moveStart: true, tasks: records,
+    });
+  }
+
+  async function saveSchedule(target: ScheduleTarget, expected: Schedule, dates: Schedule, batch?: Task[]): Promise<ScheduleResult> {
+    if (batch) {
+      const result = await invoke<TaskWrite<{ id: string; dates: Schedule }[]>>("set_task_start_dates", {
+        targets: batch.map((item) => ({ id: item.id, expected: readSchedule(item) })),
+        startDate: dates.startDate, selection: selectionContext,
+      });
+      updateBusinessHistory(result.history);
+      updateTaskSchedules(result.value);
+      setAnnouncement("Start dates saved.");
+      return { status: "saved" };
+    }
     const result = await invoke<TaskWrite<ScheduleResult>>("set_schedule", {
       target: { kind: target.kind, id: target.id }, expected, dates, selection: selectionContext,
     });
@@ -699,8 +785,7 @@ function App() {
     if (result.value.status === "invalidDate") return result.value;
     const saved = result.value.status === "changed" ? result.value.dates : dates;
     if (target.kind === "task") {
-      setTasks((items) => items.map((item) => item.id === target.id ? { ...item, ...saved } : item));
-      setEditDraft((item) => item?.id === target.id ? { ...item, ...saved } : item);
+      updateTaskSchedules([{ id: target.id, dates: saved }]);
     } else {
       setProjects((items) => items.map((item) => item.id === target.id ? { ...item, ...saved } : item));
     }
@@ -709,6 +794,7 @@ function App() {
   }
 
   function closeTaskPause() {
+    pauseTaskDialog.current?.close();
     setPauseTargets(null);
     requestAnimationFrame(() => {
       const trigger = pauseTaskTrigger.current;
@@ -1478,6 +1564,7 @@ function App() {
 
   function todayControls(row: TodayRow, group: TodayRow[], index: number, selected: ReadonlySet<string>,
     batchSteps: { up: boolean; down: boolean }) {
+    if (group.length < 2) return null;
     const batch = selected.has(row.key) && selected.size > 1;
     return <div className="day-order-controls" role="group" aria-label={`Order ${row.item.title} in Today`}>
       {(["up", "down"] as const).map((direction) => {
@@ -1494,12 +1581,20 @@ function App() {
   }
 
   function upcomingActions(row: UpcomingRow) {
+    function startDrag(event: PointerEvent<HTMLButtonElement>, field: DateField) {
+      if (taskWriteBusy || projectWorking || editDraft || !canMoveTasks()) return;
+      dateDrag.start(event, [{ id: row.item.id, row, field, trigger: event.currentTarget }],
+        new Set([row.day]), field === "deadline" ? deadlineDragHint : null);
+    }
+
     return <div className="upcoming-actions">
-      {row.start && <button className="secondary" type="button" aria-label={`Change start for ${row.item.title}`}
+      {row.start && <button className="secondary date-drag-handle" type="button" aria-label={`Change start for ${row.item.title}`}
         disabled={taskWriteBusy || projectWorking}
-        onClick={(event) => openSchedule(row.kind, row.item, "startDate", event.currentTarget)}>Start…</button>}
+        onPointerDown={(event) => startDrag(event, "startDate")}
+        onClick={(event) => openSchedule(row.kind, row.item, "startDate", event.currentTarget, { moveStart: true })}>Start…</button>}
       {row.due && <button className="secondary" type="button" aria-label={`Change deadline for ${row.item.title}`}
         disabled={taskWriteBusy || projectWorking}
+        onPointerDown={(event) => startDrag(event, "deadline")}
         onClick={(event) => openSchedule(row.kind, row.item, "deadline", event.currentTarget)}>Deadline…</button>}
     </div>;
   }
@@ -1614,14 +1709,16 @@ function App() {
   }
 
   return (
-    <div className="workspace" data-task-dragging={taskDrag.dragging || undefined} onKeyDown={workspaceKeys}
+    <div className="workspace" data-task-dragging={taskDrag.dragging || dateDrag.dragging || undefined} onKeyDown={workspaceKeys}
       onClickCapture={(event) => {
-        if (taskDrag.suppressClick.current) {
+        if (taskDrag.suppressClick.current || dateDrag.suppressClick.current) {
           event.preventDefault();
           event.stopPropagation();
           taskDrag.suppressClick.current = false;
+          dateDrag.suppressClick.current = false;
         }
       }}>
+      {dateDrag.preview && <UpcomingDragPreview preview={dateDrag.preview} />}
       {taskDrag.preview && <TaskDragPreview preview={taskDrag.preview} options={moveOptions} />}
       <aside className="sidebar">
         <div className="wordmark">
@@ -1899,8 +1996,8 @@ function App() {
               void navigateTo(next);
             }
           }} />}
-          {scheduleEditor && <ScheduleDialog {...scheduleEditor} today={today}
-            onSave={(expected, dates) => saveSchedule(scheduleEditor.target, expected, dates)} onClose={closeSchedule} />}
+          {scheduleEditor && <ScheduleDialog {...scheduleEditor} today={today} batch={Boolean(scheduleEditor.tasks)}
+            onSave={(expected, dates) => saveSchedule(scheduleEditor.target, expected, dates, scheduleEditor.tasks)} onClose={closeSchedule} />}
           {pauseTargets && <dialog ref={pauseTaskDialog} aria-labelledby="task-pause-title" aria-describedby="task-pause-description"
             onCancel={(event) => { event.preventDefault(); if (!lifecycleNow.current) closeTaskPause(); }}>
             <h2 id="task-pause-title">{pauseTargets.length === 1 ? "Pause task?" : `Pause ${pauseTargets.length} tasks?`}</h2>
@@ -2168,6 +2265,9 @@ function App() {
                   disabled={taskWriteBusy || headingWorking || projectWorking || areaMoving}
                   onClick={(event) => void openTaskMove(selectedTasks, event.currentTarget)}>Move…</button>
               )}
+              {activeView && selectedTasks.length > 1 && selectedTasks.every((item) => !item.paused) &&
+                <button type="button" className="secondary" disabled={taskWriteBusy || projectWorking}
+                  onClick={(event) => openBatchStart(selectedTasks, event.currentTarget)}>Set start dates…</button>}
               {activeView && selectedTasks.some((item) => !item.paused) && <button type="button" className="secondary" disabled={taskWriteBusy}
                 onClick={(event) => openTaskPause(selectedTasks.filter((item) => !item.paused), event.currentTarget)}>Pause…</button>}
               {activeView && selectedTasks.some((item) => item.paused) && <button type="button" className="secondary" disabled={taskWriteBusy}

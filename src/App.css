@@ -460,3 +460,8 @@ dialog p.error { color: var(--danger); }
 .upcoming-actions { display: flex; flex-wrap: wrap; gap: 6px; margin-inline-start: auto; }
 .upcoming-actions .secondary { padding: 4px 8px; }
 .upcoming-mark { border-radius: 2px; border-inline-start-width: 3px; }
+.date-drag-handle:not(:disabled) { cursor: grab; }
+.upcoming-day[data-drop-active="destination"] { outline: 2px solid var(--focus); outline-offset: 6px; }
+.date-view-actions > label { display: inline-flex; align-items: center; gap: 8px; }
+.date-view-actions input[type="checkbox"] { min-height: 0; margin: 0; accent-color: var(--accent); }
+.view-menu-trigger { width: 100%; text-align: start; background: transparent; color: var(--sidebar-ink); border-color: #85988c; }

@@ -583,6 +583,58 @@ pub(crate) async fn set_schedule(
     .map_err(|_| "Couldn’t save the schedule. Try again.".into())
 }
 
+#[derive(Serialize)]
+pub(crate) struct TaskScheduleWrite {
+    id: String,
+    dates: Schedule,
+}
+
+fn apply_task_starts(
+    store: &mut Store,
+    targets: Vec<TaskScheduleSnapshot>,
+    start_date: Option<String>,
+    selection: Option<SelectionContext>,
+) -> rusqlite::Result<WriteResult<Vec<TaskScheduleWrite>>> {
+    let (targets, ids) = unique_task_schedules(targets);
+    store
+        .history
+        .record(&mut store.connection, &ids, selection, |connection| {
+            targets
+                .into_iter()
+                .map(|target| {
+                    let dates = Schedule {
+                        start_date: start_date.clone(),
+                        ..target.expected.clone()
+                    };
+                    let record = Target::Task {
+                        id: target.id.clone(),
+                    };
+                    match record.update(connection, &target.expected, &dates)? {
+                        ScheduleResult::Saved => Ok(TaskScheduleWrite {
+                            id: target.id,
+                            dates,
+                        }),
+                        _ => Err(rusqlite::Error::QueryReturnedNoRows),
+                    }
+                })
+                .collect()
+        })
+}
+
+#[tauri::command]
+pub(crate) async fn set_task_start_dates(
+    store: State<'_, InboxStore>,
+    targets: Vec<TaskScheduleSnapshot>,
+    start_date: Option<String>,
+    selection: Option<SelectionContext>,
+) -> Result<WriteResult<Vec<TaskScheduleWrite>>, String> {
+    with_store(store, move |store| {
+        apply_task_starts(store, targets, start_date, selection)
+    })
+    .await
+    .map_err(|_| "Couldn’t save the start dates. Review the selected tasks and try again.".into())
+}
+
 fn apply_project_pause(
     store: &mut Store,
     id: &str,
@@ -620,23 +672,30 @@ fn apply_project_pause(
 }
 
 #[derive(Deserialize)]
-pub(crate) struct TaskPauseTarget {
+pub(crate) struct TaskScheduleSnapshot {
     id: String,
     expected: Schedule,
 }
 
-fn apply_tasks_pause(
-    store: &mut Store,
-    targets: Vec<TaskPauseTarget>,
-    paused: bool,
-    selection: Option<SelectionContext>,
-) -> rusqlite::Result<WriteResult<Vec<Task>>> {
+fn unique_task_schedules(
+    targets: Vec<TaskScheduleSnapshot>,
+) -> (Vec<TaskScheduleSnapshot>, Vec<String>) {
     let mut seen = HashSet::new();
     let targets: Vec<_> = targets
         .into_iter()
         .filter(|target| seen.insert(target.id.clone()))
         .collect();
     let ids: Vec<_> = targets.iter().map(|target| target.id.clone()).collect();
+    (targets, ids)
+}
+
+fn apply_tasks_pause(
+    store: &mut Store,
+    targets: Vec<TaskScheduleSnapshot>,
+    paused: bool,
+    selection: Option<SelectionContext>,
+) -> rusqlite::Result<WriteResult<Vec<Task>>> {
+    let (targets, ids) = unique_task_schedules(targets);
     store.history.record(&mut store.connection, &ids, selection, |connection| {
         let mut results = Vec::with_capacity(ids.len());
         for target in targets {
@@ -673,7 +732,7 @@ fn apply_tasks_pause(
 #[tauri::command]
 pub(crate) async fn set_tasks_paused(
     store: State<'_, InboxStore>,
-    targets: Vec<TaskPauseTarget>,
+    targets: Vec<TaskScheduleSnapshot>,
     paused: bool,
     selection: Option<SelectionContext>,
 ) -> Result<WriteResult<Vec<Task>>, String> {
@@ -1297,7 +1356,7 @@ mod tests {
             .unwrap();
         let targets = || {
             ["first", "second", "first"]
-                .map(|id| TaskPauseTarget {
+                .map(|id| TaskScheduleSnapshot {
                     id: id.into(),
                     expected: Schedule {
                         start_date: Some("2028-02-29".into()),
@@ -1350,6 +1409,79 @@ mod tests {
                 .value
                 .iter()
                 .all(|task| !task.paused && task.dates.start_date.as_deref() == Some("2028-02-29"))
+        );
+    }
+
+    #[test]
+    fn batch_start_updates_are_atomic_and_keep_deadlines_and_tonight() {
+        let directory = tempfile::tempdir().unwrap();
+        let mut store =
+            Store::new(persistence::open(&directory.path().join("pacery.sqlite3")).unwrap());
+        store
+            .connection
+            .execute_batch(
+                "INSERT INTO tasks (id,title,start_date,deadline,tonight_date) VALUES
+              ('first','First','2028-02-29','2028-03-01','2028-02-29'),
+              ('second','Second','2028-02-29','2028-03-01',NULL);
+             CREATE TRIGGER reject_start BEFORE UPDATE OF start_date ON tasks WHEN OLD.id='second'
+             BEGIN SELECT RAISE(ABORT,'injected failure'); END;",
+            )
+            .unwrap();
+        let targets = || {
+            ["first", "second", "first"]
+                .into_iter()
+                .map(|id| TaskScheduleSnapshot {
+                    id: id.into(),
+                    expected: Schedule {
+                        start_date: Some("2028-02-29".into()),
+                        deadline: Some("2028-03-01".into()),
+                        tonight_date: (id == "first").then(|| "2028-02-29".into()),
+                    },
+                })
+                .collect()
+        };
+        let proposed = Some("2028-03-02".into());
+        assert!(apply_task_starts(&mut store, targets(), proposed.clone(), None).is_err());
+        assert_eq!(store.history.state().revision, 0);
+        assert!(
+            read_tasks(&store.connection)
+                .unwrap()
+                .iter()
+                .all(|item| item.dates.start_date.as_deref() == Some("2028-02-29"))
+        );
+        store
+            .connection
+            .execute_batch("DROP TRIGGER reject_start")
+            .unwrap();
+        let write = apply_task_starts(&mut store, targets(), proposed.clone(), None).unwrap();
+        assert_eq!(write.value.len(), 2);
+        assert!(
+            write
+                .value
+                .iter()
+                .all(|item| item.dates.start_date == proposed
+                    && item.dates.deadline.as_deref() == Some("2028-03-01"))
+        );
+        assert_eq!(
+            write.value[0].dates.tonight_date.as_deref(),
+            Some("2028-02-29")
+        );
+        let retry = apply_task_starts(&mut store, targets(), proposed, None).unwrap();
+        assert_eq!(retry.history.revision, write.history.revision);
+        store
+            .history
+            .replay(
+                &mut store.connection,
+                Direction::Undo,
+                write.history.revision,
+                read_tasks,
+            )
+            .unwrap();
+        assert!(
+            read_tasks(&store.connection)
+                .unwrap()
+                .iter()
+                .all(|item| item.dates.start_date.as_deref() == Some("2028-02-29"))
         );
     }
 

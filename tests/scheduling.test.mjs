@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { dayOffset, localDay, nextMonday } from "../src/calendar.ts";
-import { historyByDay, todaySection } from "../src/dateViews.ts";
+import { applyDayOrder, historyByDay, isAnytime, startsTomorrow, stepSelection, todaySection, upcomingNodes } from "../src/dateViews.ts";
 
 test("calendar shortcuts preserve local days at month, leap and week boundaries", () => {
   assert.equal(dayOffset("2028-02-29", 1), "2028-03-01");
@@ -32,16 +32,14 @@ test("Logbook honors status and recomputes local days from the same UTC timestam
   assert.deepEqual([...historyByDay(entries, "all", "America/Los_Angeles")], [["2028-02-28", entries]]);
 });
 
-test("a selected batch moves one position while preserving selected order", async () => {
-  const { applyDayOrder, stepSelection } = await import("../src/dateViews.ts");
+test("a selected batch moves one position while preserving selected order", () => {
   const rows = ["task:a", "task:b", "project:c", "task:d"].map((key) => ({ key }));
   const batch = new Set(["task:b", "task:d"]);
   assert.deepEqual(stepSelection(rows, batch, "up").map(({ key }) => key), ["task:b", "task:a", "task:d", "project:c"]);
   assert.deepEqual(applyDayOrder(rows, ["task:d", "task:b"]).map(({ key }) => key), ["task:d", "task:b", "task:a", "project:c"]);
 });
 
-test("Upcoming groups matching dates, splits separate dates, and preserves paused deadlines", async () => {
-  const { upcomingNodes } = await import("../src/dateViews.ts");
+test("Upcoming groups matching dates, splits separate dates, and preserves paused deadlines", () => {
   const dates = { startDate: "2028-02-29", deadline: "2028-03-02", tonightDate: null };
   assert.deepEqual(upcomingNodes(dates, "2028-02-28", false), [
     { day: "2028-02-29", start: true, due: false },
@@ -54,4 +52,15 @@ test("Upcoming groups matching dates, splits separate dates, and preserves pause
   assert.deepEqual(upcomingNodes(dates, "2028-02-29", false),
     [{ day: "2028-03-02", start: false, due: true }]);
   assert.equal(dates.startDate, "2028-02-29");
+});
+
+test("Anytime and Tomorrow use availability and start dates independently of a future deadline", () => {
+  const dates = { startDate: null, deadline: "2028-03-02", tonightDate: null };
+  assert.equal(isAnytime(dates, "2028-02-28", false), true);
+  assert.equal(isAnytime(dates, "2028-02-28", false, false), false);
+  assert.equal(isAnytime(dates, "2028-02-28", true), false);
+  assert.equal(isAnytime({ ...dates, startDate: "2028-02-29" }, "2028-02-28", false), false);
+  assert.equal(startsTomorrow({ ...dates, startDate: "2028-02-29" }, "2028-02-29", false), true);
+  assert.equal(startsTomorrow({ ...dates, startDate: "2028-02-29" }, "2028-02-29", true), false);
+  assert.equal(startsTomorrow(dates, "2028-03-02", false), false);
 });
