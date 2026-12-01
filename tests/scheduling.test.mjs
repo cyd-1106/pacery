@@ -1,0 +1,33 @@
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import { dayOffset, localDay, nextMonday } from "../src/calendar.ts";
+import { historyByDay, todaySection } from "../src/dateViews.ts";
+
+test("calendar shortcuts preserve local days at month, leap and week boundaries", () => {
+  assert.equal(dayOffset("2028-02-29", 1), "2028-03-01");
+  assert.equal(dayOffset("2028-12-31", 1), "2029-01-01");
+  assert.equal(nextMonday("2028-02-28"), "2028-03-06");
+  assert.equal(nextMonday("2028-02-27"), "2028-02-28");
+});
+
+test("Tonight expires at midnight and Today is recomputed in a different time zone", () => {
+  const instant = new Date("2028-02-28T16:30:00Z");
+  assert.equal(localDay(instant, "Asia/Shanghai"), "2028-02-29");
+  assert.equal(localDay(instant, "America/Los_Angeles"), "2028-02-28");
+  const task = { startDate: "2028-02-29", deadline: "2028-03-01", tonightDate: "2028-02-29" };
+  assert.equal(todaySection(task, localDay(instant, "Asia/Shanghai"), false), "tonight");
+  assert.equal(todaySection(task, localDay(instant, "America/Los_Angeles"), false), null);
+  assert.equal(todaySection(task, "2028-03-01", false), "daytime");
+  assert.equal(todaySection(task, "2028-03-01", true), "pausedDue");
+  assert.equal(todaySection({...task, startDate: null, tonightDate: null}, "2028-03-01", false), "daytime");
+  assert.deepEqual(task, { startDate: "2028-02-29", deadline: "2028-03-01", tonightDate: "2028-02-29" });
+});
+
+test("Logbook honors status and recomputes local days from the same UTC timestamps", () => {
+  const entries = [
+    { id: "done", endedAt: "2028-02-28T16:30:00Z", status: "completed" },
+    { id: "canceled", endedAt: "2028-02-28T16:30:00Z", status: "canceled" },
+  ];
+  assert.deepEqual([...historyByDay(entries, "completed", "Asia/Shanghai")], [["2028-02-29", [entries[0]]]]);
+  assert.deepEqual([...historyByDay(entries, "all", "America/Los_Angeles")], [["2028-02-28", entries]]);
+});

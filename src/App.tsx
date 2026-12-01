@@ -14,13 +14,17 @@ import { HeadingDeleteDialog } from "./HeadingDeleteDialog";
 import type { Heading } from "./HeadingDeleteDialog";
 import { ProjectDialog } from "./ProjectDialog";
 import type { Project } from "./ProjectDialog";
-import { DateActions, readSchedule, ScheduleDialog, todayForSchedule } from "./ScheduleDialog";
+import { DateActions, readSchedule, ScheduleDialog } from "./ScheduleDialog";
 import type { DateField, Schedule, ScheduleResult, ScheduleTarget } from "./ScheduleDialog";
 import { ProjectEndDialog } from "./ProjectEndDialog";
 import type { ProjectEndTarget } from "./ProjectEndDialog";
 import { destinationKey, TaskDragPreview, TaskMoveDialog, useTaskDrag } from "./TaskMove";
 import type { Destination, MoveOption, Placement } from "./TaskMove";
 import { emptySelection, selectRow, selectionAfterRemoval, selectionAfterReplay } from "./selection";
+import { formatDay } from "./calendar";
+import { historyByDay, todaySection } from "./dateViews";
+import type { TodaySection } from "./dateViews";
+import { useLocalCalendar } from "./useLocalCalendar";
 import "./App.css";
 
 type Task = Schedule & {
@@ -37,7 +41,7 @@ type Task = Schedule & {
 };
 type LoadStatus = "loading" | "ready" | "error";
 type ArchiveView = "logbook" | "trash";
-type View = "inbox" | "archive" | ArchiveView | `area:${string}` | `project:${string}`;
+type View = "today" | "inbox" | "archive" | ArchiveView | `area:${string}` | `project:${string}`;
 type TaskAction = "complete" | "cancel" | "restore" | "trash" | "restoreFromTrash";
 type HistoryFilter = "completed" | "canceled" | "all";
 type PurgeTarget = { id: string; trashedAt: string };
@@ -59,7 +63,7 @@ type Replay = {
   projection: TaskProjection;
 };
 const initialBusinessHistory: BusinessHistory = { revision: 0, canUndo: false, canRedo: false };
-const viewTitle = { inbox: "Inbox", logbook: "Logbook", trash: "Trash", archive: "Archive" };
+const viewTitle = { today: "Today", inbox: "Inbox", logbook: "Logbook", trash: "Trash", archive: "Archive" };
 
 function isTextControl(target: EventTarget | null) {
   return target instanceof Element && Boolean(target.closest("input, textarea, select, [contenteditable]"));
@@ -70,17 +74,16 @@ function noteLinks(notes: string) {
   return Array.from(new Set(links.map((link) => link.replace(/[),.;!?]+$/, ""))));
 }
 
-function historyByDay<T extends { endedAt: string | null; status: string }>(tasks: T[], filter: HistoryFilter) {
-  const days = new Map<string, T[]>();
-  const format = new Intl.DateTimeFormat(undefined, { dateStyle: "full" });
-  for (const task of tasks) {
-    if (!task.endedAt || (filter !== "all" && task.status !== filter)) continue;
-    const day = format.format(new Date(task.endedAt));
-    const group = days.get(day);
-    if (group) group.push(task);
-    else days.set(day, [task]);
-  }
-  return days;
+const todaySections: { id: TodaySection; title: string }[] = [
+  { id: "daytime", title: "Daytime" },
+  { id: "tonight", title: "Tonight" },
+  { id: "pausedDue", title: "Paused but due" },
+];
+
+function Deadline({ day, today }: { day: string; today: string }) {
+  return <time className="task-deadline" dateTime={day} data-overdue={day < today || undefined}>
+    {day < today ? "Overdue" : "Due"} {formatDay(day)}
+  </time>;
 }
 
 function groupProjectTasks(tasks: Task[], headings: Heading[]) {
@@ -101,6 +104,7 @@ function taskDestination(task: Task): Destination {
 }
 
 function App() {
+  const { day: today, timeZone } = useLocalCalendar();
   const [businessHistory, setBusinessHistory] = useState(initialBusinessHistory);
   const [selection, setSelection] = useState(emptySelection);
   const [tasks, setTasks] = useState<Task[]>([]);
@@ -195,7 +199,7 @@ function App() {
   const projectSiblings = project ? projects.filter((item) => item.areaId === project.areaId) : [];
   const projectIndex = projectSiblings.findIndex(({ id }) => id === projectId);
   const pageTitle = project?.title ?? area?.name ?? (projectId ? "Project" : areaId ? "Area"
-    : viewTitle[archiveView ?? (isContainerArchive ? "archive" : "inbox")]);
+    : viewTitle[archiveView ?? (isContainerArchive ? "archive" : view === "today" ? "today" : "inbox")]);
   const inboxCount = tasks.filter((task) => task.areaId === null && task.projectId === null).length;
   const moveOptions: MoveOption[] = [
     { label: "Inbox", destination: { kind: "inbox" } },
@@ -315,7 +319,7 @@ function App() {
       const pending = navigationFocus.current;
       navigationFocus.current = null;
       const control = pending ? document.getElementById(pending) : null;
-      (control ?? input.current)?.focus();
+      (control ?? input.current ?? document.getElementById(view))?.focus();
     }
   }, [status, activeView, view]);
 
@@ -519,7 +523,12 @@ function App() {
       ?? areas.find(({ id }) => id === task.areaId)?.name ?? "Inbox";
   }
 
-  function matchesActiveView(task: Task) {
+  function taskPaused(task: Task, availableProjects = projects) {
+    return availableProjects.some((item) => item.id === task.projectId && item.paused);
+  }
+
+  function matchesActiveView(task: Task, availableProjects = projects) {
+    if (view === "today") return todaySection(task, today, taskPaused(task, availableProjects)) !== null;
     return task.areaId === areaId && task.projectId === projectId;
   }
 
@@ -756,11 +765,13 @@ function App() {
   }
 
   const historyDays = view === "logbook"
-    ? historyByDay([...history, ...projectHistory].sort((a, b) => (b.endedAt ?? "").localeCompare(a.endedAt ?? "")), historyFilter)
+    ? historyByDay([...history, ...projectHistory].sort((a, b) => (b.endedAt ?? "").localeCompare(a.endedAt ?? "")), historyFilter, timeZone)
     : new Map<string, (Task | ProjectLog)[]>();
-  const activeTasksInView = activeView ? tasks.filter(matchesActiveView) : [];
+  const activeTasksInView = activeView ? tasks.filter((task) => matchesActiveView(task)) : [];
   const projectGroups = project ? groupProjectTasks(activeTasksInView, projectHeadings) : [];
-  const visibleTasks = activeView ? project ? projectGroups.flatMap((group) => group.tasks) : activeTasksInView
+  const visibleTasks = activeView ? project ? projectGroups.flatMap((group) => group.tasks)
+    : view === "today" ? todaySections.flatMap(({ id }) => activeTasksInView.filter((task) => todaySection(task, today, taskPaused(task)) === id))
+      : activeTasksInView
     : view === "trash" ? history : Array.from(historyDays.values()).flat().filter((entry): entry is Task => !("canReopen" in entry));
   const visibleIds = visibleTasks.map(({ id }) => id);
   const selectedTasks = visibleTasks.filter(({ id }) => selection.ids.has(id));
@@ -925,9 +936,9 @@ function App() {
         && view === "logbook" && value.selection?.view === replayedProjectView);
       const nextView = returnToProject && replayedProjectView ? replayedProjectView : view;
       const visible = returnToProject ? activeTasks.filter((task) => task.projectId === value.projectId)
-        : activeView ? activeTasks.filter(matchesActiveView) : projection.archive ?? [];
+        : activeView ? activeTasks.filter((task) => matchesActiveView(task, projection.projects)) : projection.archive ?? [];
       const nextProject = returnToProject ? value.projectId : projectId;
-      const ordered = nextView === "logbook" ? Array.from(historyByDay(visible, historyFilter).values()).flat()
+      const ordered = nextView === "logbook" ? Array.from(historyByDay(visible, historyFilter, timeZone).values()).flat()
         : nextProject ? groupProjectTasks(visible, projection.headings.filter((item) => item.projectId === nextProject)).flatMap((group) => group.tasks)
           : visible;
       const original = direction === "undo" && value.selection?.view === nextView
@@ -1028,7 +1039,7 @@ function App() {
       const activeTasks = applyTaskProjection(value.projection);
       updateBusinessHistory(history);
       setMovingTasks(null);
-      const inView = activeTasks.filter(matchesActiveView);
+      const inView = activeTasks.filter((task) => matchesActiveView(task));
       const ordered = projectId
         ? groupProjectTasks(inView, value.projection.headings.filter((heading) => heading.projectId === projectId)).flatMap((group) => group.tasks)
         : inView;
@@ -1272,7 +1283,7 @@ function App() {
   function renderActiveTask(task: Task) {
     return (
       <li key={task.id} data-selected={selection.ids.has(task.id)} data-move-row={task.id}
-        data-move-title={task.title} data-move-target={destinationKey(taskDestination(task))}>
+        data-move-title={task.title} data-move-target={view === "today" ? undefined : destinationKey(taskDestination(task))}>
         {task.id === editDraft?.id ? (
           <div className="task-editor">
             <form
@@ -1351,6 +1362,7 @@ function App() {
             }}>
               {task.title}
             </button>
+            {task.deadline && <Deadline day={task.deadline} today={today} />}
           </div>
         )}
       </li>
@@ -1379,6 +1391,8 @@ function App() {
             Inbox
             {inboxCount > 0 && <span className="nav-count">{inboxCount}</span>}
           </a>
+          <a className="nav-item" href="#today" aria-current={view === "today" ? "page" : undefined}
+            onClick={(event) => void navigate(event, "today")}><span className="nav-mark today-mark" aria-hidden="true" />Today</a>
           <a className="nav-item" href="#logbook" aria-current={view === "logbook" ? "page" : undefined} onClick={(event) => void navigate(event, "logbook")}>
             <span className="nav-mark logbook-mark" aria-hidden="true" />
             Logbook
@@ -1563,8 +1577,8 @@ function App() {
               {historyDays.size === 0 && <p className="empty">No matching activity.</p>}
               {Array.from(historyDays, ([day, entries]) => (
                 <section className="history-day" key={day}>
-                  <h2>{day}</h2>
-                  <ul className="task-list" aria-label={day}>
+                  <h2>{formatDay(day, "full")}</h2>
+                  <ul className="task-list" aria-label={formatDay(day, "full")}>
                     {entries.map((task) => "canReopen" in task ? (
                       <li className="history-row project-history-row" key={`project:${task.id}`}
                         id={`log-project-${task.id}`} tabIndex={-1}>
@@ -1582,6 +1596,9 @@ function App() {
                       <li className="history-row" key={`task:${task.id}`} data-selected={selection.ids.has(task.id)}>
                         <div><button className="task-title" type="button" {...selectionControl(task)}>{task.title}</button><span className="task-status">{task.status === "completed" ? "Completed" : "Canceled"}</span></div>
                         <div className="row-actions">
+                          {task.projectId && projects.some(({ id }) => id === task.projectId) &&
+                            <a className="secondary" href={`#project:${task.projectId}`}
+                              onClick={(event) => navigate(event, `project:${task.projectId}`)}>Open project</a>}
                           <button className="secondary" id={`lifecycle-${task.id}`} type="button" aria-label={`Restore ${task.title} to ${activeDestination(task)}`} disabled={lifecycleBusy} onClick={() => void changeLifecycle([task], "restore")}>
                             Restore
                           </button>
@@ -1623,7 +1640,7 @@ function App() {
               </>
             )
           )}
-          {scheduleEditor && <ScheduleDialog {...scheduleEditor} today={todayForSchedule()}
+          {scheduleEditor && <ScheduleDialog {...scheduleEditor} today={today}
             onSave={(expected, dates) => saveSchedule(scheduleEditor.target, expected, dates)} onClose={closeSchedule} />}
           {purgeTargets && (
             <dialog ref={purgeDialog} aria-labelledby="purge-title" aria-describedby="purge-description" onCancel={(event) => {
@@ -1655,7 +1672,7 @@ function App() {
           )}
           {activeView && status === "ready" && (
             <>
-              <form className="capture" onSubmit={addTask}>
+              {view !== "today" && <form className="capture" onSubmit={addTask}>
                 <label htmlFor="task-title">New task</label>
                 <div className="capture-controls">
                   <input
@@ -1683,8 +1700,31 @@ function App() {
                   </select>
                 </div>}
                 {saveError && <p className="error" role="alert">Task couldn’t be saved. Your draft is still here.</p>}
-              </form>
-              {project ? (
+              </form>}
+              {view === "today" ? (
+                <>
+                  <p className="view-date"><time dateTime={today}>{formatDay(today, "full")}</time></p>
+                  {projectStatus === "loading" && <p role="status">Opening projects…</p>}
+                  {projectStatus === "ready" && todaySections.map(({ id, title }) => {
+                    const members = visibleTasks.filter((task) => todaySection(task, today, taskPaused(task)) === id);
+                    const cards = projects.filter((item) => todaySection(item, today, item.paused) === id);
+                    if (!members.length && !cards.length && id !== "daytime") return null;
+                    return <section className="date-section" key={id} aria-labelledby={`today-${id}`}>
+                      <h2 id={`today-${id}`}>{title}</h2>
+                      {cards.length + members.length === 0
+                        ? <p className="empty">No tasks or projects planned for this section.</p>
+                        : <ul className="task-list" aria-labelledby={`today-${id}`}>
+                          {cards.map((item) => <li className="dated-project" key={`project:${item.id}`}>
+                            {projectLink(item, "project-link")}
+                            {item.deadline && <Deadline day={item.deadline} today={today} />}
+                          </li>)}
+                          {members.map(renderActiveTask)}
+                        </ul>}
+                    </section>;
+                  })}
+                  {projectStatus === "error" && <p role="alert">Projects couldn’t open. Retry from the sidebar.</p>}
+                </>
+              ) : project ? (
                 headingStatus === "ready" ? projectGroups.map(({ heading, tasks: members }, groupIndex) => {
                   const labelId = heading ? `heading-${heading.id}` : "project-ungrouped-title";
                   const blocked = taskWriteBusy || projectWorking || headingWorking;

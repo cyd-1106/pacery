@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import type { FormEvent } from "react";
-import { dayOffset, formatDay, localDay, nextMonday } from "./calendar";
+import { dayOffset, formatDay, nextMonday } from "./calendar";
 
 export type Schedule = { startDate: string | null; deadline: string | null; tonightDate: string | null };
 export type DateField = "startDate" | "deadline";
@@ -124,8 +124,4 @@ export function ScheduleDialog({ target, field, initialStart, today, onSave, onC
       </div>
     </form>
   </dialog>;
-}
-
-export function todayForSchedule() {
-  return localDay();
 }

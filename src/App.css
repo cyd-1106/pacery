@@ -431,3 +431,11 @@ dialog p.error { color: var(--danger); }
 .date-actions { display: flex; flex-wrap: wrap; gap: 8px; }
 .date-conflict { border-inline-start: 2px solid var(--danger); padding-inline-start: 10px; }
 .date-conflict p { margin-block: 4px 8px; }
+
+.date-section { margin-block: 22px; }
+.date-section h2 { font: 21px/1.3 Georgia, "Songti SC", serif; margin: 0 0 8px; }
+.view-date, .task-deadline { color: var(--secondary); }
+.task-deadline { font-size: 0.8rem; margin-inline-start: auto; flex: none; }
+.task-deadline[data-overdue] { color: var(--danger); }
+.dated-project { display: flex; align-items: center; gap: 10px; padding-inline-end: 10px; }
+.today-mark { border-radius: 50%; }
