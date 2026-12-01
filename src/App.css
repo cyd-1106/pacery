@@ -730,8 +730,21 @@ dialog p.error { color: var(--danger); }
 .jump-date { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }
 .jump-date label { font-size: 0.875rem; color: var(--secondary); }
 .upcoming-actions { display: flex; flex-wrap: wrap; gap: 6px; margin-inline-start: auto; }
-.upcoming-actions .secondary { padding: 4px 8px; }
-.date-drag-handle:not(:disabled) { cursor: grab; }
+.date-role {
+  display: inline-flex;
+  align-items: center;
+  min-height: 25px;
+  padding: 3px 7px;
+  border-radius: 5px;
+  background: var(--selection);
+  color: var(--ink);
+  font-size: 12px;
+  white-space: nowrap;
+}
+.date-role[data-date-role="deadline"] { color: var(--danger); }
+button.date-role { border: 1px solid var(--input-border); }
+button.date-role:hover { text-decoration: underline; }
+.date-drag-handle[data-date-role="startDate"]:not(:disabled) { cursor: grab; }
 .upcoming-day[data-drop-active="destination"] { outline: 2px solid var(--focus); outline-offset: 6px; }
 .date-view-actions > label { display: inline-flex; align-items: center; gap: 8px; }
 .date-view-actions input[type="checkbox"] { min-height: 0; margin: 0; accent-color: var(--accent); }

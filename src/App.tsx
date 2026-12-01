@@ -64,7 +64,7 @@ function standaloneCapture(day: string | null): CaptureTarget {
 }
 type UpcomingRow = TodayRow & UpcomingNode;
 type ScheduleOptions = { initialStart?: string; moveStart?: boolean; switchField?: boolean };
-type UpcomingDragSource = { id: string; row: UpcomingRow; field: DateField; trigger: HTMLButtonElement };
+type UpcomingDragSource = { id: string; row: UpcomingRow; field: DateField; trigger: HTMLElement };
 type LoadStatus = "loading" | "ready" | "error";
 type ArchiveView = "logbook" | "trash";
 type View = keyof typeof viewTitle | `area:${string}` | `project:${string}` | `tag:${string}`;
@@ -223,6 +223,7 @@ function App() {
   const [returningToSearchOrigin, setReturningToSearchOrigin] = useState<SearchContext | null>(null);
   const page = useRef<HTMLElement>(null);
   const [upcomingDay, setUpcomingDay] = useState<string | null>(null);
+  const upcomingFocusNode = useRef<{ id: string; day: string } | null>(null);
   const [jumpDate, setJumpDate] = useState<string | null>(null);
   const [groupToday, setGroupToday] = useState(false);
   const [selectedTodayProject, setSelectedTodayProject] = useState<string | null>(null);
@@ -246,6 +247,7 @@ function App() {
   const [pauseError, setPauseError] = useState("");
   const [scheduleEditor, setScheduleEditor] = useState<({ target: ScheduleTarget; field: DateField; tasks?: Task[] } & ScheduleOptions) | null>(null);
   const scheduleTrigger = useRef<HTMLElement | null>(null);
+  const scheduleReturn = useRef<{ trigger: HTMLElement | null; target?: ScheduleTarget } | null>(null);
   const [headings, setHeadings] = useState<Heading[]>([]);
   const [headingStatus, setHeadingStatus] = useState<LoadStatus>("loading");
   const [headingLoadAttempt, setHeadingLoadAttempt] = useState(0);
@@ -974,14 +976,19 @@ function App() {
   }
 
   function closeSchedule() {
-    const target = scheduleEditor?.target;
+    scheduleReturn.current = { target: scheduleEditor?.target, trigger: scheduleTrigger.current };
     setScheduleEditor(null);
-    requestAnimationFrame(() => {
-      const trigger = scheduleTrigger.current;
-      const record = target?.kind === "task" ? document.getElementById(`edit-${target.id}`) : null;
-      (trigger?.isConnected ? trigger : record ?? document.getElementById(view))?.focus();
-    });
   }
+
+  useLayoutEffect(() => {
+    const origin = scheduleReturn.current;
+    if (scheduleEditor || !origin) return;
+    scheduleReturn.current = null;
+    const target = origin.target?.kind === "task" ? rowControl(origin.target.id) : null;
+    const day = origin.trigger?.closest<HTMLElement>("[data-upcoming-day]")?.dataset.upcomingDay;
+    const dayHeading = day ? document.getElementById(`upcoming-${day}`) : null;
+    (origin.trigger?.isConnected ? origin.trigger : target ?? dayHeading ?? document.getElementById(view))?.focus();
+  }, [scheduleEditor, view]);
 
   function updateTaskSchedules(writes: { id: string; dates: Schedule }[]) {
     const updated = new Map(writes.map(({ id, dates }) => [id, dates]));
@@ -1024,6 +1031,12 @@ function App() {
     if (result.value.status === "invalidDate") return result.value;
     const saved = result.value.status === "changed" ? result.value.dates : dates;
     if (target.kind === "task") {
+      if (view === "upcoming" && result.value.status === "saved") {
+        const current = upcomingFocusNode.current;
+        const day = current?.id === target.id && current.day === expected.deadline && current.day !== expected.startDate
+          ? saved.deadline ?? saved.startDate : saved.startDate ?? saved.deadline;
+        upcomingFocusNode.current = day ? { id: target.id, day } : null;
+      }
       updateTaskSchedules([{ id: target.id, dates: saved }]);
     } else {
       setProjects((items) => items.map((item) => item.id === target.id ? { ...item, ...saved } : item));
@@ -1706,7 +1719,9 @@ function App() {
   }
 
   function rowControl(id: string) {
-    return document.getElementById(`edit-${id}`) ?? document.getElementById(`log-task-${id}`);
+    const occurrence = view === "upcoming" ? upcomingFocusNode.current : null;
+    const exact = occurrence?.id === id ? document.getElementById(`edit-${id}-${occurrence.day}`) : null;
+    return exact ?? document.getElementById(`edit-${id}`) ?? document.getElementById(`log-task-${id}`);
   }
 
   function focusRow(id: string) {
@@ -1804,6 +1819,8 @@ function App() {
     const trigger = event.currentTarget.querySelector<HTMLButtonElement>(".task-title");
     if (!trigger) return;
     event.preventDefault();
+    const day = event.currentTarget.closest<HTMLElement>("[data-upcoming-day]")?.dataset.upcomingDay;
+    if (day) upcomingFocusNode.current = { id: task.id, day };
     openSelectionMenu(trigger, task);
   }
 
@@ -2171,21 +2188,27 @@ function App() {
   }
 
   function upcomingActions(row: UpcomingRow) {
-    function startDrag(event: PointerEvent<HTMLButtonElement>, field: DateField) {
-      if (taskWriteBusy || projectWorking || editDraft || !canMoveTasks()) return;
-      dateDrag.start(event, [{ id: row.item.id, row, field, trigger: event.currentTarget }],
-        new Set([row.day]), field === "deadline" ? deadlineDragHint : null);
+    const chosen = upcomingFocusNode.current;
+    const selectedDay = chosen?.id === row.item.id ? chosen.day : upcomingTaskDays.get(row.item.id);
+    const canEdit = row.kind === "project" || (selection.ids.has(row.item.id) && selectedDay === row.day);
+    function role(field: DateField, label: string) {
+      const isStart = field === "startDate";
+      const startDrag = (event: PointerEvent<HTMLElement>) => {
+        if (taskWriteBusy || projectWorking || editDraft || !canMoveTasks()) return;
+        dateDrag.start(event, [{ id: row.item.id, row, field, trigger: event.currentTarget }],
+          new Set([row.day]), isStart ? null : deadlineDragHint);
+      };
+      return canEdit ? <button className="date-role date-drag-handle" type="button"
+        data-date-role={field} aria-label={format(isStart ? "Change start for {name}" : "Change deadline for {name}", { name: row.item.title })}
+        disabled={taskWriteBusy || projectWorking} onPointerDown={startDrag}
+        onClick={(event) => openSchedule(row.kind, row.item, field, event.currentTarget, isStart ? { moveStart: true } : undefined)}>
+        {label}
+      </button> : <span className="date-role date-drag-handle" data-date-role={field} onPointerDown={startDrag}>{label}</span>;
     }
 
     return <div className="upcoming-actions">
-      {row.start && <button className="secondary date-drag-handle" type="button" aria-label={format("Change start for {name}", { name: row.item.title })}
-        disabled={taskWriteBusy || projectWorking}
-        onPointerDown={(event) => startDrag(event, "startDate")}
-        onClick={(event) => openSchedule(row.kind, row.item, "startDate", event.currentTarget, { moveStart: true })}>{t("Start…")}</button>}
-      {row.due && <button className="secondary" type="button" aria-label={format("Change deadline for {name}", { name: row.item.title })}
-        disabled={taskWriteBusy || projectWorking}
-        onPointerDown={(event) => startDrag(event, "deadline")}
-        onClick={(event) => openSchedule(row.kind, row.item, "deadline", event.currentTarget)}>{t("Deadline…")}</button>}
+      {row.start && role("startDate", t("Start"))}
+      {row.due && role("deadline", t("Deadline"))}
     </div>;
   }
 
@@ -2291,6 +2314,11 @@ function App() {
             <button className="complete-task" id={`lifecycle-${task.id}${suffix}`} type="button" aria-label={format("Complete {name}", { name: task.title })} disabled={lifecycleBusy || checklistBusy} onClick={() => void changeLifecycle([task], "complete")} />
           <button className="task-title" type="button" {...selectionProps} id={`edit-${task.id}${suffix}`}
             tabIndex={secondaryNode ? 0 : selectionProps.tabIndex}
+            onFocus={() => { if (node) upcomingFocusNode.current = { id: task.id, day: node.day }; }}
+            onClick={(event) => {
+              if (node) upcomingFocusNode.current = { id: task.id, day: node.day };
+              selectionProps.onClick(event);
+            }}
             onPointerDown={(event) => {
               if (!node && !editDraft && canMoveTasks()) {
                 const sources = selection.ids.has(task.id) ? selectedTasks : [task];
