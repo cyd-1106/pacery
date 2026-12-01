@@ -93,6 +93,7 @@ const lastViewKey = "pacery.lastView";
 
 function initialView(): View {
   const saved = localStorage.getItem(lastViewKey);
+  if (saved === null) return "inbox";
   if (saved && isBuiltIn(saved)) return saved;
   if (saved?.startsWith("area:") && saved.length > 5) return `area:${saved.slice(5)}`;
   if (saved?.startsWith("project:") && saved.length > 8) return `project:${saved.slice(8)}`;
