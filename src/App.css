@@ -718,6 +718,17 @@ dialog p.error { color: var(--danger); }
   margin-block: 0.75rem;
 }
 
+.tag-chip {
+  min-height: 28px;
+  padding: 4px 9px;
+  background: var(--selection);
+  color: var(--ink);
+  overflow-wrap: anywhere;
+}
+.tag-result-row { padding-inline: 8px; }
+.tag-result-row > span { display: block; color: var(--secondary); padding-block-end: 7px; font-size: 13px; }
+.tag-results .date-view-actions p { margin: 0; color: var(--secondary); font-size: 14px; }
+
 .tag-toolbar summary, .tag-fields summary {
   cursor: pointer;
   padding-block: 0.4rem;

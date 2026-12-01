@@ -1,4 +1,10 @@
 export const chinese = {
+  "Active tasks and projects in all locations": "所有位置的活跃任务与项目",
+  "Back to previous view": "返回原视图",
+  "No active items use this tag.": "没有使用此标签的活跃项目或任务。",
+  "Remove filter {name}": "移除「{name}」筛选",
+  "Tag results": "标签结果",
+  "This tag is unavailable.": "此标签已不可用。",
   "1 matching task": "匹配 1 项任务",
   "1 task": "1 个任务",
   "Actions": "操作",

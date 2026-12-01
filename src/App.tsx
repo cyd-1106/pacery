@@ -62,7 +62,7 @@ type ScheduleOptions = { initialStart?: string; moveStart?: boolean; switchField
 type UpcomingDragSource = { id: string; row: UpcomingRow; field: DateField; trigger: HTMLButtonElement };
 type LoadStatus = "loading" | "ready" | "error";
 type ArchiveView = "logbook" | "trash";
-type View = keyof typeof viewTitle | `area:${string}` | `project:${string}`;
+type View = keyof typeof viewTitle | `area:${string}` | `project:${string}` | `tag:${string}`;
 type SelectionCommand = {
   key: string; label: string; run: (trigger: HTMLButtonElement) => void; disabled: boolean; danger: boolean;
 };
@@ -215,7 +215,9 @@ function App() {
   const compactNavToggle = useRef<HTMLButtonElement>(null);
   const [tagCatalog, setTagCatalog] = useState<TagCatalog>({ tags: [], memberships: [] });
   const [tagError, setTagError] = useState(false);
-  const [tagFilters, setTagFilters] = useState<string[]>([]);
+  const [tagFiltersByView, setTagFiltersByView] = useState<Partial<Record<View, string[]>>>({});
+  const [revealedTask, setRevealedTask] = useState<{ view: View; id: string } | null>(null);
+  const tagBack = useRef<View>("inbox");
   const [tagDialog, setTagDialog] = useState<{ mode: "manage" | "assign"; tasks: TagTarget[]; projects: string[] } | null>(null);
   const tagTrigger = useRef<HTMLElement | null>(null);
   const tagRead = useRef(0);
@@ -319,6 +321,8 @@ function App() {
   const shortcutView = view === "tomorrow" || view === "deadlines" || view === "all-projects";
   const tomorrow = dayOffset(today, 1);
   const upcomingCaptureDay = upcomingDay && upcomingDay > today ? upcomingDay : tomorrow;
+  const tagId = view.startsWith("tag:") ? view.slice(4) : null;
+  const displayedTag = tagCatalog.tags.find((tag) => tag.id === tagId);
   const areaId = view.startsWith("area:") ? view.slice(5) : null;
   const projectId = view.startsWith("project:") ? view.slice(8) : null;
   const areaIndex = areas.findIndex(({ id }) => id === areaId);
@@ -329,7 +333,7 @@ function App() {
   const projectArea = areas.find(({ id }) => id === project?.areaId);
   const projectSiblings = project ? projects.filter((item) => item.areaId === project.areaId) : [];
   const projectIndex = projectSiblings.findIndex(({ id }) => id === projectId);
-  const pageTitle = project?.title ?? area?.name ?? (isBuiltIn(view) ? viewTitle[view] : projectId ? t("Project") : t("Area"));
+  const pageTitle = (tagId ? displayedTag?.name ?? t("Tag results") : undefined) ?? project?.title ?? area?.name ?? (isBuiltIn(view) ? viewTitle[view] : projectId ? t("Project") : t("Area"));
   const membershipByTarget = new Map<string, Set<string>>();
   for (const link of tagCatalog.memberships) {
     const key = tagTargetKey(link);
@@ -337,13 +341,22 @@ function App() {
     if (existing) existing.add(link.tagId);
     else membershipByTarget.set(key, new Set([link.tagId]));
   }
-  const activeTagFilters = tagFilters.filter((id) => tagCatalog.tags.some((tag) => tag.id === id));
+  const activeTagFilters = (tagFiltersByView[view] ?? []).filter((id) => tagCatalog.tags.some((tag) => tag.id === id));
+  function setViewTagFilters(update: (ids: string[]) => string[]) {
+    setTagFiltersByView((current) => ({ ...current, [view]: update(current[view] ?? []) }));
+    setSelection(emptySelection);
+    setSelectedTodayProject(null);
+    setRevealedTask(null);
+  }
   function matchesTags(kind: TagTarget["kind"], id: string) {
     const assigned = membershipByTarget.get(tagTargetKey({ kind, id }));
+    if (tagId) return assigned?.has(tagId) ?? false;
+    if (kind === "task" && revealedTask?.view === view && revealedTask.id === id) return true;
     return activeTagFilters.every((tag) => assigned?.has(tag));
   }
   const inboxCount = tasks.filter((task) => !task.standalone && task.areaId === null && task.projectId === null).length;
   const moveOptions = moveChoices(areas, projects, headings);
+  const moveOptionByKey = new Map(moveOptions.map((option) => [destinationKey(option.destination), option]));
   const projectDestination: Destination | null = projectId ? { kind: "project", id: projectId, headingId } : null;
   const localCaptureTarget: CaptureTarget = projectDestination
     ? { destination: projectDestination, day: null, label: pageTitle }
@@ -353,7 +366,7 @@ function App() {
           : view === "anytime" ? standaloneCapture(null) : inboxCapture;
   const captureTarget = captureDraft?.target ?? localCaptureTarget;
   const captureKey = destinationKey(captureTarget.destination);
-  const captureOption = moveOptions.find(({ destination }) => destinationKey(destination) === captureKey);
+  const captureOption = moveOptionByKey.get(captureKey);
   const captureTargetMissing = saveError === "destination" ||
     (captureTarget.destination.kind === "area" ? areaStatus === "ready" :
       captureTarget.destination.kind === "project" && projectStatus === "ready" && headingStatus === "ready") && !captureOption;
@@ -364,7 +377,7 @@ function App() {
   const captureHeading = captureTarget.destination.kind === "project" && captureTarget.destination.id === projectId
     ? captureTarget.destination.headingId : undefined;
   const captureVisible = status === "ready" &&
-    ((activeView && view !== "someday" && view !== "today" && !shortcutView) || captureRequested || !!captureDraft);
+    ((activeView && !tagId && view !== "someday" && view !== "today" && !shortcutView) || captureRequested || !!captureDraft);
   const taskDrag = useTaskDrag<Task>((sources, key, placement) => {
     if (key === todayOrderDestination && placement) {
       void reorderDayByDrop(sources, placement);
@@ -720,6 +733,7 @@ function App() {
     setCaptureHeadingId(null);
     setCaptureRequested(false);
     setChangingCaptureTarget(false);
+    setRevealedTask(null);
     setSelection(emptySelection);
     setSelectedTodayProject(null);
     setCompactNavOpen(false);
@@ -796,6 +810,7 @@ function App() {
   }
 
   function matchesActiveView(task: Task, availableProjects = projects) {
+    if (tagId) return true;
     if (view === "today") return todaySection(task, today, taskPaused(task, availableProjects)) !== null;
     if (view === "anytime") return isAnytime(task, today, taskPaused(task, availableProjects),
       task.standalone || task.areaId !== null || task.projectId !== null);
@@ -1110,6 +1125,17 @@ function App() {
     }
   }
 
+  function taskPath(task: Task) {
+    const key = destinationKey(taskDestination(task));
+    return moveOptionByKey.get(key)?.label ?? activeDestination(task);
+  }
+
+  function openOriginalTask(task: Task) {
+    const destination: View = task.projectId ? `project:${task.projectId}` : task.areaId ? `area:${task.areaId}`
+      : !task.standalone ? "inbox" : task.paused ? "someday" : task.startDate && task.startDate > today ? "upcoming" : "anytime";
+    void openFindResult({ kind: "Task", id: task.id, title: task.title, destination, focusId: `edit-${task.id}`, rank: 0 });
+  }
+
   function projectLink(item: Project, className: string) {
     return <a key={item.id} className={className} href={`#project:${item.id}`}
       data-move-target={destinationKey({ kind: "project", id: item.id, headingId: null })}
@@ -1241,7 +1267,10 @@ function App() {
     tagRead.current++;
     setTagCatalog(value);
     setTagError(false);
-    if (edit.action === "delete") setTagFilters((current) => current.filter((id) => id !== edit.id));
+    if (edit.action === "delete") {
+      setTagFiltersByView((current) => Object.fromEntries(Object.entries(current)
+        .map(([key, ids]) => [key, (ids ?? []).filter((id) => id !== edit.id)])));
+    }
     updateBusinessHistory(history);
   }
 
@@ -1392,7 +1421,8 @@ function App() {
     projectRead.current++;
     headingRead.current++;
     containerArchiveRead.current++;
-    setTagFilters([]);
+    setTagFiltersByView({});
+    setRevealedTask(null);
     checklistHistory.current.clear();
     setBusinessHistory((current) => ({ ...current, canUndo: false, canRedo: false }));
     setSelection(emptySelection);
@@ -1496,18 +1526,8 @@ function App() {
 
   async function openFindResult(hit: SearchHit) {
     setViewMenuOpen(false);
-    if (hit.kind === "Tag") {
-      setSelection(emptySelection);
-      setTagFilters([hit.id]);
-      const target = activeView ? view : "anytime";
-      if (await navigateTo(target)) {
-        setCompactNavOpen(false);
-        setFindFocus({ view: target, id: "active-tag-filter" });
-      }
-      else closeViewMenu();
-      return;
-    }
-    const target = hit.destination as View;
+    const target = hit.kind === "Tag" ? `tag:${hit.id}` as const : hit.destination as View;
+    if (hit.kind === "Tag" && !tagId) tagBack.current = view;
     if (target === view && hit.focusId && editDraft && !await saveEdit(undefined, false)) {
       document.getElementById("edit-title")?.focus();
       return;
@@ -1518,7 +1538,7 @@ function App() {
     }
     setCompactNavOpen(false);
     if (target === "logbook" && hit.focusId) setHistoryFilter("all");
-    if (hit.focusId) setTagFilters([]);
+    if (hit.kind === "Task" && hit.focusId) setRevealedTask({ view: target, id: hit.id });
     setFindFocus({ view: target, id: hit.focusId ?? target });
   }
 
@@ -1532,7 +1552,7 @@ function App() {
       document.getElementById(view)?.focus();
       setFindFocus(null);
     }
-  }, [findFocus, view, activeView, status, headingStatus, historyStatus, tasks, history, projectHistory, activeTagFilters.length]);
+  }, [findFocus, view, activeView, status, headingStatus, historyStatus, tasks, history, projectHistory, activeTagFilters.length, revealedTask]);
 
   function workspaceKeys(event: KeyboardEvent<HTMLDivElement>) {
     if (!event.defaultPrevented && (event.metaKey || event.ctrlKey) && event.shiftKey && !event.altKey
@@ -2318,7 +2338,7 @@ function App() {
               const parent = areas.find(({ id }) => id === item.areaId);
               return { ...item, path: parent ? `${parent.name} / ${item.title}` : item.title };
             })} onEdit={editTags} onClose={closeTags} />}
-          {activeView && tagCatalog.tags.length > 0 && <div className="tag-toolbar">
+          {activeView && !tagId && tagCatalog.tags.length > 0 && <div className="tag-toolbar">
             <details>
               <summary id="active-tag-filter">{t("Filter by tags")}{activeTagFilters.length ? ` (${activeTagFilters.length})` : ""}</summary>
               <fieldset className="tag-fields">
@@ -2326,18 +2346,22 @@ function App() {
                 <ul className="tag-options">{tagCatalog.tags.map(({ id, name }) => <li key={id}><label>
                   <input type="checkbox" checked={activeTagFilters.includes(id)} onChange={(event) => {
                     const checked = event.target.checked;
-                    setSelection(emptySelection);
-                    setSelectedTodayProject(null);
-                    setTagFilters((current) => checked ? [...current, id] : current.filter((tag) => tag !== id));
+                    setViewTagFilters((current) => checked ? [...current, id] : current.filter((tag) => tag !== id));
                   }} />{name}
                 </label></li>)}</ul>
               </fieldset>
             </details>
+            {activeTagFilters.map((id) => {
+              const name = tagCatalog.tags.find((tag) => tag.id === id)?.name ?? id;
+              return <button key={id} type="button" className="tag-chip" aria-label={format("Remove filter {name}", { name })}
+                onClick={() => {
+                  setViewTagFilters((current) => current.filter((tag) => tag !== id));
+                  document.getElementById("active-tag-filter")?.focus();
+                }}>{name} ×</button>;
+            })}
             {!!activeTagFilters.length && <button type="button" className="secondary" onClick={() => {
-              setTagFilters([]);
-              setSelection(emptySelection);
-              setSelectedTodayProject(null);
-              document.querySelector<HTMLElement>(".tag-toolbar summary")?.focus();
+              setViewTagFilters(() => []);
+              document.getElementById("active-tag-filter")?.focus();
             }}>{t("Clear tag filters")}</button>}
             {view === "inbox" && status === "ready" && activeTagFilters.length > 0 && <span className="tag-label" role="status">
               {visibleTasks.length === 1 ? t("1 matching task") : format("{count} matching tasks", { count: visibleTasks.length })}
@@ -2630,7 +2654,31 @@ function App() {
           )}
           {activeView && status === "ready" && (
             <>
-              {view === "today" ? (
+              {tagId ? (
+                <section className="tag-results" aria-label={t("Tag results")}>
+                  <div className="date-view-actions">
+                    <p>{t("Active tasks and projects in all locations")}</p>
+                    <button className="secondary" type="button" onClick={() => void navigateTo(tagBack.current)}>
+                      {t("Back to previous view")}
+                    </button>
+                  </div>
+                  {tagError ? <p className="empty">{t("Tags couldn’t load.")}</p>
+                    : !displayedTag ? <p className="empty">{t("This tag is unavailable.")}</p> : (() => {
+                      const taggedProjects = projects.filter((item) => matchesTags("project", item.id));
+                      if (!visibleTasks.length && !taggedProjects.length) return <p className="empty">{t("No active items use this tag.")}</p>;
+                      return <ul className="task-list" aria-label={t("Tag results")}>
+                        {visibleTasks.map((task) => <li className="tag-result-row" key={task.id}>
+                          <button type="button" className="task-title" onClick={() => openOriginalTask(task)}>{task.title}</button>
+                          <span>{taskPath(task)}</span>
+                        </li>)}
+                        {taggedProjects.map((item) => <li className="tag-result-row" key={`project:${item.id}`}>
+                          {projectLink(item, "project-link")}
+                          <span>{areas.find(({ id }) => id === item.areaId)?.name ?? t("Project")}</span>
+                        </li>)}
+                      </ul>;
+                    })()}
+                </section>
+              ) : view === "today" ? (
                 <>
                   <div className="date-view-actions today-view-actions">
                     {!captureVisible && <button id="today-new-task" className="secondary" type="button"
