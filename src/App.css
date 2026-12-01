@@ -243,6 +243,7 @@ body { margin: 0; }
 
 .page-title { min-width: 0; }
 .page-title .view-date { display: block; margin-block-start: 6px; font-size: 14px; }
+.page :is(h1, h2)[tabindex="-1"]:focus { outline: none; }
 .history-actions { display: flex; flex-wrap: wrap; gap: 6px; }
 .history-actions button { min-height: 34px; padding: 5px 12px; font-size: 13px; }
 
