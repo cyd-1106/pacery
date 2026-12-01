@@ -1880,13 +1880,19 @@ function App() {
           <span className="brand-mark" aria-hidden="true" />
           Pacery
         </div>
-        <nav className="workspace-navigation" aria-label={t("Workspace")}>
+        <div className="sidebar-shortcuts">
           <button type="button" className="nav-item view-menu-trigger" aria-keyshortcuts={shortcut("Shift+F")}
-            disabled={taskWriteBusy || projectWorking} onClick={(event) => openViewMenu(event.currentTarget)}>{t("Quick Find…")}</button>
-          {quickEntryAvailable && <button type="button" className="nav-item view-menu-trigger"
+            disabled={taskWriteBusy || projectWorking} onClick={(event) => openViewMenu(event.currentTarget)}>
+            <span className="search-mark" aria-hidden="true" />
+            <span>{t("Quick Find…")}</span>
+            <kbd aria-hidden="true">{shortcut("Shift+F").startsWith("Meta") ? "⇧⌘F" : "Ctrl+⇧+F"}</kbd>
+          </button>
+          {quickEntryAvailable && <button type="button" className="nav-item sidebar-action"
             onClick={() => {
               void invoke("open_quick_entry").catch(() => setLifecycleError(t("Quick Entry couldn’t open. Try again.")));
-            }}>{t("Quick Entry…")}</button>}
+            }}><span className="add-mark" aria-hidden="true" />{t("Quick Entry…")}</button>}
+        </div>
+        <nav className="workspace-navigation" aria-label={t("Workspace")}>
           <a className="nav-item" href="#inbox" data-move-target="inbox"
             aria-current={view === "inbox" ? "page" : undefined} onClick={(event) => void navigate(event, "inbox")}>
             <span className="nav-mark" aria-hidden="true" />
@@ -1901,19 +1907,6 @@ function App() {
             onClick={(event) => void navigate(event, "anytime")}><span className="nav-mark anytime-mark" aria-hidden="true" />{t("Anytime")}</a>
           <a className="nav-item" href="#someday" aria-current={view === "someday" ? "page" : undefined}
             onClick={(event) => void navigate(event, "someday")}><span className="nav-mark someday-mark" aria-hidden="true" />{t("Someday")}</a>
-          <a className="nav-item" href="#logbook" aria-current={view === "logbook" ? "page" : undefined} onClick={(event) => void navigate(event, "logbook")}>
-            <span className="nav-mark logbook-mark" aria-hidden="true" />
-            {t("Logbook")}
-          </a>
-          <a className="nav-item" href="#trash" aria-current={view === "trash" ? "page" : undefined} onClick={(event) => void navigate(event, "trash")}>
-            <span className="nav-mark trash-mark" aria-hidden="true" />
-            {t("Trash")}
-          </a>
-          <a className="nav-item" href="#archive" aria-current={isContainerArchive ? "page" : undefined}
-            onClick={(event) => navigate(event, "archive")}>
-            <span className="nav-mark archive-mark" aria-hidden="true" />
-            {t("Archive")}
-          </a>
         </nav>
         <nav className="areas-navigation" aria-label={t("Areas")}>
           <h2>{t("Areas")}</h2>
@@ -1921,7 +1914,7 @@ function App() {
             <a key={item.id} className="nav-item" href={`#area:${item.id}`}
               data-move-target={destinationKey({ kind: "area", id: item.id })}
               aria-current={item.id === areaId ? "page" : undefined}
-              onClick={(event) => navigate(event, `area:${item.id}`)}>{item.name}</a>
+              onClick={(event) => navigate(event, `area:${item.id}`)}><span className="area-mark" aria-hidden="true" />{item.name}</a>
           ))}
           {areaStatus === "error" ? (
             <button type="button" className="nav-item" onClick={() => {
@@ -1930,7 +1923,9 @@ function App() {
             }}>{t("Retry loading areas")}</button>
           ) : (
             <button type="button" className="nav-item" disabled={areaStatus !== "ready" || areaMoving || taskWriteBusy || restoringContainer !== null}
-              onClick={(event) => void openAreaEditor("new", event.currentTarget)}>{t("New Area…")}</button>
+              onClick={(event) => void openAreaEditor("new", event.currentTarget)}>
+              <span className="add-mark" aria-hidden="true" />{t("New Area…")}
+            </button>
           )}
         </nav>
         <nav className="areas-navigation" aria-label={t("Unassigned projects")}>
@@ -1944,7 +1939,9 @@ function App() {
           ) : (
             <button type="button" className="nav-item" disabled={projectStatus !== "ready" || areaStatus !== "ready"
               || projectWorking || taskWriteBusy || restoringContainer !== null}
-              onClick={(event) => void openProjectEditor(null, null, event.currentTarget)}>{t("New Project…")}</button>
+              onClick={(event) => void openProjectEditor(null, null, event.currentTarget)}>
+              <span className="add-mark" aria-hidden="true" />{t("New Project…")}
+            </button>
           )}
         </nav>
         {taskDrag.dragging && projects.length > 0 && <div className="drag-destinations" aria-label={t("Project drop destinations")}>
@@ -1953,17 +1950,42 @@ function App() {
             <div className="nav-item" key={destinationKey(destination)} data-move-target={destinationKey(destination)}>{label}</div>
           ))}
         </div>}
-        <button id="manage-tags" className="nav-item" type="button" disabled={taskWriteBusy}
-          onClick={(event) => openTags("manage", event.currentTarget)}>{t("Manage Tags…")}</button>
-        <DataTools restoreBlocked={taskWriteBusy || areaMoving || projectWorking || headingWorking || restoringContainer !== null || Boolean(editDraft)}
-          onRestored={refreshRestoredWorkspace} />
-        <AppearanceControl />
+        <nav className="history-navigation" aria-label={t("History")}>
+          <a className="nav-item" href="#logbook" aria-current={view === "logbook" ? "page" : undefined} onClick={(event) => void navigate(event, "logbook")}>
+            <span className="nav-mark logbook-mark" aria-hidden="true" />
+            {t("Logbook")}
+          </a>
+          <a className="nav-item" href="#archive" aria-current={isContainerArchive ? "page" : undefined}
+            onClick={(event) => navigate(event, "archive")}>
+            <span className="nav-mark archive-mark" aria-hidden="true" />
+            {t("Archive")}
+          </a>
+          <a className="nav-item" href="#trash" aria-current={view === "trash" ? "page" : undefined} onClick={(event) => void navigate(event, "trash")}>
+            <span className="nav-mark trash-mark" aria-hidden="true" />
+            {t("Trash")}
+          </a>
+        </nav>
+        <details className="workspace-settings">
+          <summary className="nav-item">{t("Workspace settings")}</summary>
+          <button id="manage-tags" className="nav-item" type="button" disabled={taskWriteBusy}
+            onClick={(event) => openTags("manage", event.currentTarget)}>{t("Manage Tags…")}</button>
+          <DataTools restoreBlocked={taskWriteBusy || areaMoving || projectWorking || headingWorking || restoringContainer !== null || Boolean(editDraft)}
+            onRestored={refreshRestoredWorkspace} />
+          <AppearanceControl />
+        </details>
       </aside>
 
       <main className="page">
         <div className="content">
-          <div className="page-heading">
-            <h1 id={view} tabIndex={-1}>{pageTitle}</h1>
+          <header className="page-heading">
+            <div className="page-title">
+              <h1 id={view} tabIndex={-1}>{pageTitle}</h1>
+              {(view === "today" || view === "tomorrow") && (
+                <time className="view-date" dateTime={view === "today" ? today : tomorrow}>
+                  {formatDay(view === "today" ? today : tomorrow, "full")}
+                </time>
+              )}
+            </div>
             {!isContainerArchive && <div className="history-actions" role="group" aria-label={t("Task history")}>
               <button id="business-undo" className="secondary" type="button" aria-keyshortcuts={shortcut("Z")}
                 disabled={taskWriteBusy || !historyAvailable || !businessHistory.canUndo} onClick={() => void replayHistory("undo")}>
@@ -1974,7 +1996,7 @@ function App() {
                 {t("Redo")}
               </button>
             </div>}
-          </div>
+          </header>
           <div className="sr-only" role="status">{announcement}</div>
           {tagError && <p role="alert">{t("Tags couldn’t load.")} <button type="button" className="secondary"
             onClick={() => void refreshTags()}>{t("Retry tags")}</button></p>}
@@ -2260,7 +2282,6 @@ function App() {
               {view === "today" ? (
                 <>
                   <div className="date-view-actions">
-                    <p className="view-date"><time dateTime={today}>{formatDay(today, "full")}</time></p>
                     <label><input type="checkbox" checked={groupToday} onChange={(event) => {
                       setSelection(emptySelection);
                       setGroupToday(event.target.checked);
@@ -2353,7 +2374,6 @@ function App() {
                 </>
               ) : shortcutView ? (
                 <>
-                  {view === "tomorrow" && <p className="view-date"><time dateTime={tomorrow}>{formatDay(tomorrow, "full")}</time></p>}
                   {projectStatus === "loading" && <p role="status">{t("Opening projects…")}</p>}
                   {projectStatus === "error" && <p role="alert">{t("Projects couldn’t open. Retry from the sidebar.")}</p>}
                   {projectStatus === "ready" && (() => {
@@ -2410,7 +2430,8 @@ function App() {
                   }}>{t("Try again")}</button>
                 </div>
               ) : visibleTasks.length === 0 ? (
-                <div className="empty">
+                <div className="empty empty-capture">
+                  {!area && !activeTagFilters.length && <span className="empty-mark" aria-hidden="true" />}
                   <p>{activeTagFilters.length ? t("No tasks match these tags.") : area ? t("No tasks in this area.") : t("Your inbox is clear.")}</p>
                   {!area && <details>
                     <summary>{t("See capture examples")}</summary>
@@ -2421,9 +2442,12 @@ function App() {
                   </details>}
                 </div>
               ) : (
-                <ul className="task-list" aria-label={format("{name} tasks", { name: pageTitle })}>
-                  {visibleTasks.map((task) => renderActiveTask(task))}
-                </ul>
+                <section className="capture-list" aria-labelledby="capture-list-title">
+                  <h2 id="capture-list-title">{t("Tasks")} <span className="task-count">{visibleTasks.length}</span></h2>
+                  <ul className="task-list" aria-label={format("{name} tasks", { name: pageTitle })}>
+                    {visibleTasks.map((task) => renderActiveTask(task))}
+                  </ul>
+                </section>
               )}
             </>
           )}
