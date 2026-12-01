@@ -449,3 +449,8 @@ dialog p.error { color: var(--danger); }
 .anytime-mark { border-radius: 3px; }
 .someday-mark { border-style: dashed; }
 .task-row > .task-status { margin: 0; white-space: nowrap; }
+
+#view-query { width: 100%; margin-block-start: 12px; }
+.view-results { list-style: none; padding: 0; display: grid; gap: 2px; }
+.view-results button { text-align: start; width: 100%; background: transparent; color: var(--ink); }
+.view-results [aria-selected="true"] { background: var(--selection); }

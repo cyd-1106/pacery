@@ -47,3 +47,11 @@ export function stepSelection<T extends { key: string }>(
 export function isAnytime(dates: Schedule, today: string, paused: boolean, organized = true) {
   return organized && !paused && (dates.startDate === null || dates.startDate <= today);
 }
+
+export function startsTomorrow(dates: Schedule, tomorrow: string, paused: boolean) {
+  return !paused && dates.startDate === tomorrow;
+}
+
+export function byDeadline<T extends Schedule>(left: T, right: T) {
+  return (left.deadline ?? "").localeCompare(right.deadline ?? "");
+}

@@ -21,8 +21,9 @@ import type { ProjectEndTarget } from "./ProjectEndDialog";
 import { destinationKey, TaskDragPreview, TaskMoveDialog, useTaskDrag } from "./TaskMove";
 import type { Destination, MoveOption, Placement } from "./TaskMove";
 import { emptySelection, selectRow, selectionAfterRemoval, selectionAfterReplay } from "./selection";
-import { formatDay } from "./calendar";
-import { applyDayOrder, historyByDay, isAnytime, stepSelection, todaySection } from "./dateViews";
+import { dayOffset, formatDay } from "./calendar";
+import { ViewMenu } from "./ViewMenu";
+import { applyDayOrder, byDeadline, historyByDay, isAnytime, startsTomorrow, stepSelection, todaySection } from "./dateViews";
 import type { TodaySection } from "./dateViews";
 import { useLocalCalendar } from "./useLocalCalendar";
 import "./App.css";
@@ -45,7 +46,7 @@ type TodayRow = { key: string; kind: "task"; item: Task } | { key: string; kind:
 type CapturePlan = { startDate: string | null };
 type LoadStatus = "loading" | "ready" | "error";
 type ArchiveView = "logbook" | "trash";
-type View = "today" | "anytime" | "someday" | "inbox" | "archive" | ArchiveView | `area:${string}` | `project:${string}`;
+type View = keyof typeof viewTitle | `area:${string}` | `project:${string}`;
 type TaskAction = "complete" | "cancel" | "restore" | "trash" | "restoreFromTrash";
 type HistoryFilter = "completed" | "canceled" | "all";
 type PurgeTarget = { id: string; trashedAt: string };
@@ -67,7 +68,16 @@ type Replay = {
   projection: TaskProjection;
 };
 const initialBusinessHistory: BusinessHistory = { revision: 0, canUndo: false, canRedo: false };
-const viewTitle = { today: "Today", anytime: "Anytime", someday: "Someday", inbox: "Inbox", logbook: "Logbook", trash: "Trash", archive: "Archive" };
+const viewTitle = {
+  inbox: "Inbox", today: "Today", anytime: "Anytime", someday: "Someday",
+  tomorrow: "Tomorrow", deadlines: "Deadlines", "all-projects": "All Projects",
+  logbook: "Logbook", trash: "Trash", archive: "Archive",
+};
+const viewChoices = (Object.keys(viewTitle) as (keyof typeof viewTitle)[]).map((id) => ({ id, title: viewTitle[id] }));
+
+function isBuiltIn(view: View): view is keyof typeof viewTitle {
+  return Object.prototype.hasOwnProperty.call(viewTitle, view);
+}
 
 function isTextControl(target: EventTarget | null) {
   return target instanceof Element && Boolean(target.closest("input, textarea, select, [contenteditable]"));
@@ -114,6 +124,8 @@ function App() {
   const [tasks, setTasks] = useState<Task[]>([]);
   const [status, setStatus] = useState<LoadStatus>("loading");
   const [view, setView] = useState<View>("today");
+  const [viewMenuOpen, setViewMenuOpen] = useState(false);
+  const viewMenuTrigger = useRef<HTMLElement | null>(null);
   const [groupToday, setGroupToday] = useState(false);
   const [todayOrder, setTodayOrder] = useState<{ day: string; entries: string[] } | null>(null);
   const [todayOrderError, setTodayOrderError] = useState(false);
@@ -200,6 +212,8 @@ function App() {
   const archiveView = view === "logbook" || view === "trash" ? view : null;
   const isContainerArchive = view === "archive";
   const activeView = archiveView === null && !isContainerArchive;
+  const shortcutView = view === "tomorrow" || view === "deadlines" || view === "all-projects";
+  const tomorrow = dayOffset(today, 1);
   const areaId = view.startsWith("area:") ? view.slice(5) : null;
   const projectId = view.startsWith("project:") ? view.slice(8) : null;
   const areaIndex = areas.findIndex(({ id }) => id === areaId);
@@ -210,8 +224,7 @@ function App() {
   const projectArea = areas.find(({ id }) => id === project?.areaId);
   const projectSiblings = project ? projects.filter((item) => item.areaId === project.areaId) : [];
   const projectIndex = projectSiblings.findIndex(({ id }) => id === projectId);
-  const pageTitle = project?.title ?? area?.name ?? (projectId ? "Project" : areaId ? "Area"
-    : viewTitle[archiveView ?? (isContainerArchive ? "archive" : view === "today" || view === "anytime" || view === "someday" ? view : "inbox")]);
+  const pageTitle = project?.title ?? area?.name ?? (isBuiltIn(view) ? viewTitle[view] : projectId ? "Project" : "Area");
   const inboxCount = tasks.filter((task) => !task.standalone && task.areaId === null && task.projectId === null).length;
   const moveOptions: MoveOption[] = [
     { label: "Inbox", destination: { kind: "inbox" } },
@@ -562,6 +575,9 @@ function App() {
     if (view === "anytime") return isAnytime(task, today, taskPaused(task, availableProjects),
       task.standalone || task.areaId !== null || task.projectId !== null);
     if (view === "someday") return task.paused;
+    if (view === "tomorrow") return startsTomorrow(task, tomorrow, taskPaused(task, availableProjects));
+    if (view === "deadlines") return task.deadline !== null;
+    if (view === "all-projects") return false;
     return task.areaId === areaId && task.projectId === projectId && !task.standalone;
   }
 
@@ -868,7 +884,7 @@ function App() {
   const visibleTasks = activeView ? project ? projectGroups.flatMap((group) => group.tasks)
     : view === "today" ? dayGroups.flatMap(({ groups }) => Array.from(groups.values()).flat()
       .flatMap((row) => row.kind === "task" ? [row.item] : []))
-      : activeTasksInView
+      : view === "deadlines" ? [...activeTasksInView].sort(byDeadline) : activeTasksInView
     : view === "trash" ? history : Array.from(historyDays.values()).flat().filter((entry): entry is Task => !("canReopen" in entry));
   const visibleIds = visibleTasks.map(({ id }) => id);
   const selectedTasks = visibleTasks.filter(({ id }) => selection.ids.has(id));
@@ -1065,7 +1081,25 @@ function App() {
     }
   }
 
+  function openViewMenu(trigger: HTMLElement | null) {
+    if (taskWriteBusy || projectWorking || areaMoving || headingWorking || restoringContainer || document.querySelector("dialog[open]")) return;
+    viewMenuTrigger.current = trigger;
+    setViewMenuOpen(true);
+  }
+
+  function closeViewMenu() {
+    setViewMenuOpen(false);
+    requestAnimationFrame(() => viewMenuTrigger.current?.focus());
+  }
+
   function workspaceKeys(event: KeyboardEvent<HTMLDivElement>) {
+    if (!event.defaultPrevented && (event.metaKey || event.ctrlKey) && event.shiftKey && !event.altKey
+        && !event.nativeEvent.isComposing && !event.repeat && event.key.toLowerCase() === "f"
+        && !document.querySelector("dialog[open]")) {
+      event.preventDefault();
+      openViewMenu(document.activeElement instanceof HTMLElement ? document.activeElement : null);
+      return;
+    }
     if (!event.defaultPrevented && activeView && selectedTasks.length && event.shiftKey
         && (event.metaKey || event.ctrlKey) && !event.altKey && event.key.toLowerCase() === "m"
         && !event.nativeEvent.isComposing && !isTextControl(event.target) && !document.querySelector("dialog[open]")) {
@@ -1426,7 +1460,7 @@ function App() {
   function renderActiveTask(task: Task, controls?: React.ReactNode) {
     return (
       <li key={task.id} data-selected={selection.ids.has(task.id)} data-move-row={task.id}
-        data-move-title={task.title} data-move-target={view === "today" || view === "anytime" || view === "someday" ? undefined : destinationKey(taskDestination(task))}>
+        data-move-title={task.title} data-move-target={view === "inbox" || areaId || projectId ? destinationKey(taskDestination(task)) : undefined}>
         {task.id === editDraft?.id ? (
           <div className="task-editor">
             <form
@@ -1534,6 +1568,8 @@ function App() {
           Pacery
         </div>
         <nav className="workspace-navigation" aria-label="Workspace">
+          <button type="button" className="nav-item view-menu-trigger" aria-keyshortcuts="Meta+Shift+F Control+Shift+F"
+            disabled={taskWriteBusy || projectWorking} onClick={(event) => openViewMenu(event.currentTarget)}>Go to view…</button>
           <a className="nav-item" href="#inbox" data-move-target="inbox"
             aria-current={view === "inbox" ? "page" : undefined} onClick={(event) => void navigate(event, "inbox")}>
             <span className="nav-mark" aria-hidden="true" />
@@ -1793,6 +1829,13 @@ function App() {
               </>
             )
           )}
+          {viewMenuOpen && <ViewMenu choices={viewChoices} onCancel={closeViewMenu} onOpen={(next) => {
+            if (next === view) closeViewMenu();
+            else {
+              setViewMenuOpen(false);
+              void navigateTo(next);
+            }
+          }} />}
           {scheduleEditor && <ScheduleDialog {...scheduleEditor} today={today}
             onSave={(expected, dates) => saveSchedule(scheduleEditor.target, expected, dates)} onClose={closeSchedule} />}
           {pauseTargets && <dialog ref={pauseTaskDialog} aria-labelledby="task-pause-title" aria-describedby="task-pause-description"
@@ -1835,7 +1878,7 @@ function App() {
           )}
           {activeView && status === "ready" && (
             <>
-              {view !== "someday" && <form className="capture" onSubmit={addTask}>
+              {view !== "someday" && !shortcutView && <form className="capture" onSubmit={addTask}>
                 <label htmlFor="task-title">New task</label>
                 <div className="capture-controls">
                   <input
@@ -1922,6 +1965,30 @@ function App() {
                         {item.deadline && <Deadline day={item.deadline} today={today} />}
                       </li>)}
                       {visibleTasks.map((task) => renderActiveTask(task))}
+                    </ul>;
+                  })()}
+                </>
+              ) : shortcutView ? (
+                <>
+                  {view === "tomorrow" && <p className="view-date"><time dateTime={tomorrow}>{formatDay(tomorrow, "full")}</time></p>}
+                  {projectStatus === "loading" && <p role="status">Opening projects…</p>}
+                  {projectStatus === "error" && <p role="alert">Projects couldn’t open. Retry from the sidebar.</p>}
+                  {projectStatus === "ready" && (() => {
+                    const cards = projects.filter((item) => view === "all-projects" || (view === "tomorrow"
+                      ? startsTomorrow(item, tomorrow, item.paused) : item.deadline !== null));
+                    const rows: TodayRow[] = [
+                      ...cards.map((item): TodayRow => ({ key: `project:${item.id}`, kind: "project", item })),
+                      ...visibleTasks.map((item): TodayRow => ({ key: `task:${item.id}`, kind: "task", item })),
+                    ];
+                    if (view === "deadlines") rows.sort((left, right) => byDeadline(left.item, right.item));
+                    if (!rows.length) return <p className="empty">{view === "tomorrow" ? "Nothing starts tomorrow."
+                      : view === "deadlines" ? "No pending deadlines." : "No active or paused projects."}</p>;
+                    return <ul className="task-list" aria-label={pageTitle}>
+                      {rows.map((row) => row.kind === "task" ? renderActiveTask(row.item)
+                        : <li className="dated-project" key={row.key}>
+                          {projectLink(row.item, "project-link")}
+                          {row.item.deadline && <Deadline day={row.item.deadline} today={today} />}
+                        </li>)}
                     </ul>;
                   })()}
                 </>
