@@ -180,7 +180,10 @@ async fn with_store<T: Send + 'static>(
     tauri::async_runtime::spawn_blocking(move || {
         let mut store = store.lock().map_err(|_| "Inbox storage is unavailable")?;
         operation(&mut store).map_err(|error| {
-            eprintln!("Inbox database operation failed: {error}");
+            eprintln!(
+                "Inbox database operation failed ({:?})",
+                error.sqlite_error_code()
+            );
             "Inbox storage is unavailable".to_owned()
         })
     })

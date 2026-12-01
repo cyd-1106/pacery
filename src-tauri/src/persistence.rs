@@ -1,6 +1,7 @@
 use std::path::Path;
 
-use rusqlite::{Connection, TransactionBehavior};
+use rusqlite::{Connection, OpenFlags, TransactionBehavior};
+use tempfile::NamedTempFile;
 
 const APPLICATION_ID: i32 = 0x5041_4345;
 pub(crate) const AREA_SCHEMA_VERSION: i32 = 8;
@@ -13,6 +14,28 @@ pub(crate) const SCHEDULE_SCHEMA_VERSION: i32 = 14;
 pub(crate) const DAY_PLAN_SCHEMA_VERSION: i32 = 15;
 pub(crate) const TAG_SCHEMA_VERSION: i32 = 16;
 pub(crate) const SCHEMA_VERSION: i32 = TAG_SCHEMA_VERSION;
+
+fn snapshot_before_upgrade(path: &Path, version: i32) -> Result<(), Box<dyn std::error::Error>> {
+    let parent = path
+        .parent()
+        .ok_or("Workspace database has no parent directory")?;
+    let snapshot = NamedTempFile::new_in(parent)?;
+    let mut destination = Connection::open(snapshot.path())?;
+    // The caller holds the write reservation. A separate reader sees the complete
+    // pre-migration state, including any committed pages still in the WAL.
+    let source = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+    crate::backup::copy(&source, &mut destination)?;
+    let mode: String =
+        destination.query_row("PRAGMA journal_mode = DELETE", [], |row| row.get(0))?;
+    if mode != "delete" {
+        return Err("Could not seal the pre-upgrade workspace copy".into());
+    }
+    destination.close().map_err(|(_, error)| error)?;
+    snapshot.as_file().sync_all()?;
+    snapshot.persist(path.with_extension(format!("v{version}.sqlite3")))?;
+    std::fs::File::open(parent)?.sync_all()?;
+    Ok(())
+}
 
 pub(crate) fn open(path: &Path) -> Result<Connection, Box<dyn std::error::Error>> {
     let mut connection = Connection::open(path)?;
@@ -48,6 +71,10 @@ pub(crate) fn open(path: &Path) -> Result<Connection, Box<dyn std::error::Error>
             return Err(format!("Unsupported Pacery database schema version: {version}").into());
         }
         _ => return Err("The file is not a Pacery database".into()),
+    }
+
+    if (1..SCHEMA_VERSION).contains(&version) {
+        snapshot_before_upgrade(path, version)?;
     }
 
     if version < 2 {
@@ -356,6 +383,72 @@ mod tests {
                 String::new(),
                 "2026-11-30T00:00:00.000Z".into()
             )
+        );
+    }
+
+    #[test]
+    fn workspace_upgrade_keeps_a_rollback_copy_and_retries_after_a_failed_migration() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("pacery.sqlite3");
+        let old = Connection::open(&path).unwrap();
+        old.pragma_update(None, "journal_mode", "WAL").unwrap();
+        old.pragma_update(None, "application_id", APPLICATION_ID)
+            .unwrap();
+        old.pragma_update(None, "user_version", 1).unwrap();
+        old.execute_batch(
+            "CREATE TABLE tasks (id TEXT PRIMARY KEY NOT NULL, title TEXT NOT NULL, created_at TEXT NOT NULL) STRICT;
+             INSERT INTO tasks VALUES ('stable', 'Captured', '2026-11-30T00:00:00.000Z');
+             CREATE TABLE purged_task_ids (id TEXT PRIMARY KEY) STRICT;",
+        ).unwrap();
+
+        // A conflict after the first ALTER must roll back the entire upgrade.
+        assert!(open(&path).is_err());
+        let columns = |connection: &Connection| {
+            connection
+                .query_row(
+                    "SELECT count(*) FROM pragma_table_info('tasks')",
+                    [],
+                    |row| row.get::<_, i64>(0),
+                )
+                .unwrap()
+        };
+        assert_eq!(columns(&old), 3);
+        assert_eq!(
+            old.pragma_query_value(None, "user_version", |row| row.get::<_, i32>(0))
+                .unwrap(),
+            1
+        );
+        let rollback = path.with_extension("v1.sqlite3");
+        assert!(rollback.is_file());
+        let read_capture = |connection: &Connection| {
+            connection
+                .query_row("SELECT title FROM tasks WHERE id = 'stable'", [], |row| {
+                    row.get::<_, String>(0)
+                })
+                .unwrap()
+        };
+        assert_eq!(
+            read_capture(&Connection::open(&rollback).unwrap()),
+            "Captured"
+        );
+
+        old.execute_batch("DROP TABLE purged_task_ids; UPDATE tasks SET title = 'Current draft' WHERE id = 'stable';").unwrap();
+        let upgraded = open(&path).unwrap();
+        assert_eq!(
+            upgraded
+                .pragma_query_value(None, "user_version", |row| row.get::<_, i32>(0))
+                .unwrap(),
+            SCHEMA_VERSION
+        );
+        assert_eq!(read_capture(&upgraded), "Current draft");
+        let rollback = Connection::open(&rollback).unwrap();
+        assert_eq!(columns(&rollback), 3);
+        assert_eq!(read_capture(&rollback), "Current draft");
+        assert_eq!(
+            rollback
+                .pragma_query_value(None, "user_version", |row| row.get::<_, i32>(0))
+                .unwrap(),
+            1
         );
     }
 
