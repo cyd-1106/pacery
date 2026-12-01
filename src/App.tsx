@@ -22,6 +22,8 @@ import { destinationKey, PointerDropPreview, TaskDragPreview, TaskMoveDialog, us
 import type { Destination, DragPreview, MoveOption, Placement } from "./TaskMove";
 import { emptySelection, selectRow, selectionAfterRemoval, selectionAfterReplay } from "./selection";
 import { dayOffset, formatDay } from "./calendar";
+import { TagDialog, tagTargetKey } from "./Tags";
+import type { TagCatalog, TagEdit, TagTarget } from "./Tags";
 import { ViewMenu } from "./ViewMenu";
 import { applyDayOrder, byDeadline, historyByDay, isAnytime, startsTomorrow, stepSelection, todaySection, upcomingNodes } from "./dateViews";
 import type { TodaySection, UpcomingNode } from "./dateViews";
@@ -153,6 +155,12 @@ function App() {
   const [tasks, setTasks] = useState<Task[]>([]);
   const [status, setStatus] = useState<LoadStatus>("loading");
   const [view, setView] = useState(initialView);
+  const [tagCatalog, setTagCatalog] = useState<TagCatalog>({ tags: [], memberships: [] });
+  const [tagError, setTagError] = useState(false);
+  const [tagFilters, setTagFilters] = useState<string[]>([]);
+  const [tagDialog, setTagDialog] = useState<{ mode: "manage" | "assign"; tasks: TagTarget[]; projects: string[] } | null>(null);
+  const tagTrigger = useRef<HTMLElement | null>(null);
+  const tagRead = useRef(0);
   const [viewMenuOpen, setViewMenuOpen] = useState(false);
   const viewMenuTrigger = useRef<HTMLElement | null>(null);
   const [upcomingDay, setUpcomingDay] = useState<string | null>(null);
@@ -257,6 +265,18 @@ function App() {
   const projectSiblings = project ? projects.filter((item) => item.areaId === project.areaId) : [];
   const projectIndex = projectSiblings.findIndex(({ id }) => id === projectId);
   const pageTitle = project?.title ?? area?.name ?? (isBuiltIn(view) ? viewTitle[view] : projectId ? "Project" : "Area");
+  const membershipByTarget = new Map<string, Set<string>>();
+  for (const link of tagCatalog.memberships) {
+    const key = tagTargetKey(link);
+    const existing = membershipByTarget.get(key);
+    if (existing) existing.add(link.tagId);
+    else membershipByTarget.set(key, new Set([link.tagId]));
+  }
+  const activeTagFilters = tagFilters.filter((id) => tagCatalog.tags.some((tag) => tag.id === id));
+  function matchesTags(kind: TagTarget["kind"], id: string) {
+    const assigned = membershipByTarget.get(tagTargetKey({ kind, id }));
+    return activeTagFilters.every((tag) => assigned?.has(tag));
+  }
   const inboxCount = tasks.filter((task) => !task.standalone && task.areaId === null && task.projectId === null).length;
   const moveOptions: MoveOption[] = [
     { label: "Inbox", destination: { kind: "inbox" } },
@@ -953,18 +973,19 @@ function App() {
   const historyDays = view === "logbook"
     ? historyByDay([...history, ...projectHistory].sort((a, b) => (b.endedAt ?? "").localeCompare(a.endedAt ?? "")), historyFilter, timeZone)
     : new Map<string, (Task | ProjectLog)[]>();
-  const activeTasksInView = activeView ? tasks.filter((task) => matchesActiveView(task)) : [];
+  const unfilteredTasksInView = activeView ? tasks.filter((task) => matchesActiveView(task)) : [];
+  const activeTasksInView = unfilteredTasksInView.filter((task) => matchesTags("task", task.id));
   const projectGroups = project ? groupProjectTasks(activeTasksInView, projectHeadings) : [];
   const orderForDay = todayOrder?.day === today ? todayOrder.entries : null;
   const dayRows = view === "today" ? applyDayOrder<TodayRow>([
     ...projects.filter((item) => todaySection(item, today, item.paused)).map((item): TodayRow => ({ key: `project:${item.id}`, kind: "project", item })),
-    ...activeTasksInView.map((item): TodayRow => ({ key: `task:${item.id}`, kind: "task", item })),
+    ...unfilteredTasksInView.map((item): TodayRow => ({ key: `task:${item.id}`, kind: "task", item })),
   ], orderForDay ?? []) : [];
   const dayGroups = todaySections.map(({ id, title }) => {
     const groups = new Map<string | null, TodayRow[]>();
     for (const row of dayRows) {
       const paused = row.kind === "project" ? row.item.paused : taskPaused(row.item);
-      if (todaySection(row.item, today, paused) !== id) continue;
+      if (todaySection(row.item, today, paused) !== id || !matchesTags(row.kind, row.item.id)) continue;
       const owner = !groupToday ? null : row.kind === "project" ? row.item.id : row.item.projectId;
       const group = groups.get(owner);
       if (group) group.push(row);
@@ -976,7 +997,7 @@ function App() {
   const upcomingTaskDays = new Map<string, string>();
   if (view === "upcoming") {
     const rows: TodayRow[] = [
-      ...projects.map((item): TodayRow => ({ key: `project:${item.id}`, kind: "project", item })),
+      ...projects.filter((item) => matchesTags("project", item.id)).map((item): TodayRow => ({ key: `project:${item.id}`, kind: "project", item })),
       ...activeTasksInView.map((item): TodayRow => ({ key: `task:${item.id}`, kind: "task", item })),
     ];
     upcomingGroups.set(upcomingCaptureDay, []);
@@ -1017,6 +1038,41 @@ function App() {
     anchor: selection.anchor,
     active: selection.active,
   };
+
+  async function refreshTags() {
+    const read = ++tagRead.current;
+    try {
+      const catalog = await invoke<TagCatalog>("list_tags");
+      if (read === tagRead.current) {
+        setTagCatalog(catalog);
+        setTagError(false);
+      }
+    } catch {
+      if (read === tagRead.current) setTagError(true);
+    }
+  }
+
+  useEffect(() => { void refreshTags(); }, [loadAttempt]);
+
+  function openTags(mode: "manage" | "assign", trigger: HTMLElement | null, records: Task[] = [], projectIds: string[] = []) {
+    if (taskWriteBusy || document.querySelector("dialog[open]")) return;
+    tagTrigger.current = trigger;
+    setTagDialog({ mode, tasks: records.map(({ id }) => ({ kind: "task", id })), projects: projectIds });
+  }
+
+  function closeTags() {
+    setTagDialog(null);
+    requestAnimationFrame(() => (tagTrigger.current?.isConnected ? tagTrigger.current : document.getElementById("manage-tags"))?.focus());
+  }
+
+  async function editTags(edit: TagEdit) {
+    const { value, history } = await invoke<TaskWrite<TagCatalog>>("edit_tags", { edit, selection: selectionContext });
+    tagRead.current++;
+    setTagCatalog(value);
+    setTagError(false);
+    if (edit.action === "delete") setTagFilters((current) => current.filter((id) => id !== edit.id));
+    updateBusinessHistory(history);
+  }
 
   function updateBusinessHistory(next: BusinessHistory) {
     setBusinessHistory((current) => next.revision >= current.revision ? next : current);
@@ -1111,6 +1167,7 @@ function App() {
     headingRead.current++;
     containerArchiveRead.current++;
     pendingCapture.current = null;
+    setTagFilters([]);
     checklistHistory.current.clear();
     setBusinessHistory((current) => ({ ...current, canUndo: false, canRedo: false }));
     setSelection(emptySelection);
@@ -1153,6 +1210,7 @@ function App() {
       const { projection } = value;
       const activeTasks = applyTaskProjection(projection);
       updateBusinessHistory(history);
+      await refreshTags();
 
       const replayedProjectView = value.projectId ? `project:${value.projectId}` as const : null;
       const projectIsActive = projection.projects.some(({ id }) => id === value.projectId);
@@ -1667,6 +1725,10 @@ function App() {
             <DateActions dates={task} paused={task.paused} disabled={taskWriteBusy}
               onOpen={(field, trigger) => openSchedule("task", task, field, trigger)} />
             <div className="edit-actions task-editor-actions" onKeyDown={editKeys}>
+              <button className="secondary" type="button" disabled={taskWriteBusy}
+                onClick={(event) => openTags("assign", event.currentTarget, [task])}>Tags…</button>
+              {tagCatalog.tags.filter(({ id }) => membershipByTarget.get(`task:${task.id}`)?.has(id))
+                .map(({ id, name }) => <span className="tag-label" key={id}>{name}</span>)}
               <button type="submit" form="task-edit-form" disabled={editingBusy || lifecycleBusy || checklistBusy}>Save changes</button>
               <button className="secondary" type="button" disabled={editingBusy || lifecycleBusy || checklistBusy} onClick={() => closeEditor(task.id)}>
                 Discard changes
@@ -1794,6 +1856,8 @@ function App() {
             <div className="nav-item" key={destinationKey(destination)} data-move-target={destinationKey(destination)}>{label}</div>
           ))}
         </div>}
+        <button id="manage-tags" className="nav-item" type="button" disabled={taskWriteBusy}
+          onClick={(event) => openTags("manage", event.currentTarget)}>Manage Tags…</button>
         <DataTools restoreBlocked={taskWriteBusy || areaMoving || projectWorking || headingWorking || restoringContainer !== null || Boolean(editDraft)}
           onRestored={refreshRestoredWorkspace} />
       </aside>
@@ -1814,6 +1878,35 @@ function App() {
             </div>}
           </div>
           <div className="sr-only" role="status">{announcement}</div>
+          {tagError && <p role="alert">Tags couldn’t load. <button type="button" className="secondary"
+            onClick={() => void refreshTags()}>Retry tags</button></p>}
+          {tagDialog && <TagDialog mode={tagDialog.mode} catalog={tagCatalog} tasks={tagDialog.tasks}
+            selectedProjects={tagDialog.projects} projects={projects.map((item) => {
+              const parent = areas.find(({ id }) => id === item.areaId);
+              return { ...item, path: parent ? `${parent.name} / ${item.title}` : item.title };
+            })} onEdit={editTags} onClose={closeTags} />}
+          {activeView && tagCatalog.tags.length > 0 && <div className="tag-toolbar">
+            <details>
+              <summary>Filter by tags{activeTagFilters.length ? ` (${activeTagFilters.length})` : ""}</summary>
+              <fieldset className="tag-fields">
+                <legend>Match all selected tags</legend>
+                <ul className="tag-options">{tagCatalog.tags.map(({ id, name }) => <li key={id}><label>
+                  <input type="checkbox" checked={activeTagFilters.includes(id)} onChange={(event) => {
+                    const checked = event.target.checked;
+                    setSelection(emptySelection);
+                    setTagFilters((current) => checked ? [...current, id] : current.filter((tag) => tag !== id));
+                  }} />{name}
+                </label></li>)}</ul>
+              </fieldset>
+            </details>
+            {!!activeTagFilters.length && <button type="button" className="secondary" onClick={() => {
+              setTagFilters([]);
+              setSelection(emptySelection);
+              document.querySelector<HTMLElement>(".tag-toolbar summary")?.focus();
+            }}>Clear tag filters</button>}
+            {!!projects.length && !project && <button type="button" className="secondary" disabled={taskWriteBusy}
+              onClick={(event) => openTags("assign", event.currentTarget)}>Tag projects…</button>}
+          </div>}
           {isContainerArchive && <>
             {containerArchiveStatus === "loading" && <p role="status">Opening Archive…</p>}
             {containerArchiveStatus === "error" && <div role="alert">
@@ -1829,6 +1922,10 @@ function App() {
           {project && (
             <>
               <div className="area-actions" role="group" aria-label="Project actions">
+                <button type="button" className="secondary" disabled={taskWriteBusy || projectWorking}
+                  onClick={(event) => openTags("assign", event.currentTarget, [], [project.id])}>Tags…</button>
+                {tagCatalog.tags.filter(({ id }) => membershipByTarget.get(`project:${project.id}`)?.has(id))
+                  .map(({ id, name }) => <span className="tag-label" key={id}>{name}</span>)}
                 <button className="secondary" type="button" disabled={taskWriteBusy || headingWorking || headingStatus !== "ready"}
                   onClick={(event) => void openHeadingDialog("edit", "new", event.currentTarget)}>New Heading…</button>
                 <button className="secondary" type="button" disabled={projectWorking || taskWriteBusy || areaStatus !== "ready"}
@@ -2149,7 +2246,7 @@ function App() {
                   {projectStatus === "loading" && <p role="status">Opening projects…</p>}
                   {projectStatus === "error" && <p role="alert">Projects couldn’t open. Retry from the sidebar.</p>}
                   {projectStatus === "ready" && (() => {
-                    const cards = projects.filter((item) => view === "someday" ? item.paused : isAnytime(item, today, item.paused));
+                    const cards = projects.filter((item) => matchesTags("project", item.id) && (view === "someday" ? item.paused : isAnytime(item, today, item.paused)));
                     if (!cards.length && !visibleTasks.length) return <p className="empty">
                       {view === "someday" ? "No paused tasks or projects." : "No organized tasks or projects available."}</p>;
                     return <ul className="task-list" aria-label={`${pageTitle} tasks and projects`}>
@@ -2167,8 +2264,8 @@ function App() {
                   {projectStatus === "loading" && <p role="status">Opening projects…</p>}
                   {projectStatus === "error" && <p role="alert">Projects couldn’t open. Retry from the sidebar.</p>}
                   {projectStatus === "ready" && (() => {
-                    const cards = projects.filter((item) => view === "all-projects" || (view === "tomorrow"
-                      ? startsTomorrow(item, tomorrow, item.paused) : item.deadline !== null));
+                    const cards = projects.filter((item) => matchesTags("project", item.id) && (view === "all-projects" || (view === "tomorrow"
+                      ? startsTomorrow(item, tomorrow, item.paused) : item.deadline !== null)));
                     const rows: TodayRow[] = [
                       ...cards.map((item): TodayRow => ({ key: `project:${item.id}`, kind: "project", item })),
                       ...visibleTasks.map((item): TodayRow => ({ key: `task:${item.id}`, kind: "task", item })),
@@ -2221,7 +2318,7 @@ function App() {
                 </div>
               ) : visibleTasks.length === 0 ? (
                 <div className="empty">
-                  <p>{area ? "No tasks in this area." : "Your inbox is clear."}</p>
+                  <p>{activeTagFilters.length ? "No tasks match these tags." : area ? "No tasks in this area." : "Your inbox is clear."}</p>
                   {!area && <details>
                     <summary>See capture examples</summary>
                     <ul>
@@ -2245,13 +2342,15 @@ function App() {
             </div>
             {projectStatus === "loading" && <p role="status">Opening projects…</p>}
             {projectStatus === "error" && <p role="alert">Projects couldn’t open.</p>}
-            {projectStatus === "ready" && (projects.some((item) => item.areaId === area.id)
-              ? projects.filter((item) => item.areaId === area.id).map((item) => projectLink(item, "project-link"))
+            {projectStatus === "ready" && (projects.some((item) => item.areaId === area.id && matchesTags("project", item.id))
+              ? projects.filter((item) => item.areaId === area.id && matchesTags("project", item.id)).map((item) => projectLink(item, "project-link"))
               : <p>No projects in this area.</p>)}
           </section>}
           {selectedTasks.length > 0 && (activeView || historyStatus === "ready") && (
             <div className="selection-actions" role="group" aria-label="Selected task actions">
               <span>{selectedTasks.length} selected</span>
+              {activeView && <button className="secondary" type="button" disabled={taskWriteBusy}
+                onClick={(event) => openTags("assign", event.currentTarget, selectedTasks)}>Tags…</button>}
               {activeView && selectedTasks.length === 1 && (
                 <button className="secondary" type="button" disabled={taskWriteBusy || editDraft?.id === selectedTasks[0].id} onClick={() => openEditor(selectedTasks[0])}>
                   Edit task

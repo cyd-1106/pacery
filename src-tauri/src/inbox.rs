@@ -15,7 +15,7 @@ use crate::task_history::{
     Direction, HistoryState, Replayed, SelectionContext, TaskHistory, WriteResult,
 };
 use crate::task_move::{self, Destination, MoveSource, Placement};
-use crate::today_order;
+use crate::{tags, today_order};
 
 pub(crate) struct InboxStore(Arc<Mutex<Store>>);
 
@@ -506,6 +506,39 @@ impl<T> From<WriteResult<(T, Vec<Project>)>> for TaskWrite<T> {
             projects,
         }
     }
+}
+
+#[tauri::command]
+pub(crate) async fn edit_tags(
+    store: State<'_, InboxStore>,
+    edit: tags::Edit,
+    selection: Option<SelectionContext>,
+) -> Result<WriteResult<tags::Catalog>, String> {
+    if let tags::Edit::Save { id, name, .. } = &edit {
+        Uuid::parse_str(id).map_err(|_| "Invalid tag ID")?;
+        tags::name(name)?;
+    }
+    let id = edit.id().to_owned();
+    let result = with_store(store, move |store| {
+        store
+            .history
+            .record_tags(
+                &mut store.connection,
+                &[],
+                &[id],
+                selection,
+                |connection| match edit.apply(connection)? {
+                    Ok(()) => Ok(Ok(tags::Catalog::read(connection)?)),
+                    Err(reason) => Ok(Err(reason)),
+                },
+            )
+    })
+    .await
+    .map_err(|_| "Couldn’t save the tag changes. Try again.")?;
+    Ok(WriteResult {
+        value: result.value?,
+        history: result.history,
+    })
 }
 
 #[tauri::command]

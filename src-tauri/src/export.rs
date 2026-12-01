@@ -23,6 +23,8 @@ pub(crate) struct Snapshot {
     headings: Vec<Heading>,
     tasks: Vec<ExportTask>,
     today_order: Vec<DayOrder>,
+    #[serde(flatten)]
+    tags: crate::tags::Catalog,
 }
 
 #[derive(Serialize)]
@@ -56,15 +58,17 @@ impl Snapshot {
                 })?
                 .collect::<rusqlite::Result<_>>()?
         };
+        let tags = crate::tags::Catalog::read(&transaction)?;
         transaction.commit()?;
         Ok(Self {
             format: "pacery-export",
-            format_version: 9,
+            format_version: 10,
             areas,
             projects,
             headings,
             tasks,
             today_order,
+            tags,
         })
     }
 
@@ -147,7 +151,7 @@ mod tests {
             serde_json::from_reader(std::fs::File::open(&destination).unwrap()).unwrap();
         assert_eq!(
             empty,
-            json!({ "format": "pacery-export", "formatVersion": 9, "areas": [], "projects": [], "headings": [], "tasks": [], "todayOrder": [] })
+            json!({ "format": "pacery-export", "formatVersion": 10, "areas": [], "projects": [], "headings": [], "tasks": [], "todayOrder": [], "tags": [], "memberships": [] })
         );
 
         connection.execute_batch(
@@ -241,15 +245,8 @@ mod tests {
     #[test]
     fn failed_publish_cleans_up_the_temporary_file_and_leaves_destination_intact() {
         let directory = tempfile::tempdir().unwrap();
-        let snapshot = Snapshot {
-            format: "pacery-export",
-            format_version: 9,
-            areas: Vec::new(),
-            projects: Vec::new(),
-            headings: Vec::new(),
-            tasks: Vec::new(),
-            today_order: Vec::new(),
-        };
+        let store = crate::persistence::open(&directory.path().join("tasks.sqlite3")).unwrap();
+        let snapshot = Snapshot::read(&store).unwrap();
         let destination = directory.path().join("export");
         std::fs::create_dir(&destination).unwrap();
         let protected = destination.join("original.json");

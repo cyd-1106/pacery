@@ -18,6 +18,7 @@ Tauri 2 承载原生窗口与菜单，React、TypeScript 和 Vite 构成主窗�
 | [headings.rs](../src-tauri/src/headings.rs) | 项目 Heading 的创建、改名、排序与删除范围读取。 |
 | [schedule.rs](../src-tauri/src/schedule.rs) | 校验任务与项目的本地日历日期，并比对客户端读取的原日期后提交更新。 |
 | [task_move.rs](../src-tauri/src/task_move.rs) | 批量移动的来源校验、目标校验与顺序分配。 |
+| [tags.rs](../src-tauri/src/tags.rs) | 标签名规范化、任务和项目关联、标签变更回放。 |
 | [task_history.rs](../src-tauri/src/task_history.rs) | 保存变更前后状态，在事务中撤销或重做。 |
 | [export.rs](../src-tauri/src/export.rs) | 打开原生保存面板，读取任务快照并写出版本化 JSON。 |
 | [backup.rs](../src-tauri/src/backup.rs) | 创建 SQLite 一致快照，校验并暂存预览数据，按表恢复记录。 |
@@ -35,8 +36,9 @@ Tauri 2 承载原生窗口与菜单，React、TypeScript 和 Vite 构成主窗�
 - SQLite 版本 13 为任务增加可空的 `position`。未显式排序的任务以行号保留原顺序。移动命令按 ID 去重，在同一写事务校验来源与目标，将任务按提交顺序排到目标末尾，并在一条历史记录里保存原归属和位置。
 - SQLite 版本 14 为任务和项目新增独立可空的 `start_date`、`deadline` 和 `tonight_date`。旧记录的日期为空。三个字段都是经过校验的本地日历日。`set_schedule` 在写事务内比对原日期，重复保存直接返回成功，过期编辑返回当前日期。排程、批量改开始日和项目暂缓使用同一业务历史。暂缓项目只清除项目自身的开始日和今晚日期，并在提交前复核将清除的字段。
 - SQLite 版本 15 保存独立任务归属、任务暂缓状态和按本地日保存的 Today 顺序。项目和任务的日计划顺序记录在 `today_order`，不写容器排序。Today 与 Anytime 的独立任务在捕获事务中写入归属和入口默认日期。批量暂缓在同一事务校验将清除的日期，保留硬截止。
-- JSON 导出格式标识为 `pacery-export`，当前 `formatVersion` 为 9，独立于 SQLite 库版本。确认保存位置后，在同一读取事务导出有序 `areas`、`projects`、`headings` 和全部任务。项目包含生命周期、结束时间、归档和暂缓状态。任务包含容器和 Heading 的稳定 ID、显式顺序、标题、Notes、状态、UTC 时间及按原顺序嵌套的 Checklist。项目和任务都导出三个日历日期，未设置时为 `null`。同时导出独立归属、任务暂缓状态和按日期排列的 `todayOrder`。完整写入缩进 UTF-8 JSON 临时文件后原子替换目标。
-- `.pacery-backup` 是以独立标识封存的单文件 SQLite 快照。SQLite Backup API 在串行储存连接上复制当前已提交的数据，包括 WAL 中尚未合并的记录、行号和永久删除 ID。备份统一切换到 DELETE 日志模式，校验成功后才原子发布到所选目标位置。恢复支持库版本 6 至 15。旧备份按其版本恢复项目状态、分组和顺序，缺少的日期恢复为空。Rust 将只读选取的备份复制到私有临时数据库，校验版本、完整性和记录，并生成分组预览和一次性恢复 ID。
+- SQLite 版本 16 增加规范化名称唯一的标签及两张外键关联表。名称键使用 NFKC 和 Unicode 大小写折叠。标签的增删改与混合选择的批量关联同属业务历史，每次写入一个事务。删除标签级联移除关联，撤销恢复原标签 ID 和关联。旧库和旧备份初始化为空标签集。
+- JSON 导出格式标识为 `pacery-export`，当前 `formatVersion` 为 10，独立于 SQLite 库版本。确认保存位置后，在同一读取事务导出有序 `areas`、`projects`、`headings` 和全部任务。项目包含生命周期、结束时间、归档和暂缓状态。任务包含容器和 Heading 的稳定 ID、显式顺序、标题、Notes、状态、UTC 时间及按原顺序嵌套的 Checklist。项目和任务都导出三个日历日期，未设置时为 `null`。同时导出独立归属、任务暂缓状态和按日期排列的 `todayOrder`。标签及关联以顶层 `tags` 与 `memberships` 输出。完整写入缩进 UTF-8 JSON 临时文件后原子替换目标。
+- `.pacery-backup` 是以独立标识封存的单文件 SQLite 快照。SQLite Backup API 在串行储存连接上复制当前已提交的数据，包括 WAL 中尚未合并的记录、行号和永久删除 ID。备份统一切换到 DELETE 日志模式，校验成功后才原子发布到所选目标位置。恢复支持库版本 6 至 16。旧备份按其版本恢复项目状态、分组和顺序，缺少的日期恢复为空。Rust 将只读选取的备份复制到私有临时数据库，校验版本、完整性和记录，并生成分组预览和一次性恢复 ID。
 - 恢复在现有数据库使用单一事务按依赖顺序导入预览对应的 Area、Project、Heading、任务、Checklist 和永久删除 ID。导入保留原行号及时间，沿用当前数据库的表与约束。恢复回执与数据共同提交，重复请求在重启后仍返回成功且跳过写入。恢复回执留在当前库。失败时事务回滚并保留预览供重试，成功后清空本次会话的撤销与重做。
 
 ## 后续实现约束

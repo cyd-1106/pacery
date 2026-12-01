@@ -5,7 +5,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::headings::Heading;
 use crate::schedule::Schedule;
-use crate::today_order;
+use crate::{tags, today_order};
 
 const LIMIT: usize = 100;
 
@@ -183,6 +183,7 @@ struct Entry {
     selection: Option<SelectionContext>,
     moved_ids: Option<Vec<String>>,
     today: Option<TodayChange>,
+    tags: Vec<tags::Change>,
 }
 
 impl Entry {
@@ -266,6 +267,7 @@ enum RelatedChange<'a> {
     Project(&'a str),
     HeadingDeletion(&'a str),
     Today(&'a str),
+    Tags(&'a [String]),
 }
 
 impl ProjectChange {
@@ -395,6 +397,23 @@ impl TaskHistory {
         )
     }
 
+    pub(crate) fn record_tags<T>(
+        &mut self,
+        connection: &mut Connection,
+        ids: &[String],
+        tag_ids: &[String],
+        selection: Option<SelectionContext>,
+        apply: impl FnOnce(&Connection) -> rusqlite::Result<T>,
+    ) -> rusqlite::Result<WriteResult<T>> {
+        self.record_changes(
+            connection,
+            ids,
+            Some(RelatedChange::Tags(tag_ids)),
+            selection,
+            apply,
+        )
+    }
+
     fn record_changes<T>(
         &mut self,
         connection: &mut Connection,
@@ -415,6 +434,13 @@ impl TaskHistory {
         let today_before = match related {
             Some(RelatedChange::Today(day)) => Some((day, today_order::read(&transaction, day)?)),
             _ => None,
+        };
+        let tags_before = match related {
+            Some(RelatedChange::Tags(ids)) => ids
+                .iter()
+                .map(|id| Ok((id, tags::Snapshot::read(&transaction, id)?)))
+                .collect::<rusqlite::Result<Vec<_>>>()?,
+            _ => Vec::new(),
         };
         let before = ids
             .iter()
@@ -457,8 +483,23 @@ impl TaskHistory {
                 });
             }
         }
+        let mut tags = Vec::new();
+        for (id, before) in tags_before {
+            let after = tags::Snapshot::read(&transaction, id)?;
+            if before != after {
+                tags.push(tags::Change {
+                    id: id.clone(),
+                    before,
+                    after,
+                });
+            }
+        }
         transaction.commit()?;
-        if !changes.is_empty() || project.is_some() || deleted_heading.is_some() || today.is_some()
+        if !tags.is_empty()
+            || !changes.is_empty()
+            || project.is_some()
+            || deleted_heading.is_some()
+            || today.is_some()
         {
             self.entries.truncate(self.cursor);
             self.entries.push_back(Entry {
@@ -466,6 +507,7 @@ impl TaskHistory {
                 project,
                 deleted_heading,
                 today,
+                tags,
                 selection,
                 moved_ids: match related {
                     Some(RelatedChange::TaskInsertion(ids)) => Some(ids.to_vec()),
@@ -529,6 +571,11 @@ impl TaskHistory {
                 Direction::Redo => {}
             }
         }
+        if direction == Direction::Undo {
+            for change in &entry.tags {
+                change.replay(&transaction, direction)?;
+            }
+        }
         for change in &mut entry.changes {
             change.replay(&transaction, direction)?;
         }
@@ -548,6 +595,11 @@ impl TaskHistory {
         }
         if let Some(today) = &entry.today {
             today.replay(&transaction, direction)?;
+        }
+        if direction == Direction::Redo {
+            for change in &entry.tags {
+                change.replay(&transaction, direction)?;
+            }
         }
         let value = entry.response(read(&transaction)?);
         transaction.commit()?;
@@ -569,6 +621,19 @@ impl TaskHistory {
             return;
         }
         self.entries.truncate(self.cursor);
+        for entry in &mut self.entries {
+            for change in &mut entry.tags {
+                change.forget_purged(&ids);
+            }
+            entry.tags.retain(|change| change.before != change.after);
+        }
+        self.entries.retain(|entry| {
+            !entry.tags.is_empty()
+                || !entry.changes.is_empty()
+                || entry.project.is_some()
+                || entry.deleted_heading.is_some()
+                || entry.today.is_some()
+        });
         let mut projects = HashSet::new();
         // Skipping a batch leaves its changes on disk. Earlier entries for those
         // rows can no longer be replayed against the state they originally wrote.

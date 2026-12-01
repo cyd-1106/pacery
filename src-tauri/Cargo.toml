@@ -26,6 +26,8 @@ serde_json = "1"
 rusqlite = { version = "0.40.2", default-features = false, features = ["backup", "bundled"] }
 uuid = { version = "1.29.3", features = ["v4"] }
 tempfile = "3.27.0"
+unicode-normalization = "0.1.26"
+caseless = "0.2.2"
 
 
 # Read the optimization guideline for more details: https://tauri.app/concept/size/#cargo-configuration

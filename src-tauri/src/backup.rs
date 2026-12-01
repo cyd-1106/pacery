@@ -14,7 +14,7 @@ use crate::headings;
 use crate::inbox::{self, InboxStore, Task};
 use crate::persistence::{
     AREA_SCHEMA_VERSION, DAY_PLAN_SCHEMA_VERSION, HEADING_SCHEMA_VERSION, PROJECT_SCHEMA_VERSION,
-    SCHEMA_VERSION, TASK_POSITION_SCHEMA_VERSION,
+    SCHEMA_VERSION, TAG_SCHEMA_VERSION, TASK_POSITION_SCHEMA_VERSION,
 };
 use crate::projects;
 use crate::today_order;
@@ -174,6 +174,9 @@ fn summarize(connection: &Connection, path: &Path) -> Result<BackupSummary, &'st
         } else {
             "0, 0"
         };
+        if version >= TAG_SCHEMA_VERSION {
+            crate::tags::Catalog::read(connection)?.validate(connection)?;
+        }
         let mut tasks = connection.prepare(&format!(
             "SELECT id, title, notes, status, ended_at, trashed_at, checklist, {area_column}, {project_column}, {heading_column}, {dates}, {placement}, created_at, rowid
              FROM tasks",
@@ -264,7 +267,7 @@ pub(crate) fn replace_tasks(
         .connection
         .pragma_query_value(None, "user_version", |row| row.get(0))?;
     transaction.execute_batch(
-        "DELETE FROM today_order; DELETE FROM tasks; DELETE FROM purged_task_ids; DELETE FROM headings; DELETE FROM projects; DELETE FROM areas;",
+        "DELETE FROM today_order; DELETE FROM tags; DELETE FROM tasks; DELETE FROM purged_task_ids; DELETE FROM headings; DELETE FROM projects; DELETE FROM areas;",
     )?;
     let area_column = if version >= AREA_SCHEMA_VERSION {
         let mut insert = transaction.prepare(
@@ -356,6 +359,9 @@ pub(crate) fn replace_tasks(
                 row.get::<_, bool>(17)?,
             ])?;
         }
+    }
+    if version >= TAG_SCHEMA_VERSION {
+        crate::tags::Catalog::read(&staged.connection)?.restore(transaction)?;
     }
     let mut read = staged
         .connection
@@ -491,6 +497,9 @@ mod tests {
                 UPDATE tasks SET area_id = 'work', start_date = '2028-02-29', tonight_date = '2028-02-29' WHERE id = 'a';
                 UPDATE tasks SET project_id = 'project', heading_id = 'heading', position = -12 WHERE id = 'b';
                 INSERT INTO purged_task_ids VALUES ('purged');
+                INSERT INTO tags VALUES ('office', 'Office', 'office');
+                INSERT INTO task_tags VALUES ('office', 'b');
+                INSERT INTO project_tags VALUES ('office', 'project');
                 INSERT INTO restore_receipts VALUES ('a-previous-restore');"#,
         ).unwrap();
         assert!(
@@ -546,6 +555,10 @@ mod tests {
         let transaction = restored.transaction().unwrap();
         replace_tasks(&transaction, &staged).unwrap();
         transaction.commit().unwrap();
+        assert_eq!(
+            crate::tags::Catalog::read(&restored).unwrap(),
+            crate::tags::Catalog::read(&source).unwrap()
+        );
         assert_eq!(
             today_order::read(&restored, "2028-02-29").unwrap(),
             ["task:a", "project:project"]

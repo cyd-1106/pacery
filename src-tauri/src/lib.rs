@@ -10,6 +10,7 @@ mod persistence;
 mod project_lifecycle;
 mod projects;
 mod schedule;
+mod tags;
 mod task_history;
 mod task_move;
 mod today_order;
@@ -46,6 +47,8 @@ pub fn run() {
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
+            tags::list_tags,
+            inbox::edit_tags,
             inbox::move_tasks,
             headings::list_headings,
             headings::create_heading,

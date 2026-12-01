@@ -11,7 +11,8 @@ pub(crate) const HEADING_SCHEMA_VERSION: i32 = 12;
 pub(crate) const TASK_POSITION_SCHEMA_VERSION: i32 = 13;
 pub(crate) const SCHEDULE_SCHEMA_VERSION: i32 = 14;
 pub(crate) const DAY_PLAN_SCHEMA_VERSION: i32 = 15;
-pub(crate) const SCHEMA_VERSION: i32 = DAY_PLAN_SCHEMA_VERSION;
+pub(crate) const TAG_SCHEMA_VERSION: i32 = 16;
+pub(crate) const SCHEMA_VERSION: i32 = TAG_SCHEMA_VERSION;
 
 pub(crate) fn open(path: &Path) -> Result<Connection, Box<dyn std::error::Error>> {
     let mut connection = Connection::open(path)?;
@@ -180,6 +181,27 @@ pub(crate) fn open(path: &Path) -> Result<Connection, Box<dyn std::error::Error>
             crate::schedule::valid_date("day"),
         ))?;
     }
+    if version < TAG_SCHEMA_VERSION {
+        migration.execute_batch(
+            "CREATE TABLE tags (
+                 id TEXT PRIMARY KEY NOT NULL,
+                 name TEXT NOT NULL CHECK (length(name) > 0),
+                 name_key TEXT NOT NULL UNIQUE CHECK (length(name_key) > 0)
+             ) STRICT;
+             CREATE TABLE task_tags (
+                 tag_id TEXT NOT NULL REFERENCES tags(id) ON DELETE CASCADE,
+                 member_id TEXT NOT NULL REFERENCES tasks(id) ON DELETE CASCADE,
+                 PRIMARY KEY (tag_id, member_id)
+             ) STRICT;
+             CREATE INDEX task_tags_member ON task_tags(member_id);
+             CREATE TABLE project_tags (
+                 tag_id TEXT NOT NULL REFERENCES tags(id) ON DELETE CASCADE,
+                 member_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+                 PRIMARY KEY (tag_id, member_id)
+             ) STRICT;
+             CREATE INDEX project_tags_member ON project_tags(member_id);",
+        )?;
+    }
     if version < SCHEMA_VERSION {
         migration.pragma_update(None, "user_version", SCHEMA_VERSION)?;
     }
@@ -202,7 +224,7 @@ mod tests {
             "INSERT INTO projects (id, title, position) VALUES ('project', 'Old project', 1);
              INSERT INTO tasks (id, title, project_id, position) VALUES ('task', 'Old task', 'project', 42);",
         ).unwrap();
-        old.execute_batch("ALTER TABLE tasks DROP COLUMN standalone; ALTER TABLE tasks DROP COLUMN paused; DROP TABLE today_order;")
+        old.execute_batch("ALTER TABLE tasks DROP COLUMN standalone; ALTER TABLE tasks DROP COLUMN paused; DROP TABLE today_order; DROP TABLE task_tags; DROP TABLE project_tags; DROP TABLE tags;")
             .unwrap();
         for table in ["tasks", "projects"] {
             for column in ["start_date", "deadline", "tonight_date"] {
