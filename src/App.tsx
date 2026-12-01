@@ -1,5 +1,5 @@
 import { format, localizeMessage, shortcut, t } from "./locale";
-import { useEffect, useEffectEvent, useRef, useState } from "react";
+import { useEffect, useEffectEvent, useLayoutEffect, useRef, useState } from "react";
 import type { FormEvent, KeyboardEvent, MouseEvent, PointerEvent, ReactNode } from "react";
 import { invoke, isTauri } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
@@ -265,6 +265,7 @@ function App() {
   const [editDraft, setEditDraft] = useState<Task | null>(null);
   const [editError, setEditError] = useState("");
   const [editingBusy, setEditingBusy] = useState(false);
+  const editorReturnFocus = useRef<string | null>(null);
   const [checklistBusy, setChecklistBusy] = useState(false);
   const input = useRef<HTMLInputElement>(null);
   const navigationFocus = useRef<string | null>(null);
@@ -518,6 +519,13 @@ function App() {
     }
   }, [status, activeView, view]);
 
+  useLayoutEffect(() => {
+    if (editDraft || !editorReturnFocus.current) return;
+    const control = document.getElementById(`edit-${editorReturnFocus.current}`);
+    editorReturnFocus.current = null;
+    (control ?? input.current ?? document.getElementById(view))?.focus();
+  }, [editDraft, view]);
+
   useEffect(() => {
     const dialog = pauseTaskDialog.current;
     if (dialog && !dialog.open) dialog.showModal();
@@ -571,9 +579,9 @@ function App() {
   }
 
   function closeEditor(id: string) {
+    editorReturnFocus.current = id;
     setEditDraft(null);
     setEditError("");
-    requestAnimationFrame(() => document.getElementById(`edit-${id}`)?.focus());
   }
 
   async function saveEdit(next?: Task, restoreFocus = true) {
@@ -609,6 +617,7 @@ function App() {
       return true;
     } catch {
       setEditError(t("Changes couldn’t be saved. Your draft is still here."));
+      if (!isTextControl(document.activeElement)) document.getElementById("edit-title")?.focus();
       return false;
     } finally {
       editingNow.current = false;
