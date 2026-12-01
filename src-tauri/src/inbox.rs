@@ -1,7 +1,7 @@
 use std::collections::HashSet;
 use std::sync::{Arc, Mutex};
 
-use rusqlite::{Connection, TransactionBehavior, params};
+use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
 use serde::{Deserialize, Serialize};
 use tauri::State;
 use uuid::Uuid;
@@ -376,12 +376,16 @@ fn insert_capture(
         params![id, title, fields.area_id, fields.project_id, fields.heading_id, fields.standalone,
             fields.dates.start_date, fields.notes, fields.dates.deadline, fields.dates.tonight_date],
     )?;
-    let task = connection.query_row(
+    let task = read_capture(connection, id)?;
+    Ok((task, changed != 0))
+}
+
+fn read_capture(connection: &Connection, id: &str) -> rusqlite::Result<Task> {
+    connection.query_row(
         "SELECT id, title, notes, status, ended_at, trashed_at, checklist, area_id, project_id, heading_id, start_date, deadline, tonight_date, standalone, paused FROM tasks WHERE id = ?1",
         [id],
         Task::read,
-    )?;
-    Ok((task, changed != 0))
+    )
 }
 
 fn edit(connection: &Connection, id: &str, title: &str, notes: &str) -> rusqlite::Result<Task> {
@@ -600,15 +604,24 @@ pub(crate) async fn capture_task(
         .map_err(|_| "Invalid task capture request")?
         .to_string();
     let title = task_title(&title)?;
-    with_store(store, move |store| {
-        store
-            .history
-            .record(
-                &mut store.connection,
-                std::slice::from_ref(&id),
-                selection,
-                |connection| {
-                    let task = capture(
+    let destination = match (&area_id, &project_id) {
+        (Some(id), None) => Destination::Area { id: id.clone() },
+        (None, Some(id)) => Destination::Project {
+            id: id.clone(),
+            heading_id: heading_id.clone(),
+        },
+        (None, None) if plan.is_some() => Destination::Standalone,
+        (None, None) => Destination::Inbox,
+        _ => return Err("Invalid task capture request".into()),
+    };
+    let result = with_store(store, move |store| {
+        store.history.record(
+            &mut store.connection,
+            std::slice::from_ref(&id),
+            selection,
+            |connection| {
+                let task = if destination.is_available(connection)? {
+                    capture(
                         connection,
                         &id,
                         &title,
@@ -616,13 +629,25 @@ pub(crate) async fn capture_task(
                         project_id.as_deref(),
                         heading_id.as_deref(),
                         plan.as_ref(),
-                    )?;
-                    Ok((task, projects::read(connection, false)?))
-                },
-            )
-            .map(Into::into)
+                    )?
+                } else if let Some(task) = read_capture(connection, &id).optional()? {
+                    task
+                } else {
+                    return Ok(None);
+                };
+                Ok(Some((task, projects::read(connection, false)?)))
+            },
+        )
     })
-    .await
+    .await?;
+    let (value, projects) = result
+        .value
+        .ok_or("This capture destination is unavailable.")?;
+    Ok(TaskWrite {
+        value,
+        projects,
+        history: result.history,
+    })
 }
 
 #[cfg(target_os = "macos")]

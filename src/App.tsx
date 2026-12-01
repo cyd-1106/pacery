@@ -50,7 +50,13 @@ type Task = Schedule & {
   paused: boolean;
 };
 type TodayRow = { key: string; kind: "task"; item: Task } | { key: string; kind: "project"; item: Project };
-type CapturePlan = { startDate: string | null };
+type CaptureTarget = MoveOption & { day: string | null };
+type CaptureDraft = { id: string; target: CaptureTarget };
+const inboxCapture: CaptureTarget = { destination: { kind: "inbox" }, day: null, label: t("Inbox") };
+
+function standaloneCapture(day: string | null): CaptureTarget {
+  return { destination: { kind: "standalone" }, day, label: t("Standalone tasks") };
+}
 type UpcomingRow = TodayRow & UpcomingNode;
 type ScheduleOptions = { initialStart?: string; moveStart?: boolean };
 type UpcomingDragSource = { id: string; row: UpcomingRow; field: DateField; trigger: HTMLButtonElement };
@@ -259,8 +265,12 @@ function App() {
   const [purgeError, setPurgeError] = useState("");
   const [loadAttempt, setLoadAttempt] = useState(0);
   const [title, setTitle] = useState("");
+  const [captureDraft, setCaptureDraft] = useState<CaptureDraft | null>(null);
+  const [captureRequested, setCaptureRequested] = useState(false);
+  const [changingCaptureTarget, setChangingCaptureTarget] = useState(false);
+  const captureFocusRequested = useRef(false);
   const [saving, setSaving] = useState(false);
-  const [saveError, setSaveError] = useState(false);
+  const [saveError, setSaveError] = useState<"write" | "destination" | null>(null);
   const [announcement, setAnnouncement] = useState("");
   const [editDraft, setEditDraft] = useState<Task | null>(null);
   const [editError, setEditError] = useState("");
@@ -274,7 +284,6 @@ function App() {
   const pauseProjectDialog = useRef<HTMLDialogElement>(null);
   const purgeDialog = useRef<HTMLDialogElement>(null);
   const purgeTrigger = useRef<HTMLButtonElement>(null);
-  const pendingCapture = useRef<{ id: string; title: string; areaId: string | null; projectId: string | null; headingId: string | null; plan: CapturePlan | null; view: View; dayChoice: string | null } | null>(null);
   const areaEditorTrigger = useRef<HTMLButtonElement>(null);
   const areaMovePending = useRef(false);
   const projectEditorTrigger = useRef<HTMLElement>(null);
@@ -329,6 +338,27 @@ function App() {
   }
   const inboxCount = tasks.filter((task) => !task.standalone && task.areaId === null && task.projectId === null).length;
   const moveOptions = moveChoices(areas, projects, headings);
+  const projectDestination: Destination | null = projectId ? { kind: "project", id: projectId, headingId } : null;
+  const localCaptureTarget: CaptureTarget = projectDestination
+    ? { destination: projectDestination, day: null, label: pageTitle }
+    : areaId ? { destination: { kind: "area", id: areaId }, day: null, label: pageTitle }
+      : view === "today" ? standaloneCapture(today)
+        : view === "upcoming" ? standaloneCapture(upcomingCaptureDay)
+          : view === "anytime" ? standaloneCapture(null) : inboxCapture;
+  const captureTarget = captureDraft?.target ?? localCaptureTarget;
+  const captureKey = destinationKey(captureTarget.destination);
+  const captureOption = moveOptions.find(({ destination }) => destinationKey(destination) === captureKey);
+  const captureTargetMissing = saveError === "destination" ||
+    (captureTarget.destination.kind === "area" ? areaStatus === "ready" :
+      captureTarget.destination.kind === "project" && projectStatus === "ready" && headingStatus === "ready") && !captureOption;
+  const captureLabel = captureOption?.label ?? captureTarget.label;
+  const captureDayLabel = captureTarget.day
+    ? `${captureTarget.day === today ? `${t("Today")} · ` : ""}${captureLabel} · ${formatDay(captureTarget.day, "full")}`
+    : captureLabel;
+  const captureHeading = captureTarget.destination.kind === "project" && captureTarget.destination.id === projectId
+    ? captureTarget.destination.headingId : undefined;
+  const captureVisible = status === "ready" &&
+    ((activeView && view !== "someday" && !shortcutView) || captureRequested || !!captureDraft);
   const taskDrag = useTaskDrag<Task>((sources, key, placement) => {
     if (key === todayOrderDestination && placement) {
       void reorderDayByDrop(sources, placement);
@@ -536,26 +566,35 @@ function App() {
     if (dialog && !dialog.open) dialog.showModal();
   }, [purgeTargets]);
 
-  useEffect(() => {
-    if (!activeView || status !== "ready") return;
-
-    function focusCapture(event: globalThis.KeyboardEvent) {
-      if (
-        event.key.toLowerCase() === "n" &&
-        (event.metaKey || event.ctrlKey) &&
-        !event.altKey &&
-        !event.shiftKey &&
-        !event.isComposing &&
-        !document.querySelector("dialog[open]")
-      ) {
-        event.preventDefault();
-        input.current?.focus();
-      }
+  useLayoutEffect(() => {
+    if (captureVisible && captureFocusRequested.current) {
+      captureFocusRequested.current = false;
+      input.current?.focus();
     }
+  }, [captureVisible]);
 
-    window.addEventListener("keydown", focusCapture);
-    return () => window.removeEventListener("keydown", focusCapture);
-  }, [status, activeView]);
+  function focusCaptureInput() {
+    if (input.current) input.current.focus();
+    else {
+      captureFocusRequested.current = true;
+      setCaptureRequested(true);
+    }
+  }
+
+  const onCaptureShortcut = useEffectEvent((event: globalThis.KeyboardEvent) => {
+    if (!event.defaultPrevented && (event.metaKey || event.ctrlKey) && !event.altKey && !event.shiftKey
+        && event.key.toLowerCase() === "n" && !event.isComposing && !composing.current
+        && !document.querySelector("dialog[open]")) {
+      event.preventDefault();
+      if (!event.repeat) focusCaptureInput();
+      return;
+    }
+  });
+  useEffect(() => {
+    const keydown = (event: globalThis.KeyboardEvent) => onCaptureShortcut(event);
+    window.addEventListener("keydown", keydown);
+    return () => window.removeEventListener("keydown", keydown);
+  }, []);
 
   function guardComposition(event: KeyboardEvent) {
     if (
@@ -669,6 +708,8 @@ function App() {
     setProjectError("");
     setHeadingError("");
     setCaptureHeadingId(null);
+    setCaptureRequested(false);
+    setChangingCaptureTarget(false);
     setSelection(emptySelection);
     setSelectedTodayProject(null);
     setCompactNavOpen(false);
@@ -1334,7 +1375,6 @@ function App() {
     projectRead.current++;
     headingRead.current++;
     containerArchiveRead.current++;
-    pendingCapture.current = null;
     setTagFilters([]);
     checklistHistory.current.clear();
     setBusinessHistory((current) => ({ ...current, canUndo: false, canRedo: false }));
@@ -1356,7 +1396,7 @@ function App() {
     setStatus("loading");
     setView("inbox");
     setLifecycleError("");
-    setSaveError(false);
+    setSaveError(null);
     setAnnouncement("");
     setLoadAttempt((attempt) => attempt + 1);
   }
@@ -1749,46 +1789,44 @@ function App() {
     }
   }
 
+  function updateCaptureTitle(value: string) {
+    setTitle(value);
+    if (value.trim()) {
+      if (!captureDraft) setCaptureDraft({ id: crypto.randomUUID(), target: { ...localCaptureTarget, label: captureLabel } });
+      if (saveError === "write") setSaveError(null);
+    } else {
+      setCaptureDraft(null);
+      setChangingCaptureTarget(false);
+      setSaveError(null);
+    }
+  }
+
+  function retargetCapture(target: CaptureTarget) {
+    setCaptureDraft((current) => current && { ...current, target });
+    setSaveError(null);
+  }
+
   async function addTask(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     const trimmed = title.trim();
-    if (
-      !trimmed ||
-      savingNow.current ||
-      lifecycleNow.current ||
-      projectWritePending.current ||
-      areaMovePending.current ||
-      containerRestorePending.current ||
-      composing.current ||
-      performance.now() - compositionEndAt.current < 35
-    ) {
-      return;
-    }
-
-    const plan = view === "today" ? { startDate: today }
-      : view === "upcoming" ? { startDate: upcomingCaptureDay }
-        : view === "anytime" ? { startDate: null } : null;
-    const dayChoice = view === "upcoming" ? upcomingDay : null;
-    const previous = pendingCapture.current;
-    const request =
-      previous?.title === trimmed && previous.areaId === areaId && previous.projectId === projectId
-        && previous.headingId === headingId && previous.view === view && previous.dayChoice === dayChoice
-        ? previous
-        : { id: crypto.randomUUID(), title: trimmed, areaId, projectId, headingId, plan, view, dayChoice };
-    pendingCapture.current = request;
+    if (!trimmed || !captureDraft || captureTargetMissing || savingNow.current || lifecycleNow.current
+        || projectWritePending.current || areaMovePending.current || containerRestorePending.current
+        || composing.current || performance.now() - compositionEndAt.current < 35) return;
+    const { destination, day } = captureDraft.target;
+    const savedDestination = captureDayLabel;
     savingNow.current = true;
     setSaving(true);
-    setSaveError(false);
+    setSaveError(null);
     setAnnouncement("");
 
     try {
       const { value: task, history, projects } = await invoke<TaskWriteWithProjects<Task>>("capture_task", {
-        requestId: request.id,
-        title: request.title,
-        areaId: request.areaId,
-        projectId: request.projectId,
-        headingId: request.headingId,
-        plan: request.plan,
+        requestId: captureDraft.id,
+        title: trimmed,
+        areaId: destination.kind === "area" ? destination.id : null,
+        projectId: destination.kind === "project" ? destination.id : null,
+        headingId: destination.kind === "project" ? destination.headingId : null,
+        plan: destination.kind === "standalone" ? { startDate: day } : null,
         selection: selectionContext,
       });
       updateBusinessHistory(history);
@@ -1799,10 +1837,14 @@ function App() {
         return [task, ...current];
       });
       setTitle("");
-      setAnnouncement(task.status === "pending" && !task.trashedAt ? format("Task added to {name}.", { name: activeDestination(task) }) : t("Task already saved."));
-      pendingCapture.current = null;
-    } catch {
-      setSaveError(true);
+      setCaptureDraft(null);
+      setChangingCaptureTarget(false);
+      const matchesTarget = destinationKey(taskDestination(task)) === destinationKey(destination) && task.startDate === day;
+      setAnnouncement(task.status === "pending" && !task.trashedAt
+        ? format("Task added to {name}.", { name: matchesTarget ? savedDestination : activeDestination(task) })
+        : t("Task already saved."));
+    } catch (reason) {
+      setSaveError(reason === "This capture destination is unavailable." ? "destination" : "write");
     } finally {
       savingNow.current = false;
       setSaving(false);
@@ -1890,6 +1932,7 @@ function App() {
     if (day <= today) return;
     setUpcomingDay(day);
     setJumpDate(day);
+    if (focusCapture) retargetCapture(standaloneCapture(day));
     requestAnimationFrame(() => {
       const target = focusCapture ? input.current : document.getElementById(`upcoming-${day}`);
       target?.focus();
@@ -2191,16 +2234,6 @@ function App() {
             {!!projects.length && !project && <button type="button" className="secondary" disabled={taskWriteBusy}
               onClick={(event) => openTags("assign", event.currentTarget)}>{t("Tag projects…")}</button>}
           </div>}
-          {isContainerArchive && <>
-            {containerArchiveStatus === "loading" && <p role="status">{t("Opening Archive…")}</p>}
-            {containerArchiveStatus === "error" && <div role="alert">
-              <p>{t("Archive couldn’t open.")}</p>
-              <button type="button" onClick={() => void loadContainerArchive()}>{t("Try again")}</button>
-            </div>}
-            {containerArchiveError && <p className="error" role="alert">{containerArchiveError}</p>}
-            {containerArchiveStatus === "ready" && archived && <ContainerArchiveList containers={archived}
-              restoring={restoringContainer} onRestore={(target) => void restoreContainer(target)} />}
-          </>}
           {projectArea && <a className="project-parent" href={`#area:${projectArea.id}`}
             onClick={(event) => navigate(event, `area:${projectArea.id}`)}>{projectArea.name}</a>}
           {project && (
@@ -2291,6 +2324,77 @@ function App() {
             onMove={(option) => moveTasks(movingTasks, option)} />}
           {archivingContainer && <ContainerArchiveDialog target={archivingContainer}
             onClose={closeContainerArchive} onArchived={containerArchived} />}
+          {captureVisible && <form className="capture" onSubmit={addTask}>
+            <label className="sr-only" htmlFor="task-title">{t("New task")}</label>
+            <div className="capture-controls">
+              <input id="task-title" ref={input} value={title} readOnly={saving}
+                aria-describedby={captureTargetMissing ? "capture-destination capture-destination-error" : "capture-destination"}
+                onKeyDown={guardComposition}
+                onCompositionStart={() => { composing.current = true; }}
+                onCompositionEnd={compositionEnded}
+                onChange={(event) => updateCaptureTitle(event.target.value)}
+                placeholder={t("What needs doing?")} autoComplete="off" />
+              <button type="submit" disabled={saving || !title.trim() || captureTargetMissing}>
+                {saving ? t("Adding…") : saveError === "write" ? t("Try again") : t("Add task")}
+              </button>
+            </div>
+            <div className="capture-destination">
+              <span id="capture-destination">{format("Save to {name}", { name: captureDayLabel })}</span>
+              {captureDraft && <button className="secondary" type="button" disabled={saving}
+                aria-expanded={changingCaptureTarget} aria-controls="capture-destination-picker"
+                onClick={() => setChangingCaptureTarget((open) => !open)}>{t("Change destination…")}</button>}
+            </div>
+            {captureDraft && <fieldset id="capture-destination-picker" className="capture-destination-picker"
+              disabled={saving} hidden={!changingCaptureTarget}>
+              <legend className="sr-only">{t("Change destination…")}</legend>
+              <label>{t("Destination")}
+                <select value={captureTargetMissing ? "" : captureKey} onChange={(event) => {
+                  const option = moveOptions.find(({ destination }) => destinationKey(destination) === event.target.value);
+                  if (option) retargetCapture({ ...option, day: option.destination.kind === "standalone" ? captureTarget.day : null });
+                }}>
+                  {captureTargetMissing && <option value="" disabled>{t("Choose a destination")}</option>}
+                  {moveOptions.map((option) => <option key={destinationKey(option.destination)}
+                    value={destinationKey(option.destination)}>{option.label}</option>)}
+                </select>
+              </label>
+              {captureTarget.destination.kind === "standalone" && <label>{t("Start date")}
+                <input type="date" min="0001-01-01" max="9999-12-31" value={captureTarget.day ?? ""}
+                  onChange={(event) => retargetCapture(standaloneCapture(event.target.value || null))} />
+              </label>}
+            </fieldset>}
+            {captureHeading !== undefined && projectHeadings.length > 0 && <div className="capture-heading">
+              <label htmlFor="capture-heading">{t("Heading")}</label>
+              <select id="capture-heading" value={captureTargetMissing ? "__unavailable" : captureHeading ?? ""} disabled={saving} onChange={(event) => {
+                const next = event.target.value || null;
+                setCaptureHeadingId(next);
+                const option = moveOptions.find(({ destination }) =>
+                  destination.kind === "project" && destination.id === projectId && destination.headingId === next);
+                if (option) retargetCapture({ ...option, day: null });
+              }}>
+                {captureTargetMissing && <option value="__unavailable" disabled>{t("Choose a destination")}</option>}
+                <option value="">{t("Ungrouped")}</option>
+                {projectHeadings.map((heading) => <option key={heading.id} value={heading.id}>{heading.title}</option>)}
+              </select>
+            </div>}
+            {captureTargetMissing && <div className="capture-destination-error">
+              <p id="capture-destination-error" className="error" role="alert">{t("This capture destination is unavailable.")}</p>
+              {captureDraft && <button className="secondary" type="button" onClick={() => {
+                retargetCapture(inboxCapture);
+                input.current?.focus();
+              }}>{t("Use Inbox")}</button>}
+            </div>}
+            {saveError === "write" && <p className="error" role="alert">{t("Task couldn’t be saved. Your draft is still here.")}</p>}
+          </form>}
+          {isContainerArchive && <>
+            {containerArchiveStatus === "loading" && <p role="status">{t("Opening Archive…")}</p>}
+            {containerArchiveStatus === "error" && <div role="alert">
+              <p>{t("Archive couldn’t open.")}</p>
+              <button type="button" onClick={() => void loadContainerArchive()}>{t("Try again")}</button>
+            </div>}
+            {containerArchiveError && <p className="error" role="alert">{containerArchiveError}</p>}
+            {containerArchiveStatus === "ready" && archived && <ContainerArchiveList containers={archived}
+              restoring={restoringContainer} onRestore={(target) => void restoreContainer(target)} />}
+          </>}
           {lifecycleError && <p className="error" role="alert">{lifecycleError}</p>}
           {archiveView && historyStatus === "loading" && <p role="status">{format("Opening {name}…", { name: pageTitle })}</p>}
           {archiveView && historyStatus === "error" && (
@@ -2408,37 +2512,6 @@ function App() {
           )}
           {activeView && status === "ready" && (
             <>
-              {view !== "someday" && !shortcutView && <form className="capture" onSubmit={addTask}>
-                <label className={view === "upcoming" ? undefined : "compact-capture-label"} htmlFor="task-title">
-                  {view === "upcoming" ? format("New task for {date}", { date: formatDay(upcomingCaptureDay) }) : t("New task")}
-                </label>
-                <div className="capture-controls">
-                  <input
-                    id="task-title"
-                    ref={input}
-                    value={title}
-                    readOnly={saving}
-                    onKeyDown={(event) => { guardComposition(event); }}
-                    onCompositionStart={() => { composing.current = true; }}
-                    onCompositionEnd={compositionEnded}
-                    onChange={(event) => setTitle(event.target.value)}
-                    placeholder={t("What needs doing?")}
-                    autoComplete="off"
-                  />
-                  <button type="submit" disabled={saving || !title.trim()}>
-                    {saving ? t("Adding…") : saveError ? t("Try again") : t("Add task")}
-                  </button>
-                </div>
-                {projectHeadings.length > 0 && <div className="capture-heading">
-                  <label htmlFor="capture-heading">{t("Heading")}</label>
-                  <select id="capture-heading" value={headingId ?? ""} disabled={saving}
-                    onChange={(event) => setCaptureHeadingId(event.target.value || null)}>
-                    <option value="">{t("Ungrouped")}</option>
-                    {projectHeadings.map((heading) => <option key={heading.id} value={heading.id}>{heading.title}</option>)}
-                  </select>
-                </div>}
-                {saveError && <p className="error" role="alert">{t("Task couldn’t be saved. Your draft is still here.")}</p>}
-              </form>}
               {view === "today" ? (
                 <>
                   <div className="date-view-actions">
