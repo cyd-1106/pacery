@@ -105,6 +105,15 @@ function isBuiltIn(view: string): view is keyof typeof viewTitle {
 
 const lastViewKey = "pacery.lastView";
 
+function readExpandedAreas(): Set<string> {
+  try {
+    const saved: unknown = JSON.parse(localStorage.getItem("pacery.expandedAreas") ?? "[]");
+    return new Set(Array.isArray(saved) ? saved.filter((id): id is string => typeof id === "string") : []);
+  } catch {
+    return new Set();
+  }
+}
+
 function initialView(): View {
   const saved = localStorage.getItem(lastViewKey);
   if (saved === null) return "inbox";
@@ -208,6 +217,7 @@ function App() {
   const [todayOrderError, setTodayOrderError] = useState(false);
   const [orderAttempt, setOrderAttempt] = useState(0);
   const [areas, setAreas] = useState<Area[]>([]);
+  const [expandedAreas, setExpandedAreas] = useState(readExpandedAreas);
   const [areaStatus, setAreaStatus] = useState<LoadStatus>("loading");
   const [areaLoadAttempt, setAreaLoadAttempt] = useState(0);
   const [areaEditor, setAreaEditor] = useState<Area | "new" | null>(null);
@@ -379,6 +389,30 @@ function App() {
       openSchedule(source.row.kind, source.row.item, "startDate", source.trigger, { initialStart: day, moveStart: true });
     }
   }, "date");
+
+  useEffect(() => {
+    if (projectArea?.id) setExpandedAreas((current) => current.has(projectArea.id)
+      ? current : new Set([...current, projectArea.id]));
+  }, [projectArea?.id]);
+
+  useEffect(() => {
+    localStorage.setItem("pacery.expandedAreas", JSON.stringify([...expandedAreas]));
+  }, [expandedAreas]);
+
+  function toggleAreaProjects(id: string) {
+    setExpandedAreas((current) => {
+      const next = new Set(current);
+      if (next.has(id)) next.delete(id);
+      else next.add(id);
+      return next;
+    });
+  }
+
+  function focusSection(id: string) {
+    const target = document.getElementById(id);
+    target?.focus({ preventScroll: true });
+    target?.scrollIntoView({ block: "start" });
+  }
 
   useEffect(() => {
     localStorage.setItem(lastViewKey, view);
@@ -2248,12 +2282,21 @@ function App() {
           </nav>
           <nav className="areas-navigation" aria-label={t("Areas")}>
             <h2>{t("Areas")}</h2>
-            {areas.map((item) => (
-              <a key={item.id} className="nav-item" href={`#area:${item.id}`}
-                data-move-target={destinationKey({ kind: "area", id: item.id })}
-                aria-current={item.id === areaId ? "page" : undefined}
-                onClick={(event) => navigate(event, `area:${item.id}`)}><span className="area-mark" aria-hidden="true" />{item.name}</a>
-            ))}
+            {areas.map((item) => {
+              const children = projects.filter((project) => project.areaId === item.id);
+              const expanded = expandedAreas.has(item.id);
+              return <div className="sidebar-area" key={item.id}>
+                <a className="nav-item" href={`#area:${item.id}`} data-move-target={destinationKey({ kind: "area", id: item.id })}
+                  aria-current={item.id === areaId ? "page" : undefined}
+                  onClick={(event) => navigate(event, `area:${item.id}`)}><span className="area-mark" aria-hidden="true" />{item.name}</a>
+                {children.length > 0 && <button className="nav-item area-expander" type="button" aria-expanded={expanded}
+                  aria-controls={`area-project-nav-${item.id}`} aria-label={format("Projects in {name}", { name: item.name })}
+                  onClick={() => toggleAreaProjects(item.id)} />}
+                {children.length > 0 && <div className="sidebar-area-projects" id={`area-project-nav-${item.id}`} hidden={!expanded}>
+                  {children.map((project) => projectLink(project, "nav-item"))}
+                </div>}
+              </div>;
+            })}
             {areaStatus === "error" ? (
               <button type="button" className="nav-item" onClick={() => {
                 setAreaStatus("loading");
@@ -2416,7 +2459,10 @@ function App() {
                   <button type="button" onClick={() => void toggleProjectPause(true)}>{t("Pause")}</button>
                 </div>
               </dialog>
-              {project.notes && <p className="project-notes">{project.notes}</p>}
+              {project.notes && <details className="project-notes">
+                <summary>{t("Notes")} <span className="project-notes-summary">{project.notes.split("\n", 1)[0]}</span></summary>
+                <p>{project.notes}</p>
+              </details>}
               <div className="project-progress">
                 <progress aria-label={t("Project progress")} value={project.progress.completed} max={project.progress.total || 1} />
                 <span>{format("{done} of {total} tasks complete", { done: project.progress.completed, total: project.progress.total })}</span>
@@ -2467,6 +2513,20 @@ function App() {
             onMove={(option) => moveTasks(movingTasks, option)} />}
           {archivingContainer && <ContainerArchiveDialog target={archivingContainer}
             onClose={closeContainerArchive} onArchived={containerArchived} />}
+          {area && <section className="area-projects" aria-labelledby="area-projects-title">
+            <div className="date-view-actions">
+              <h2 id="area-projects-title">{t("Projects")}</h2>
+              <a href="#area-direct-tasks" onClick={(event) => {
+                event.preventDefault();
+                focusSection("area-direct-tasks");
+              }}>{t("Direct tasks")}</a>
+            </div>
+            {projectStatus === "loading" && <p role="status">{t("Opening projects…")}</p>}
+            {projectStatus === "error" && <p role="alert">{t("Projects couldn’t open.")}</p>}
+            {projectStatus === "ready" && (projects.some((item) => item.areaId === area.id && matchesTags("project", item.id))
+              ? <div className="area-project-list">{projects.filter((item) => item.areaId === area.id && matchesTags("project", item.id)).map((item) => projectLink(item, "project-link"))}</div>
+              : <p>{t("No projects in this area.")}</p>)}
+          </section>}
           {captureVisible && <form className="capture" onSubmit={addTask}>
             <label className="sr-only" htmlFor="task-title">{t("New task")}</label>
             <div className="capture-controls">
@@ -2811,7 +2871,20 @@ function App() {
                   })()}
                 </>
               ) : project ? (
-                headingStatus === "ready" ? projectGroups.map(({ heading, tasks: members }, groupIndex) => {
+                headingStatus === "ready" ? <>
+                  {projectHeadings.length > 0 && <label className="heading-jump" htmlFor="heading-jump">
+                    {t("Jump to heading")}
+                    <select id="heading-jump" defaultValue="" onChange={(event) => {
+                      const id = event.target.value;
+                      event.target.value = "";
+                      if (id) focusSection(id);
+                    }}>
+                      <option value="" disabled>{t("Choose a heading")}</option>
+                      <option value="project-ungrouped-title">{t("Ungrouped")}</option>
+                      {projectHeadings.map((heading) => <option key={heading.id} value={`heading-${heading.id}`}>{heading.title}</option>)}
+                    </select>
+                  </label>}
+                  {projectGroups.map(({ heading, tasks: members }, groupIndex) => {
                   const labelId = heading ? `heading-${heading.id}` : "project-ungrouped-title";
                   const blocked = taskWriteBusy || projectWorking || headingWorking;
                   return <section className="project-heading" key={heading?.id ?? "ungrouped"} aria-labelledby={labelId}
@@ -2837,7 +2910,8 @@ function App() {
                       ? <ul className="task-list" aria-labelledby={labelId}>{members.map((task) => renderActiveTask(task))}</ul>
                       : <p className="heading-empty">{t("No tasks")}</p>}
                   </section>;
-                }) : headingStatus === "loading" ? <p role="status">{t("Opening headings…")}</p> : <div role="alert">
+                })}
+                </> : headingStatus === "loading" ? <p role="status">{t("Opening headings…")}</p> : <div role="alert">
                   <p>{t("Headings couldn’t open.")}</p>
                   <button type="button" onClick={() => {
                     setHeadingStatus("loading");
@@ -2845,12 +2919,12 @@ function App() {
                   }}>{t("Try again")}</button>
                 </div>
               ) : visibleTasks.length === 0 ? (
-                <p className="empty">
+                <p className="empty" id={area ? "area-direct-tasks" : undefined} tabIndex={area ? -1 : undefined}>
                   {activeTagFilters.length ? t("No tasks match these tags.") : area ? t("No tasks in this area.") : t("Your inbox is clear.")}
                 </p>
               ) : (
                 <section className="capture-list" aria-label={t("Tasks")}>
-                  {area && <h2>{t("Tasks")} <span className="task-count">{visibleTasks.length}</span></h2>}
+                  {area && <h2 id="area-direct-tasks" tabIndex={-1}>{t("Tasks")} <span className="task-count">{visibleTasks.length}</span></h2>}
                   <ul className="task-list" aria-label={format("{name} tasks", { name: pageTitle })}>
                     {visibleTasks.map((task) => renderActiveTask(task))}
                   </ul>
@@ -2858,14 +2932,6 @@ function App() {
               )}
             </>
           )}
-          {area && <section className="area-projects" aria-labelledby="area-projects-title">
-            <h2 id="area-projects-title">{t("Projects")}</h2>
-            {projectStatus === "loading" && <p role="status">{t("Opening projects…")}</p>}
-            {projectStatus === "error" && <p role="alert">{t("Projects couldn’t open.")}</p>}
-            {projectStatus === "ready" && (projects.some((item) => item.areaId === area.id && matchesTags("project", item.id))
-              ? projects.filter((item) => item.areaId === area.id && matchesTags("project", item.id)).map((item) => projectLink(item, "project-link"))
-              : <p>{t("No projects in this area.")}</p>)}
-          </section>}
         </div>
       </main>
       {showSelectionDock && (

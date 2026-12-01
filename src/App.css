@@ -124,6 +124,15 @@ body { margin: 0; }
 
 .sidebar-shortcuts, .workspace-navigation, .areas-navigation, .history-navigation { display: grid; gap: 2px; }
 .sidebar-shortcuts { gap: 4px; }
+.sidebar-area { display: grid; grid-template-columns: minmax(0, 1fr) auto; }
+.sidebar-area > a { grid-column: 1; }
+.sidebar-area .area-expander { min-width: 28px; width: auto; padding: 5px; justify-content: center; }
+.area-expander::after {
+  width: 6px; height: 6px; border: solid currentColor; border-width: 0 1px 1px 0;
+  transform: rotate(-45deg); content: "";
+}
+.area-expander[aria-expanded="true"]::after { transform: rotate(45deg); }
+.sidebar-area-projects { grid-column: 1 / -1; margin-inline-start: 13px; }
 .areas-navigation h2 { margin: 0 10px 3px; color: var(--sidebar-muted); font-size: 12px; font-weight: 600; }
 .sidebar button.nav-item { width: 100%; background: transparent; text-align: start; }
 .sidebar button.nav-item:hover:not(:disabled) { background: var(--sidebar-active); }
@@ -246,7 +255,9 @@ h1 {
 
 .area-actions, .project-actions { margin-block-end: 12px; }
 .disclosed-actions [aria-disabled="true"] { opacity: 0.6; cursor: default; }
-.area-projects { border-block-start: 1px solid var(--rule); margin-block-start: 28px; padding-block-start: 16px; }
+.area-projects { border-block-end: 1px solid var(--rule); margin-block: 8px 14px; padding-block-end: 8px; }
+.area-project-list { max-height: 7rem; overflow-y: auto; }
+.area-projects a { color: inherit; }
 .area-projects h2 { margin: 0; font: 22px/1.25 Georgia, "Songti SC", serif; }
 .area-projects p { color: var(--secondary); font-size: 14px; }
 .project-link {
@@ -259,7 +270,13 @@ h1 {
 }
 .project-link:hover { background: var(--selection); }
 .project-parent { display: inline-block; margin-block-end: 12px; color: var(--secondary); overflow-wrap: anywhere; }
-.project-notes { white-space: pre-wrap; overflow-wrap: anywhere; margin-block: 0 24px; }
+.project-notes { color: var(--secondary); margin-block: 6px; font-size: 14px; }
+.project-notes summary { cursor: pointer; }
+.project-notes-summary { display: inline-block; max-width: 68%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; vertical-align: bottom; }
+.project-notes[open] .project-notes-summary { display: none; }
+.project-notes > p { white-space: pre-wrap; overflow-wrap: anywhere; }
+.heading-jump { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin-block-start: 12px; font-size: 13px; color: var(--secondary); }
+.heading-jump select { min-height: 30px; max-width: 100%; padding: 4px 7px; }
 .project-pause-label { margin-inline-start: auto; flex: none; font-size: 12px; }
 .project-link .project-pause-label { color: var(--secondary); }
 .archive-section + .archive-section { margin-block-start: 24px; }
