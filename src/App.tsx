@@ -38,6 +38,7 @@ import type { TodaySection, UpcomingNode } from "./dateViews";
 import { useLocalCalendar } from "./useLocalCalendar";
 import { AppearanceControl } from "./appearance";
 import { VirtualTaskList } from "./VirtualTaskList";
+import workspaceLogo from "../docs/brand/logo-reversed.svg";
 import "./App.css";
 
 type Task = Schedule & {
@@ -2454,10 +2455,7 @@ function App() {
           </button>
         </div>
         <aside className="sidebar" id="workspace-sidebar">
-          <div className="wordmark">
-            <span className="brand-mark" aria-hidden="true" />
-            Pacery
-          </div>
+          <img className="wordmark" src={workspaceLogo} alt="Pacery" />
           <div className="sidebar-shortcuts">
             <button type="button" className="nav-item view-menu-trigger" aria-keyshortcuts={shortcut("Shift+F")}
               disabled={taskWriteBusy || projectWorking} onClick={(event) => openViewMenu(event.currentTarget)}>

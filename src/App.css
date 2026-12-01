@@ -22,6 +22,8 @@
   --accent-ink: #fffdf7;
   --focus: #537c5b;
   --danger: #9b3628;
+  --task-row-height: 45px;
+  --task-meta-size: 13px;
 }
 
 :root[data-theme="dark"] {
@@ -72,28 +74,11 @@ body { margin: 0; }
 .sidebar > * { flex: none; min-width: 0; }
 
 .wordmark {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-  margin: 0 8px 4px;
-  font: 28px/1.1 Georgia, "Songti SC", serif;
-}
-
-.brand-mark {
-  display: inline-block;
-  width: 16px;
-  height: 16px;
-  border: solid currentColor;
-  border-width: 0 0 2px 2px;
-  position: relative;
-}
-
-.brand-mark::after {
-  position: absolute;
-  content: "";
-  inset: 0 0 4px 4px;
-  border: solid #e69a78;
-  border-width: 2px 2px 0 0;
+  display: block;
+  width: min(155px, 100%);
+  height: auto;
+  margin-block: -7px -3px;
+  align-self: flex-start;
 }
 
 .nav-item {
@@ -439,7 +424,7 @@ button:disabled {
 }
 
 .task-list li {
-  min-height: 42px;
+  min-height: var(--task-row-height);
   border-block-end: 1px solid var(--rule);
   overflow-wrap: anywhere;
 }
@@ -485,7 +470,7 @@ button:disabled {
 
 .task-row { display: flex; align-items: center; gap: 4px 8px; padding-inline: 4px 8px; }
 .task-row .task-title { flex: 1 1 0; min-width: 0; }
-.task-source { flex: 0 1 auto; min-width: 0; max-width: 38%; color: var(--secondary); font-size: 0.8rem; overflow-wrap: anywhere; }
+.task-source { flex: 0 1 auto; min-width: 0; max-width: 38%; color: var(--secondary); font-size: var(--task-meta-size); overflow-wrap: anywhere; }
 .today-view-actions button { min-height: 34px; padding: 5px 10px; }
 
 .complete-task {
@@ -510,7 +495,7 @@ button:disabled {
 .task-title {
   display: block;
   width: 100%;
-  min-height: 45px;
+  min-height: var(--task-row-height);
   padding: 10px 2px;
   background: transparent;
   color: var(--ink);
@@ -534,7 +519,7 @@ button:disabled {
 .edit-actions { display: flex; flex-wrap: wrap; gap: 8px; margin-block-start: 4px; }
 .task-editor-details { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; margin-top: 12px; }
 .task-editor-note { display: block; color: var(--secondary); margin-top: 6px; }
-.task-summary { min-height: 29px; padding: 3px 6px; color: var(--secondary); font-size: 13px; overflow-wrap: anywhere; }
+.task-summary { min-height: 29px; padding: 3px 6px; color: var(--secondary); font-size: var(--task-meta-size); overflow-wrap: anywhere; }
 .task-read-dialog { max-height: min(80dvh, 600px); overflow: auto; overflow-wrap: anywhere; }
 .task-read-dialog h3 { margin-block-end: 5px; font-size: 16px; }
 .task-read-notes { white-space: pre-wrap; margin-block-start: 4px; }
@@ -584,7 +569,7 @@ button:disabled {
 .history-row { display: flex; align-items: center; justify-content: space-between; gap: 16px; padding: 8px; }
 .history-row > :first-child { flex: 1; min-width: 0; }
 .history-row .task-title { padding-block: 2px; min-height: 24px; }
-.task-status { color: var(--secondary); font-size: 13px; }
+.task-status { color: var(--secondary); font-size: var(--task-meta-size); }
 
 dialog {
   width: min(420px, calc(100% - 32px));
@@ -682,7 +667,7 @@ dialog p.error { color: var(--danger); }
     padding: 10px 12px;
     box-shadow: 0 8px 18px rgb(0 0 0 / 20%);
   }
-  .wordmark { display: none; }
+  .wordmark { width: min(112px, 100%); margin-block: -8px -5px; }
   .sidebar-shortcuts, .workspace-navigation, .history-navigation { display: flex; flex-wrap: wrap; }
   .sidebar .sidebar-shortcuts .nav-item { width: auto; }
   .page { padding: 8px 16px 24px; }
@@ -710,7 +695,7 @@ dialog p.error { color: var(--danger); }
 .date-section h2 { font: 24px/1.3 Georgia, "Songti SC", serif; margin: 0; }
 .date-section .empty { margin-block-start: 12px; }
 .view-date, .task-deadline { color: var(--secondary); }
-.task-deadline { font-size: 0.8rem; margin-inline-start: auto; flex: none; }
+.task-deadline { font-size: var(--task-meta-size); margin-inline-start: auto; flex: none; }
 .task-deadline[data-overdue] { color: var(--danger); }
 .dated-project { display: flex; align-items: center; gap: 10px; padding-inline-end: 10px; }
 
@@ -741,7 +726,7 @@ dialog p.error { color: var(--danger); }
   border-radius: 5px;
   background: var(--selection);
   color: var(--ink);
-  font-size: 12px;
+  font-size: var(--task-meta-size);
   white-space: nowrap;
 }
 .date-role[data-date-role="deadline"] { color: var(--danger); }
