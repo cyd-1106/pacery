@@ -1,6 +1,6 @@
 import { format, localizeMessage, shortcut, t } from "./locale";
 import { useEffect, useEffectEvent, useRef, useState } from "react";
-import type { FormEvent, KeyboardEvent, MouseEvent, PointerEvent } from "react";
+import type { FormEvent, KeyboardEvent, MouseEvent, PointerEvent, ReactNode } from "react";
 import { invoke, isTauri } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { openUrl } from "@tauri-apps/plugin-opener";
@@ -19,7 +19,7 @@ import { dateConflict, DateActions, readSchedule, ScheduleDialog } from "./Sched
 import type { DateField, Schedule, ScheduleResult, ScheduleTarget } from "./ScheduleDialog";
 import { ProjectEndDialog } from "./ProjectEndDialog";
 import type { ProjectEndTarget } from "./ProjectEndDialog";
-import { destinationKey, moveChoices, PointerDropPreview, TaskDragPreview, TaskMoveDialog, useTaskDrag } from "./TaskMove";
+import { destinationKey, moveChoices, PointerDropPreview, TaskDragPreview, TaskMoveDialog, todayOrderDestination, useTaskDrag } from "./TaskMove";
 import type { Destination, DragPreview, MoveOption, Placement } from "./TaskMove";
 import { emptySelection, selectRow, selectionAfterRemoval, selectionAfterReplay } from "./selection";
 import { dayOffset, formatDay } from "./calendar";
@@ -154,6 +154,35 @@ function taskDestination(task: Task): Destination {
   return { kind: task.standalone ? "standalone" : "inbox" };
 }
 
+function ActionDisclosure({ label, name, children }: { label: string; name?: string; children: ReactNode }) {
+  return <details className="action-disclosure" onKeyDown={(event) => {
+    const disclosure = event.currentTarget;
+    if (event.key === "Escape" && disclosure.open) {
+      event.preventDefault();
+      disclosure.open = false;
+      disclosure.querySelector("summary")?.focus();
+    }
+  }}>
+    <summary className="secondary" aria-label={name}>{label}</summary>
+    <div className="disclosed-actions">{children}</div>
+  </details>;
+}
+
+function closeActionDisclosure(trigger: HTMLElement) {
+  const disclosure = trigger.closest<HTMLDetailsElement>(".action-disclosure");
+  const summary = disclosure?.querySelector("summary");
+  if (!disclosure || !summary) return trigger;
+  disclosure.open = false;
+  summary.focus();
+  return summary;
+}
+
+function addOrderReplacements(replacements: Map<string, string>, before: TodayRow[], after: TodayRow[]) {
+  after.forEach((row, index) => {
+    if (row !== before[index]) replacements.set(before[index].key, row.key);
+  });
+}
+
 function App() {
   const { day: today, timeZone } = useLocalCalendar();
   const [businessHistory, setBusinessHistory] = useState(initialBusinessHistory);
@@ -164,6 +193,9 @@ function App() {
   const [tasks, setTasks] = useState<Task[]>([]);
   const [status, setStatus] = useState<LoadStatus>("loading");
   const [view, setView] = useState(initialView);
+  const [compactNavOpen, setCompactNavOpen] = useState(false);
+  const compactNav = useRef<HTMLDivElement>(null);
+  const compactNavToggle = useRef<HTMLButtonElement>(null);
   const [tagCatalog, setTagCatalog] = useState<TagCatalog>({ tags: [], memberships: [] });
   const [tagError, setTagError] = useState(false);
   const [tagFilters, setTagFilters] = useState<string[]>([]);
@@ -177,6 +209,7 @@ function App() {
   const [upcomingDay, setUpcomingDay] = useState<string | null>(null);
   const [jumpDate, setJumpDate] = useState<string | null>(null);
   const [groupToday, setGroupToday] = useState(false);
+  const [selectedTodayProject, setSelectedTodayProject] = useState<string | null>(null);
   const [todayOrder, setTodayOrder] = useState<{ day: string; entries: string[] } | null>(null);
   const [todayOrderError, setTodayOrderError] = useState(false);
   const [orderAttempt, setOrderAttempt] = useState(0);
@@ -238,13 +271,13 @@ function App() {
   const pendingCapture = useRef<{ id: string; title: string; areaId: string | null; projectId: string | null; headingId: string | null; plan: CapturePlan | null; view: View; dayChoice: string | null } | null>(null);
   const areaEditorTrigger = useRef<HTMLButtonElement>(null);
   const areaMovePending = useRef(false);
-  const projectEditorTrigger = useRef<HTMLButtonElement>(null);
+  const projectEditorTrigger = useRef<HTMLElement>(null);
   const projectWritePending = useRef(false);
   const headingWritePending = useRef(false);
-  const headingTrigger = useRef<HTMLButtonElement>(null);
+  const headingTrigger = useRef<HTMLElement>(null);
   const taskMoveTrigger = useRef<HTMLElement | null>(null);
-  const projectEndTrigger = useRef<HTMLButtonElement>(null);
-  const archiveTrigger = useRef<HTMLButtonElement>(null);
+  const projectEndTrigger = useRef<HTMLElement>(null);
+  const archiveTrigger = useRef<HTMLElement>(null);
   const containerRestorePending = useRef(false);
   const savingNow = useRef(false);
   const editingNow = useRef(false);
@@ -291,12 +324,23 @@ function App() {
   const inboxCount = tasks.filter((task) => !task.standalone && task.areaId === null && task.projectId === null).length;
   const moveOptions = moveChoices(areas, projects, headings);
   const taskDrag = useTaskDrag<Task>((sources, key, placement) => {
+    if (key === todayOrderDestination && placement) {
+      void reorderDayByDrop(sources, placement);
+      return;
+    }
     const option = moveOptions.find(({ destination }) => destinationKey(destination) === key);
     if (option) void moveTasks(sources, option, placement).catch((reason) => {
       setLifecycleError(typeof reason === "string" ? localizeMessage(reason) : t("Couldn’t move the tasks. Try again."));
       requestAnimationFrame(() => focusRow(sources[0].id));
     });
+  }, "move", (sources, key, placement) => {
+    if (key !== todayOrderDestination || !placement) return null;
+    if (!orderForDay || todayOrderError) return t("Today order is unavailable.");
+    return todayDropGroup(sources, placement) ? null : t("Drop within the same Today group.");
   });
+
+  const draggingOverNavigation = taskDrag.preview &&
+    compactNav.current?.contains(document.elementFromPoint(taskDrag.preview.x, taskDrag.preview.y));
 
   const dateDrag = useTaskDrag<UpcomingDragSource>(([source], day) => {
     if (view === "upcoming" && day > today && source.field === "startDate") {
@@ -577,6 +621,8 @@ function App() {
     setHeadingError("");
     setCaptureHeadingId(null);
     setSelection(emptySelection);
+    setSelectedTodayProject(null);
+    setCompactNavOpen(false);
     setView(next);
     if (next === "logbook" || next === "trash") {
       void loadArchive(next);
@@ -591,9 +637,13 @@ function App() {
     return true;
   }
 
-  function navigate(event: MouseEvent<HTMLAnchorElement>, next: View) {
+  async function navigate(event: MouseEvent<HTMLAnchorElement>, next: View) {
     event.preventDefault();
-    void navigateTo(next);
+    const compactLink = event.currentTarget.closest("#workspace-sidebar") && compactNavToggle.current?.offsetWidth;
+    if (await navigateTo(next) && compactLink) {
+      setCompactNavOpen(false);
+      setFindFocus({ view: next, id: next });
+    }
   }
 
   async function openAreaEditor(target: Area | "new", trigger: HTMLButtonElement) {
@@ -661,7 +711,7 @@ function App() {
     if (headingWritePending.current || projectWritePending.current || lifecycleNow.current
         || editingNow.current || checklistNow.current || savingNow.current) return;
     if (editDraft && !await saveEdit(undefined, false)) return;
-    headingTrigger.current = trigger;
+    headingTrigger.current = closeActionDisclosure(trigger);
     if (mode === "edit") setHeadingEditor(heading);
     else if (heading !== "new") setDeletingHeading(heading);
   }
@@ -686,7 +736,7 @@ function App() {
     } else closeHeadingDialog();
   }
 
-  async function moveHeading(heading: Heading, direction: "up" | "down") {
+  async function moveHeading(heading: Heading, direction: "up" | "down", trigger: HTMLButtonElement) {
     const index = projectHeadings.findIndex(({ id }) => id === heading.id);
     const neighbor = projectHeadings[index + (direction === "up" ? -1 : 1)];
     if (!neighbor || headingWritePending.current || projectWritePending.current) return;
@@ -703,6 +753,7 @@ function App() {
     } finally {
       headingWritePending.current = false;
       setHeadingWorking(false);
+      requestAnimationFrame(() => trigger.focus());
     }
   }
 
@@ -710,7 +761,7 @@ function App() {
     if (projectWritePending.current || lifecycleNow.current || editingNow.current || checklistNow.current
         || savingNow.current || containerRestorePending.current) return;
     if (editDraft && !await saveEdit(undefined, false)) return;
-    projectEditorTrigger.current = trigger;
+    projectEditorTrigger.current = closeActionDisclosure(trigger);
     setProjectEditor({ project: target, defaultArea });
   }
 
@@ -905,7 +956,7 @@ function App() {
     if (areaMovePending.current || projectWritePending.current || lifecycleNow.current
         || editingNow.current || checklistNow.current || savingNow.current) return;
     if (editDraft && !await saveEdit(undefined, false)) return;
-    archiveTrigger.current = trigger;
+    archiveTrigger.current = closeActionDisclosure(trigger);
     setArchivingContainer(target);
   }
 
@@ -991,6 +1042,14 @@ function App() {
     }
     return { id, title, groups };
   });
+  const todayGroupByTask = new Map<string, TodayRow[]>();
+  for (const { groups } of dayGroups) {
+    for (const rows of groups.values()) {
+      for (const row of rows) {
+        if (row.kind === "task") todayGroupByTask.set(row.item.id, rows);
+      }
+    }
+  }
   const upcomingGroups = new Map<string, UpcomingRow[]>();
   const upcomingTaskDays = new Map<string, string>();
   if (view === "upcoming") {
@@ -1026,6 +1085,13 @@ function App() {
     : view === "trash" ? history : Array.from(historyDays.values()).flat().filter((entry): entry is Task => !("canReopen" in entry));
   const visibleIds = visibleTasks.map(({ id }) => id);
   const selectedTasks = visibleTasks.filter(({ id }) => selection.ids.has(id));
+  const selectedTask = selectedTasks.length === 1 ? selectedTasks[0] : null;
+  const selectedTodayKeys = new Set(selectedTasks.map(({ id }) => `task:${id}`));
+  if (view === "today" && !selectedTasks.length && selectedTodayProject) selectedTodayKeys.add(`project:${selectedTodayProject}`);
+  const selectedTodayGroups = view === "today" && selectedTodayKeys.size
+    ? dayGroups.flatMap(({ groups }) => [...groups.values()]).filter((rows) => rows.some(({ key }) => selectedTodayKeys.has(key)))
+    : [];
+  const showSelectedProject = selectedTodayGroups.length > 0 && !selectedTasks.length;
   const activeRow = visibleIds.find((id) => id !== editDraft?.id && id === selection.active)
     ?? visibleIds.find((id) => id !== editDraft?.id);
   const taskWriteBusy = lifecycleBusy || editingBusy || checklistBusy || saving;
@@ -1082,7 +1148,7 @@ function App() {
     if (!project || lifecycleNow.current || editingNow.current || checklistNow.current || savingNow.current
         || projectWritePending.current || areaMovePending.current) return;
     if (editDraft && !await saveEdit(undefined, false)) return;
-    projectEndTrigger.current = trigger;
+    projectEndTrigger.current = closeActionDisclosure(trigger);
     setEndingProject({ id: project.id, title: project.title, action });
   }
 
@@ -1296,7 +1362,7 @@ function App() {
         setView(nextView);
       } else {
         requestAnimationFrame(() => {
-          const target = next.active && document.getElementById(`edit-${next.active}`);
+          const target = next.active && rowControl(next.active);
           (target || document.getElementById(nextView))?.focus();
         });
       }
@@ -1328,7 +1394,10 @@ function App() {
       setSelection(emptySelection);
       setTagFilters([hit.id]);
       const target = activeView ? view : "anytime";
-      if (await navigateTo(target)) setFindFocus({ view: target, id: "active-tag-filter" });
+      if (await navigateTo(target)) {
+        setCompactNavOpen(false);
+        setFindFocus({ view: target, id: "active-tag-filter" });
+      }
       else closeViewMenu();
       return;
     }
@@ -1341,6 +1410,7 @@ function App() {
       if (!editDraft) closeViewMenu();
       return;
     }
+    setCompactNavOpen(false);
     if (target === "logbook" && hit.focusId) setHistoryFilter("all");
     if (hit.focusId) setTagFilters([]);
     setFindFocus({ view: target, id: hit.focusId ?? target });
@@ -1388,8 +1458,12 @@ function App() {
     if (!event.repeat) void replayHistory(event.shiftKey ? "redo" : "undo");
   }
 
+  function rowControl(id: string) {
+    return document.getElementById(`edit-${id}`) ?? document.getElementById(`log-task-${id}`);
+  }
+
   function focusRow(id: string) {
-    (document.getElementById(`edit-${id}`) ?? document.getElementById("edit-title"))?.focus();
+    (rowControl(id) ?? document.getElementById("edit-title"))?.focus();
   }
 
   function focusAfterRemoval(removed: ReadonlySet<string>, alwaysFocusRow = false) {
@@ -1397,8 +1471,8 @@ function App() {
     const next = selectionAfterRemoval(useSelection ? selection : emptySelection, visibleIds, removed);
     setSelection(useSelection ? next : emptySelection);
     requestAnimationFrame(() => {
-      const fallback = activeView ? input.current : document.getElementById(view === "logbook" ? "history-filter" : "trash");
-      const target = next.active && document.getElementById(`${useSelection ? "edit" : "lifecycle"}-${next.active}`);
+      const fallback = (activeView ? input.current : document.getElementById("history-filter")) ?? document.getElementById(view);
+      const target = next.active && (useSelection ? rowControl(next.active) : document.getElementById(`lifecycle-${next.active}`));
       (target || fallback)?.focus();
     });
   }
@@ -1460,12 +1534,14 @@ function App() {
     if (lifecycleNow.current || checklistNow.current || editingNow.current) return;
     const { shiftKey, metaKey, ctrlKey } = event;
     if (editDraft && !await saveEdit(undefined, false)) return;
+    setSelectedTodayProject(null);
     setSelection((current) => selectRow(current, visibleIds, task.id, shiftKey, metaKey || ctrlKey));
     focusRow(task.id);
   }
 
   function openEditor(task: Task) {
     if (lifecycleNow.current || checklistNow.current || editingNow.current) return;
+    setSelectedTodayProject(null);
     if (editDraft) void saveEdit(task);
     else setEditDraft(task);
   }
@@ -1485,6 +1561,7 @@ function App() {
     if (!(arrow && !modifier) && key !== "escape" && !enter && !selectAll && !action && !move) return;
     event.preventDefault();
     if (lifecycleNow.current || checklistNow.current || editingNow.current || (event.repeat && (enter || action || move))) return;
+    setSelectedTodayProject(null);
     if (enter) {
       openEditor(task);
     } else if (action) {
@@ -1613,7 +1690,7 @@ function App() {
   }
 
   function editKeys(event: KeyboardEvent<HTMLElement>) {
-    if (guardComposition(event)) return;
+    if (event.defaultPrevented || guardComposition(event)) return;
     if (event.key === "Escape" && editDraft && !editingNow.current && !checklistNow.current) {
       event.preventDefault();
       closeEditor(editDraft.id);
@@ -1684,13 +1761,9 @@ function App() {
     }
   }
 
-  async function reorderDay(group: TodayRow[], selected: ReadonlySet<string>, direction: "up" | "down", trigger: HTMLButtonElement) {
-    if (lifecycleNow.current || !orderForDay || taskWriteBusy || projectWorking) return;
-    const steps = stepSelection(group, selected, direction);
-    if (steps.every((row, index) => row === group[index])) return;
-    const groupKeys = new Set(group.map(({ key }) => key));
-    const replacement = steps.map(({ key }) => key).values();
-    const entries = dayRows.map(({ key }) => groupKeys.has(key) ? replacement.next().value ?? key : key);
+  async function reorderDay(replacements: Map<string, string>, restoreFocus: () => void) {
+    if (!replacements.size || lifecycleNow.current || !orderForDay || todayOrderError || taskWriteBusy || projectWorking || editDraft) return;
+    const entries = dayRows.map(({ key }) => replacements.get(key) ?? key);
     lifecycleNow.current = true;
     setLifecycleBusy(true);
     setLifecycleError("");
@@ -1705,24 +1778,42 @@ function App() {
     } finally {
       lifecycleNow.current = false;
       setLifecycleBusy(false);
-      requestAnimationFrame(() => trigger.focus());
+      requestAnimationFrame(restoreFocus);
     }
   }
 
-  function todayControls(row: TodayRow, group: TodayRow[], index: number, selected: ReadonlySet<string>,
-    batchSteps: { up: boolean; down: boolean }) {
-    if (group.length < 2) return null;
-    const batch = selected.has(row.key) && selected.size > 1;
-    return <div className="day-order-controls" role="group" aria-label={format("Order {name} in Today", { name: row.item.title })}>
+  function todayDropGroup(sources: Task[], placement: Placement) {
+    const group = todayGroupByTask.get(placement.taskId);
+    return group && sources.every((task) => todayGroupByTask.get(task.id) === group) ? group : null;
+  }
+
+  async function reorderDayByDrop(sources: Task[], placement: Placement) {
+    const rows = todayDropGroup(sources, placement);
+    if (!rows) return;
+    const sourceKeys = new Set(sources.map(({ id }) => `task:${id}`));
+    const kept = rows.filter(({ key }) => !sourceKeys.has(key));
+    const target = kept.findIndex(({ key }) => key === `task:${placement.taskId}`);
+    if (target < 0) return;
+    kept.splice(target + Number(placement.side === "after"), 0, ...rows.filter(({ key }) => sourceKeys.has(key)));
+    const replacements = new Map<string, string>();
+    addOrderReplacements(replacements, rows, kept);
+    await reorderDay(replacements, () => focusRow(sources[0].id));
+  }
+
+  function todayControls() {
+    if (!selectedTodayGroups.some((rows) => rows.length > 1)) return null;
+    return <div className="day-order-controls" role="group" aria-label={t("Order in Today")}>
       {(["up", "down"] as const).map((direction) => {
-        const canMove = batch ? batchSteps[direction] : direction === "up" ? index > 0 : index < group.length - 1;
+        const replacements = new Map<string, string>();
+        for (const rows of selectedTodayGroups) addOrderReplacements(replacements, rows, stepSelection(rows, selectedTodayKeys, direction));
         return <button key={direction} className="secondary" type="button"
-          aria-label={format("Move {name} {direction} in Today", { name: batch ? t("selected tasks") : row.item.title, direction: direction === "up" ? t("up") : t("down") })}
-          aria-disabled={!orderForDay || todayOrderError || taskWriteBusy || Boolean(editDraft) || !canMove}
+          aria-disabled={!orderForDay || todayOrderError || taskWriteBusy || projectWorking || !replacements.size}
           onClick={(event) => {
-            if (event.currentTarget.getAttribute("aria-disabled") !== "true")
-              void reorderDay(group, batch ? selected : new Set([row.key]), direction, event.currentTarget);
-          }}>{direction === "up" ? "↑" : "↓"}</button>;
+            const control = event.currentTarget;
+            void reorderDay(replacements, () => control.focus());
+          }}>
+          {direction === "up" ? t("Move up") : t("Move down")}
+        </button>;
       })}
     </div>;
   }
@@ -1762,7 +1853,8 @@ function App() {
     const suffix = secondaryNode ? `-${node.day}` : "";
     return (
       <li key={task.id} data-selected={selection.ids.has(task.id)} data-move-row={task.id}
-        data-move-title={task.title} data-move-target={view === "inbox" || areaId || projectId ? destinationKey(taskDestination(task)) : undefined}>
+        data-move-title={task.title} data-move-target={view === "today" ? todayOrderDestination
+          : view === "inbox" || areaId || projectId ? destinationKey(taskDestination(task)) : undefined}>
         {task.id === editDraft?.id && !secondaryNode ? (
           <div className="task-editor">
             <form
@@ -1811,26 +1903,26 @@ function App() {
               disabled={editingBusy || lifecycleBusy}
               save={(expected, next) => saveChecklist(task.id, expected, next)}
             />
-            <DateActions dates={task} paused={task.paused} disabled={taskWriteBusy}
-              onOpen={(field, trigger) => openSchedule("task", task, field, trigger)} />
             <div className="edit-actions task-editor-actions" onKeyDown={editKeys}>
-              <button className="secondary" type="button" disabled={taskWriteBusy}
-                onClick={(event) => openTags("assign", event.currentTarget, [task])}>{t("Tags…")}</button>
-              {tagCatalog.tags.filter(({ id }) => membershipByTarget.get(`task:${task.id}`)?.has(id))
-                .map(({ id, name }) => <span className="tag-label" key={id}>{name}</span>)}
               <button type="submit" form="task-edit-form" disabled={editingBusy || lifecycleBusy || checklistBusy}>{t("Save changes")}</button>
               <button className="secondary" type="button" disabled={editingBusy || lifecycleBusy || checklistBusy} onClick={() => closeEditor(task.id)}>
                 {t("Discard changes")}
               </button>
-              <button className="secondary" type="button" disabled={taskWriteBusy}
-                onClick={(event) => task.paused ? void setTasksPaused([task], false, event.currentTarget)
-                  : openTaskPause([task], event.currentTarget)}>{task.paused ? t("Resume task") : t("Pause task…")}</button>
-              <button className="task-cancel" type="button" disabled={editingBusy || lifecycleBusy || checklistBusy} onClick={() => void changeLifecycle([task], "cancel")}>
-                {t("Cancel task")}
-              </button>
-              <button className="task-cancel" type="button" disabled={editingBusy || lifecycleBusy || checklistBusy} onClick={() => void changeLifecycle([task], "trash")}>
-                {t("Move to Trash")}
-              </button>
+              <ActionDisclosure label={t("More actions")}>
+                <DateActions dates={task} paused={task.paused} disabled={taskWriteBusy}
+                  onOpen={(field, trigger) => openSchedule("task", task, field, trigger)} />
+                <button className="secondary" type="button" disabled={taskWriteBusy}
+                  onClick={(event) => openTags("assign", event.currentTarget, [task])}>{t("Tags…")}</button>
+                {tagCatalog.tags.filter(({ id }) => membershipByTarget.get(`task:${task.id}`)?.has(id))
+                  .map(({ id, name }) => <span className="tag-label" key={id}>{name}</span>)}
+                <button className="secondary" type="button" disabled={taskWriteBusy}
+                  onClick={(event) => task.paused ? void setTasksPaused([task], false, event.currentTarget)
+                    : openTaskPause([task], event.currentTarget)}>{task.paused ? t("Resume task") : t("Pause task…")}</button>
+                <button className="task-cancel" type="button" disabled={editingBusy || lifecycleBusy || checklistBusy}
+                  onClick={(event) => void changeLifecycle([task], "cancel", event.currentTarget)}>{t("Cancel task")}</button>
+                <button className="task-cancel" type="button" disabled={editingBusy || lifecycleBusy || checklistBusy}
+                  onClick={(event) => void changeLifecycle([task], "trash", event.currentTarget)}>{t("Move to Trash")}</button>
+              </ActionDisclosure>
             </div>
           </div>
         ) : (
@@ -1875,105 +1967,117 @@ function App() {
         event.preventDefault();
         document.getElementById(view)?.focus();
       }}>{t("Skip to content")}</a>
-      <aside className="sidebar">
-        <div className="wordmark">
-          <span className="brand-mark" aria-hidden="true" />
-          Pacery
-        </div>
-        <div className="sidebar-shortcuts">
-          <button type="button" className="nav-item view-menu-trigger" aria-keyshortcuts={shortcut("Shift+F")}
-            disabled={taskWriteBusy || projectWorking} onClick={(event) => openViewMenu(event.currentTarget)}>
-            <span className="search-mark" aria-hidden="true" />
-            <span>{t("Quick Find…")}</span>
-            <kbd aria-hidden="true">{shortcut("Shift+F").startsWith("Meta") ? "⇧⌘F" : "Ctrl+⇧+F"}</kbd>
+      <div ref={compactNav} className="workspace-nav" data-open={compactNavOpen || draggingOverNavigation || undefined}
+        onKeyDown={(event) => {
+          if (event.key === "Escape" && compactNavOpen && compactNavToggle.current?.offsetWidth) {
+            event.preventDefault();
+            setCompactNavOpen(false);
+            compactNavToggle.current.focus();
+          }
+        }}>
+        <div className="compact-navigation">
+          <span className="compact-view-title">{pageTitle}</span>
+          <button type="button" id="compact-nav-toggle" ref={compactNavToggle}
+            aria-expanded={Boolean(compactNavOpen || draggingOverNavigation)} aria-controls="workspace-sidebar" onClick={() => setCompactNavOpen((open) => !open)}>
+            {compactNavOpen ? t("Close views") : t("Switch view")}
           </button>
-          {quickEntryAvailable && <button type="button" className="nav-item sidebar-action"
-            onClick={() => {
-              void invoke("open_quick_entry").catch(() => setLifecycleError(t("Quick Entry couldn’t open. Try again.")));
-            }}><span className="add-mark" aria-hidden="true" />{t("Quick Entry…")}</button>}
         </div>
-        <nav className="workspace-navigation" aria-label={t("Workspace")}>
-          <a className="nav-item" href="#inbox" data-move-target="inbox"
-            aria-current={view === "inbox" ? "page" : undefined} onClick={(event) => void navigate(event, "inbox")}>
-            <span className="nav-mark" aria-hidden="true" />
-            {t("Inbox")}
-            {inboxCount > 0 && <span className="nav-count">{inboxCount}</span>}
-          </a>
-          <a className="nav-item" href="#today" aria-current={view === "today" ? "page" : undefined}
-            onClick={(event) => void navigate(event, "today")}><span className="nav-mark today-mark" aria-hidden="true" />{t("Today")}</a>
-          <a className="nav-item" href="#upcoming" aria-current={view === "upcoming" ? "page" : undefined}
-            onClick={(event) => void navigate(event, "upcoming")}><span className="nav-mark upcoming-mark" aria-hidden="true" />{t("Upcoming")}</a>
-          <a className="nav-item" href="#anytime" data-move-target="standalone" aria-current={view === "anytime" ? "page" : undefined}
-            onClick={(event) => void navigate(event, "anytime")}><span className="nav-mark anytime-mark" aria-hidden="true" />{t("Anytime")}</a>
-          <a className="nav-item" href="#someday" aria-current={view === "someday" ? "page" : undefined}
-            onClick={(event) => void navigate(event, "someday")}><span className="nav-mark someday-mark" aria-hidden="true" />{t("Someday")}</a>
-        </nav>
-        <nav className="areas-navigation" aria-label={t("Areas")}>
-          <h2>{t("Areas")}</h2>
-          {areas.map((item) => (
-            <a key={item.id} className="nav-item" href={`#area:${item.id}`}
-              data-move-target={destinationKey({ kind: "area", id: item.id })}
-              aria-current={item.id === areaId ? "page" : undefined}
-              onClick={(event) => navigate(event, `area:${item.id}`)}><span className="area-mark" aria-hidden="true" />{item.name}</a>
-          ))}
-          {areaStatus === "error" ? (
-            <button type="button" className="nav-item" onClick={() => {
-              setAreaStatus("loading");
-              setAreaLoadAttempt((attempt) => attempt + 1);
-            }}>{t("Retry loading areas")}</button>
-          ) : (
-            <button type="button" className="nav-item" disabled={areaStatus !== "ready" || areaMoving || taskWriteBusy || restoringContainer !== null}
-              onClick={(event) => void openAreaEditor("new", event.currentTarget)}>
-              <span className="add-mark" aria-hidden="true" />{t("New Area…")}
+        <aside className="sidebar" id="workspace-sidebar">
+          <div className="wordmark">
+            <span className="brand-mark" aria-hidden="true" />
+            Pacery
+          </div>
+          <div className="sidebar-shortcuts">
+            <button type="button" className="nav-item view-menu-trigger" aria-keyshortcuts={shortcut("Shift+F")}
+              disabled={taskWriteBusy || projectWorking} onClick={(event) => openViewMenu(event.currentTarget)}>
+              <span className="search-mark" aria-hidden="true" />
+              <span>{t("Quick Find…")}</span>
+              <kbd aria-hidden="true">{shortcut("Shift+F").startsWith("Meta") ? "⇧⌘F" : "Ctrl+⇧+F"}</kbd>
             </button>
-          )}
-        </nav>
-        <nav className="areas-navigation" aria-label={t("Unassigned projects")}>
-          <h2>{t("Projects")}</h2>
-          {projects.filter((item) => item.areaId === null).map((item) => projectLink(item, "nav-item"))}
-          {projectStatus === "error" ? (
-            <button type="button" className="nav-item" onClick={() => {
-              setProjectStatus("loading");
-              setProjectLoadAttempt((attempt) => attempt + 1);
-            }}>{t("Retry loading projects")}</button>
-          ) : (
-            <button type="button" className="nav-item" disabled={projectStatus !== "ready" || areaStatus !== "ready"
-              || projectWorking || taskWriteBusy || restoringContainer !== null}
-              onClick={(event) => void openProjectEditor(null, null, event.currentTarget)}>
-              <span className="add-mark" aria-hidden="true" />{t("New Project…")}
-            </button>
-          )}
-        </nav>
-        {taskDrag.dragging && projects.length > 0 && <div className="drag-destinations" aria-label={t("Project drop destinations")}>
-          <h2>{t("Drop on a project or heading")}</h2>
-          {moveOptions.filter(({ destination }) => destination.kind === "project").map(({ destination, label }) => (
-            <div className="nav-item" key={destinationKey(destination)} data-move-target={destinationKey(destination)}>{label}</div>
-          ))}
-        </div>}
-        <nav className="history-navigation" aria-label={t("History")}>
-          <a className="nav-item" href="#logbook" aria-current={view === "logbook" ? "page" : undefined} onClick={(event) => void navigate(event, "logbook")}>
-            <span className="nav-mark logbook-mark" aria-hidden="true" />
-            {t("Logbook")}
-          </a>
-          <a className="nav-item" href="#archive" aria-current={isContainerArchive ? "page" : undefined}
-            onClick={(event) => navigate(event, "archive")}>
-            <span className="nav-mark archive-mark" aria-hidden="true" />
-            {t("Archive")}
-          </a>
-          <a className="nav-item" href="#trash" aria-current={view === "trash" ? "page" : undefined} onClick={(event) => void navigate(event, "trash")}>
-            <span className="nav-mark trash-mark" aria-hidden="true" />
-            {t("Trash")}
-          </a>
-        </nav>
-        <details className="workspace-settings">
-          <summary className="nav-item">{t("Workspace settings")}</summary>
-          <button id="manage-tags" className="nav-item" type="button" disabled={taskWriteBusy}
-            onClick={(event) => openTags("manage", event.currentTarget)}>{t("Manage Tags…")}</button>
-          <DataTools restoreBlocked={taskWriteBusy || areaMoving || projectWorking || headingWorking || restoringContainer !== null || Boolean(editDraft)}
-            onRestored={refreshRestoredWorkspace} />
-          <AppearanceControl />
-        </details>
-      </aside>
+            {quickEntryAvailable && <button type="button" className="nav-item sidebar-action"
+              onClick={() => {
+                void invoke("open_quick_entry").catch(() => setLifecycleError(t("Quick Entry couldn’t open. Try again.")));
+              }}><span className="add-mark" aria-hidden="true" />{t("Quick Entry…")}</button>}
+          </div>
+          <nav className="workspace-navigation" aria-label={t("Workspace")}>
+            <a className="nav-item" href="#inbox" data-move-target="inbox"
+              aria-current={view === "inbox" ? "page" : undefined} onClick={(event) => void navigate(event, "inbox")}>
+              {t("Inbox")}
+              {inboxCount > 0 && <span className="nav-count">{inboxCount}</span>}
+            </a>
+            <a className="nav-item" href="#today" aria-current={view === "today" ? "page" : undefined}
+              onClick={(event) => void navigate(event, "today")}>{t("Today")}</a>
+            <a className="nav-item" href="#upcoming" aria-current={view === "upcoming" ? "page" : undefined}
+              onClick={(event) => void navigate(event, "upcoming")}>{t("Upcoming")}</a>
+            <a className="nav-item" href="#anytime" data-move-target="standalone" aria-current={view === "anytime" ? "page" : undefined}
+              onClick={(event) => void navigate(event, "anytime")}>{t("Anytime")}</a>
+            <a className="nav-item" href="#someday" aria-current={view === "someday" ? "page" : undefined}
+              onClick={(event) => void navigate(event, "someday")}>{t("Someday")}</a>
+          </nav>
+          <nav className="areas-navigation" aria-label={t("Areas")}>
+            <h2>{t("Areas")}</h2>
+            {areas.map((item) => (
+              <a key={item.id} className="nav-item" href={`#area:${item.id}`}
+                data-move-target={destinationKey({ kind: "area", id: item.id })}
+                aria-current={item.id === areaId ? "page" : undefined}
+                onClick={(event) => navigate(event, `area:${item.id}`)}><span className="area-mark" aria-hidden="true" />{item.name}</a>
+            ))}
+            {areaStatus === "error" ? (
+              <button type="button" className="nav-item" onClick={() => {
+                setAreaStatus("loading");
+                setAreaLoadAttempt((attempt) => attempt + 1);
+              }}>{t("Retry loading areas")}</button>
+            ) : (
+              <button type="button" className="nav-item" disabled={areaStatus !== "ready" || areaMoving || taskWriteBusy || restoringContainer !== null}
+                onClick={(event) => void openAreaEditor("new", event.currentTarget)}>
+                <span className="add-mark" aria-hidden="true" />{t("New Area…")}
+              </button>
+            )}
+          </nav>
+          <nav className="areas-navigation" aria-label={t("Unassigned projects")}>
+            <h2>{t("Projects")}</h2>
+            {projects.filter((item) => item.areaId === null).map((item) => projectLink(item, "nav-item"))}
+            {projectStatus === "error" ? (
+              <button type="button" className="nav-item" onClick={() => {
+                setProjectStatus("loading");
+                setProjectLoadAttempt((attempt) => attempt + 1);
+              }}>{t("Retry loading projects")}</button>
+            ) : (
+              <button type="button" className="nav-item" disabled={projectStatus !== "ready" || areaStatus !== "ready"
+                || projectWorking || taskWriteBusy || restoringContainer !== null}
+                onClick={(event) => void openProjectEditor(null, null, event.currentTarget)}>
+                <span className="add-mark" aria-hidden="true" />{t("New Project…")}
+              </button>
+            )}
+          </nav>
+          {taskDrag.dragging && projects.length > 0 && <div className="drag-destinations" aria-label={t("Project drop destinations")}>
+            <h2>{t("Drop on a project or heading")}</h2>
+            {moveOptions.filter(({ destination }) => destination.kind === "project").map(({ destination, label }) => (
+              <div className="nav-item" key={destinationKey(destination)} data-move-target={destinationKey(destination)}>{label}</div>
+            ))}
+          </div>}
+          <nav className="history-navigation" aria-label={t("History")}>
+            <a className="nav-item" href="#logbook" aria-current={view === "logbook" ? "page" : undefined} onClick={(event) => void navigate(event, "logbook")}>
+              {t("Logbook")}
+            </a>
+            <a className="nav-item" href="#archive" aria-current={isContainerArchive ? "page" : undefined}
+              onClick={(event) => navigate(event, "archive")}>
+              {t("Archive")}
+            </a>
+            <a className="nav-item" href="#trash" aria-current={view === "trash" ? "page" : undefined} onClick={(event) => void navigate(event, "trash")}>
+              {t("Trash")}
+            </a>
+          </nav>
+          <details className="workspace-settings">
+            <summary className="nav-item">{t("Workspace settings")}</summary>
+            <button id="manage-tags" className="nav-item" type="button" disabled={taskWriteBusy}
+              onClick={(event) => openTags("manage", event.currentTarget)}>{t("Manage Tags…")}</button>
+            <DataTools restoreBlocked={taskWriteBusy || areaMoving || projectWorking || headingWorking || restoringContainer !== null || Boolean(editDraft)}
+              onRestored={refreshRestoredWorkspace} />
+            <AppearanceControl />
+          </details>
+        </aside>
+      </div>
 
       <main className="page">
         <div className="content">
@@ -1986,16 +2090,13 @@ function App() {
                 </time>
               )}
             </div>
-            {!isContainerArchive && <div className="history-actions" role="group" aria-label={t("Task history")}>
-              <button id="business-undo" className="secondary" type="button" aria-keyshortcuts={shortcut("Z")}
-                disabled={taskWriteBusy || !historyAvailable || !businessHistory.canUndo} onClick={() => void replayHistory("undo")}>
-                {t("Undo")}
-              </button>
-              <button id="business-redo" className="secondary" type="button" aria-keyshortcuts={shortcut("Shift+Z")}
-                disabled={taskWriteBusy || !historyAvailable || !businessHistory.canRedo} onClick={() => void replayHistory("redo")}>
-                {t("Redo")}
-              </button>
-            </div>}
+            {historyAvailable && (businessHistory.canUndo || businessHistory.canRedo) &&
+              <div className="history-actions" role="group" aria-label={t("Task history")}>
+                {businessHistory.canUndo && <button id="business-undo" className="secondary" type="button"
+                  aria-keyshortcuts={shortcut("Z")} disabled={taskWriteBusy} onClick={() => void replayHistory("undo")}>{t("Undo")}</button>}
+                {businessHistory.canRedo && <button id="business-redo" className="secondary" type="button"
+                  aria-keyshortcuts={shortcut("Shift+Z")} disabled={taskWriteBusy} onClick={() => void replayHistory("redo")}>{t("Redo")}</button>}
+              </div>}
           </header>
           <div className="sr-only" role="status">{announcement}</div>
           {tagError && <p role="alert">{t("Tags couldn’t load.")} <button type="button" className="secondary"
@@ -2014,6 +2115,7 @@ function App() {
                   <input type="checkbox" checked={activeTagFilters.includes(id)} onChange={(event) => {
                     const checked = event.target.checked;
                     setSelection(emptySelection);
+                    setSelectedTodayProject(null);
                     setTagFilters((current) => checked ? [...current, id] : current.filter((tag) => tag !== id));
                   }} />{name}
                 </label></li>)}</ul>
@@ -2022,8 +2124,12 @@ function App() {
             {!!activeTagFilters.length && <button type="button" className="secondary" onClick={() => {
               setTagFilters([]);
               setSelection(emptySelection);
+              setSelectedTodayProject(null);
               document.querySelector<HTMLElement>(".tag-toolbar summary")?.focus();
             }}>{t("Clear tag filters")}</button>}
+            {view === "inbox" && status === "ready" && activeTagFilters.length > 0 && <span className="tag-label" role="status">
+              {visibleTasks.length === 1 ? t("1 matching task") : format("{count} matching tasks", { count: visibleTasks.length })}
+            </span>}
             {!!projects.length && !project && <button type="button" className="secondary" disabled={taskWriteBusy}
               onClick={(event) => openTags("assign", event.currentTarget)}>{t("Tag projects…")}</button>}
           </div>}
@@ -2041,45 +2147,52 @@ function App() {
             onClick={(event) => navigate(event, `area:${projectArea.id}`)}>{projectArea.name}</a>}
           {project && (
             <>
-              <div className="area-actions" role="group" aria-label={t("Project actions")}>
-                <button type="button" className="secondary" disabled={taskWriteBusy || projectWorking}
-                  onClick={(event) => openTags("assign", event.currentTarget, [], [project.id])}>{t("Tags…")}</button>
-                {tagCatalog.tags.filter(({ id }) => membershipByTarget.get(`project:${project.id}`)?.has(id))
-                  .map(({ id, name }) => <span className="tag-label" key={id}>{name}</span>)}
+              <div className="project-actions" role="group" aria-label={t("Project management")}>
                 <button className="secondary" type="button" disabled={taskWriteBusy || headingWorking || headingStatus !== "ready"}
                   onClick={(event) => void openHeadingDialog("edit", "new", event.currentTarget)}>{t("New Heading…")}</button>
-                <button className="secondary" type="button" disabled={projectWorking || taskWriteBusy || areaStatus !== "ready"}
-                  onClick={(event) => void openProjectEditor(project, project.areaId, event.currentTarget)}>{t("Edit project…")}</button>
-                <button className="secondary" type="button" aria-disabled={projectWorking || projectIndex === 0}
-                  onClick={() => void moveProject("up")}>{t("Move up")}</button>
-                <button className="secondary" type="button" aria-disabled={projectWorking || projectIndex === projectSiblings.length - 1}
-                  onClick={() => void moveProject("down")}>{t("Move down")}</button>
-                <button className="secondary" type="button" aria-disabled={projectWorking || taskWriteBusy}
-                  onClick={() => void toggleProjectPause()}>{project.paused ? t("Resume project") : t("Pause project")}</button>
-                <button className="secondary" type="button" disabled={projectWorking || taskWriteBusy}
-                  onClick={(event) => void openProjectEnd("complete", event.currentTarget)}>{t("Complete Project…")}</button>
-                <button className="task-cancel" type="button" disabled={projectWorking || taskWriteBusy}
-                  onClick={(event) => void openProjectEnd("cancel", event.currentTarget)}>{t("Cancel Project…")}</button>
-                <button className="secondary" type="button" disabled={projectWorking || taskWriteBusy}
-                  onClick={(event) => void openContainerArchive({ kind: "project", id: project.id, name: project.title }, event.currentTarget)}>
-                  {t("Archive Project…")}
-                </button>
+                <ActionDisclosure label={t("Project actions")}>
+                  <button type="button" className="secondary" disabled={taskWriteBusy || projectWorking}
+                    onClick={(event) => openTags("assign", closeActionDisclosure(event.currentTarget), [], [project.id])}>{t("Tags…")}</button>
+                  {tagCatalog.tags.filter(({ id }) => membershipByTarget.get(`project:${project.id}`)?.has(id))
+                    .map(({ id, name }) => <span className="tag-label" key={id}>{name}</span>)}
+                  <button className="secondary" type="button" disabled={projectWorking || taskWriteBusy || areaStatus !== "ready"}
+                    onClick={(event) => void openProjectEditor(project, project.areaId, event.currentTarget)}>{t("Edit project…")}</button>
+                  <button className="secondary" type="button" aria-disabled={taskWriteBusy || projectWorking || projectIndex === 0}
+                    onClick={() => { if (!taskWriteBusy) void moveProject("up"); }}>{t("Move up")}</button>
+                  <button className="secondary" type="button" aria-disabled={taskWriteBusy || projectWorking || projectIndex === projectSiblings.length - 1}
+                    onClick={() => { if (!taskWriteBusy) void moveProject("down"); }}>{t("Move down")}</button>
+                  <DateActions dates={project} paused={project.paused} disabled={taskWriteBusy || projectWorking}
+                    onOpen={(field, trigger) => openSchedule("project", project, field, closeActionDisclosure(trigger))} />
+                  <button className="secondary" type="button" disabled={projectWorking || taskWriteBusy}
+                    onClick={(event) => {
+                      closeActionDisclosure(event.currentTarget);
+                      void toggleProjectPause();
+                    }}>{project.paused ? t("Resume project") : t("Pause project")}</button>
+                  <button className="secondary" type="button" disabled={projectWorking || taskWriteBusy}
+                    onClick={(event) => void openProjectEnd("complete", event.currentTarget)}>{t("Complete Project…")}</button>
+                  <button className="task-cancel" type="button" disabled={projectWorking || taskWriteBusy}
+                    onClick={(event) => void openProjectEnd("cancel", event.currentTarget)}>{t("Cancel Project…")}</button>
+                  <button className="secondary" type="button" disabled={projectWorking || taskWriteBusy}
+                    onClick={(event) => void openContainerArchive({ kind: "project", id: project.id, name: project.title }, event.currentTarget)}>
+                    {t("Archive Project…")}
+                  </button>
+                </ActionDisclosure>
               </div>
               <dialog ref={pauseProjectDialog} aria-labelledby="project-pause-title" aria-describedby="project-pause-description">
                 <h2 id="project-pause-title">{t("Pause project?")}</h2>
                 <p id="project-pause-description">{t("Pausing clears the project’s start date and Tonight setting. Its deadline and its tasks’ dates are kept.")}</p>
                 <div className="edit-actions">
-                  <button className="secondary" type="button" onClick={() => pauseProjectDialog.current?.close()}>{t("Cancel")}</button>
+                  <button className="secondary" type="button" autoFocus onClick={() => pauseProjectDialog.current?.close()}>{t("Cancel")}</button>
                   <button type="button" onClick={() => void toggleProjectPause(true)}>{t("Pause")}</button>
                 </div>
               </dialog>
-              <DateActions dates={project} paused={project.paused} disabled={taskWriteBusy || projectWorking}
-                onOpen={(field, trigger) => openSchedule("project", project, field, trigger)} />
-              {project.paused && <p className="project-pause-state">{t("Project paused")}</p>}
               {project.notes && <p className="project-notes">{project.notes}</p>}
               <div className="project-progress">
                 <progress aria-label={t("Project progress")} value={project.progress.completed} max={project.progress.total || 1} />
                 <span>{format("{done} of {total} tasks complete", { done: project.progress.completed, total: project.progress.total })}</span>
+                {project.paused && <span>{t("Project paused")}</span>}
+                {project.startDate && <time dateTime={project.startDate}>{format("Start {date}", { date: formatDay(project.startDate) })}</time>}
+                {project.deadline && <Deadline day={project.deadline} today={today} />}
               </div>
             </>
           )}
@@ -2160,17 +2273,9 @@ function App() {
                       </li>
                     ) : (
                       <li className="history-row" key={`task:${task.id}`} data-selected={selection.ids.has(task.id)}>
-                        <div><button className="task-title" type="button" {...selectionControl(task)} id={`log-task-${task.id}`}>{task.title}</button><span className="task-status">{task.status === "completed" ? t("Completed") : t("Canceled")}</span></div>
-                        <div className="row-actions">
-                          {task.projectId && projects.some(({ id }) => id === task.projectId) &&
-                            <a className="secondary" href={`#project:${task.projectId}`}
-                              onClick={(event) => navigate(event, `project:${task.projectId}`)}>{t("Open project")}</a>}
-                          <button className="secondary" id={`lifecycle-${task.id}`} type="button" aria-label={format("Restore {name} to {destination}", { name: task.title, destination: activeDestination(task) })} disabled={lifecycleBusy} onClick={() => void changeLifecycle([task], "restore")}>
-                            {t("Restore")}
-                          </button>
-                          <button className="task-cancel" type="button" aria-label={format("Move {name} to Trash", { name: task.title })} disabled={lifecycleBusy} onClick={() => void changeLifecycle([task], "trash")}>
-                            {t("Move to Trash")}
-                          </button>
+                        <div>
+                          <button className="task-title" type="button" {...selectionControl(task)} id={`log-task-${task.id}`}>{task.title}</button>
+                          <span className="task-status">{task.status === "completed" ? t("Completed") : t("Canceled")} · {activeDestination(task)}</span>
                         </div>
                       </li>
                     ))}
@@ -2186,22 +2291,17 @@ function App() {
                   {t("Empty Trash")}
                 </button>
                 <ul className="task-list" aria-label={t("Trashed tasks")}>
-                  {history.map((task) => {
-                    const destination = task.status === "pending" ? activeDestination(task) : t("Logbook");
-                    return (
-                      <li className="history-row" key={task.id} data-selected={selection.ids.has(task.id)}>
-                        <div><button className="task-title" type="button" {...selectionControl(task)} id={`log-task-${task.id}`}>{task.title}</button><span className="task-status">{format("Restores to {name}", { name: destination })}</span></div>
-                        <div className="row-actions">
-                          <button className="secondary" id={`lifecycle-${task.id}`} type="button" aria-label={format("Restore {name} to {destination}", { name: task.title, destination })} disabled={lifecycleBusy} onClick={() => void changeLifecycle([task], "restoreFromTrash")}>
-                            {t("Restore")}
-                          </button>
-                          <button className="task-cancel" type="button" aria-label={format("Permanently delete {name}", { name: task.title })} disabled={lifecycleBusy} onClick={(event) => confirmPurge([task], event.currentTarget)}>
-                            {t("Delete permanently")}
-                          </button>
-                        </div>
-                      </li>
-                    );
-                  })}
+                  {history.map((task) => (
+                    <li className="history-row" key={task.id} data-selected={selection.ids.has(task.id)}>
+                      <div>
+                        <button className="task-title" type="button" {...selectionControl(task)} id={`log-task-${task.id}`}>{task.title}</button>
+                        <span className="task-status">{task.status !== "pending" &&
+                          <>{task.status === "completed" ? t("Completed") : t("Canceled")} · </>}{format("Restores to {name}", {
+                          name: task.status === "pending" ? activeDestination(task) : t("Logbook"),
+                        })}</span>
+                      </div>
+                    </li>
+                  ))}
                 </ul>
               </>
             )
@@ -2251,7 +2351,9 @@ function App() {
           {activeView && status === "ready" && (
             <>
               {view !== "someday" && !shortcutView && <form className="capture" onSubmit={addTask}>
-                <label htmlFor="task-title">{view === "upcoming" ? format("New task for {date}", { date: formatDay(upcomingCaptureDay) }) : t("New task")}</label>
+                <label className={view === "upcoming" ? undefined : "compact-capture-label"} htmlFor="task-title">
+                  {view === "upcoming" ? format("New task for {date}", { date: formatDay(upcomingCaptureDay) }) : t("New task")}
+                </label>
                 <div className="capture-controls">
                   <input
                     id="task-title"
@@ -2284,6 +2386,7 @@ function App() {
                   <div className="date-view-actions">
                     <label><input type="checkbox" checked={groupToday} onChange={(event) => {
                       setSelection(emptySelection);
+                      setSelectedTodayProject(null);
                       setGroupToday(event.target.checked);
                     }} /> {t("Group by project")}</label>
                   </div>
@@ -2298,22 +2401,25 @@ function App() {
                       {Array.from(groups, ([owner, rows]) => {
                         const project = projects.find(({ id }) => id === owner);
                         const label = project?.title ?? (groupToday ? t("Outside projects") : title);
-                        const selected = new Set(rows.filter((row) => row.kind === "task" && selection.ids.has(row.item.id)).map(({ key }) => key));
-                        const batchSteps = {
-                          up: selected.size > 1 && stepSelection(rows, selected, "up").some((item, index) => item !== rows[index]),
-                          down: selected.size > 1 && stepSelection(rows, selected, "down").some((item, index) => item !== rows[index]),
-                        };
                         return <div key={owner ?? "outside"} className="today-group">
                           {groupToday && <h3>{project
                             ? <a href={`#project:${project.id}`} onClick={(event) => navigate(event, `project:${project.id}`)}>{label}</a>
                             : label}</h3>}
                           <ul className="task-list" aria-label={label}>
-                            {rows.map((row, index) => row.kind === "task"
-                              ? renderActiveTask(row.item, todayControls(row, rows, index, selected, batchSteps))
-                              : <li className="dated-project" key={row.key}>
+                            {rows.map((row) => row.kind === "task"
+                              ? renderActiveTask(row.item)
+                              : <li className="dated-project today-project" key={row.key}
+                                data-selected={showSelectedProject && selectedTodayProject === row.item.id}>
+                                {rows.length > 1 && <input type="checkbox" className="today-project-selection"
+                                  aria-label={format("Select {name} for ordering", { name: row.item.title })}
+                                  disabled={taskWriteBusy || Boolean(editDraft)}
+                                  checked={showSelectedProject && selectedTodayProject === row.item.id}
+                                  onChange={(event) => {
+                                    setSelection(emptySelection);
+                                    setSelectedTodayProject(event.target.checked ? row.item.id : null);
+                                  }} />}
                                 {projectLink(row.item, "project-link")}
                                 {row.item.deadline && <Deadline day={row.item.deadline} today={today} />}
-                                {todayControls(row, rows, index, selected, batchSteps)}
                               </li>)}
                           </ul>
                         </div>;
@@ -2403,20 +2509,20 @@ function App() {
                     data-move-target={destinationKey({ kind: "project", id: project.id, headingId: heading?.id ?? null })}>
                     <div className="project-heading-header">
                       <h2 id={labelId} tabIndex={-1}>{heading?.title ?? t("Ungrouped")}</h2>
-                      {heading && <div className="heading-actions" role="group" aria-label={format("{name} heading actions", { name: heading.title })}>
-                        <button className="secondary" type="button" disabled={blocked} aria-label={format("Rename {name}", { name: heading.title })}
+                      {heading && <ActionDisclosure label={t("Actions")} name={format("{name} heading actions", { name: heading.title })}>
+                        <button className="secondary" type="button" disabled={blocked}
                           onClick={(event) => void openHeadingDialog("edit", heading, event.currentTarget)}>{t("Rename")}</button>
                         <button className="secondary" type="button" aria-disabled={blocked || groupIndex === 1}
-                          aria-label={format("Move {name} up", { name: heading.title })} onClick={() => {
-                            if (!blocked) void moveHeading(heading, "up");
-                          }}>↑</button>
+                          onClick={(event) => {
+                            if (!blocked) void moveHeading(heading, "up", event.currentTarget);
+                          }}>{t("Move up")}</button>
                         <button className="secondary" type="button" aria-disabled={blocked || groupIndex === projectHeadings.length}
-                          aria-label={format("Move {name} down", { name: heading.title })} onClick={() => {
-                            if (!blocked) void moveHeading(heading, "down");
-                          }}>↓</button>
-                        <button className="task-cancel" type="button" disabled={blocked} aria-label={format("Delete {name}", { name: heading.title })}
+                          onClick={(event) => {
+                            if (!blocked) void moveHeading(heading, "down", event.currentTarget);
+                          }}>{t("Move down")}</button>
+                        <button className="task-cancel" type="button" disabled={blocked}
                           onClick={(event) => void openHeadingDialog("delete", heading, event.currentTarget)}>{t("Delete…")}</button>
-                      </div>}
+                      </ActionDisclosure>}
                     </div>
                     {members.length > 0
                       ? <ul className="task-list" aria-labelledby={labelId}>{members.map((task) => renderActiveTask(task))}</ul>
@@ -2430,20 +2536,12 @@ function App() {
                   }}>{t("Try again")}</button>
                 </div>
               ) : visibleTasks.length === 0 ? (
-                <div className="empty empty-capture">
-                  {!area && !activeTagFilters.length && <span className="empty-mark" aria-hidden="true" />}
-                  <p>{activeTagFilters.length ? t("No tasks match these tags.") : area ? t("No tasks in this area.") : t("Your inbox is clear.")}</p>
-                  {!area && <details>
-                    <summary>{t("See capture examples")}</summary>
-                    <ul>
-                      <li>{t("Send the revised estimate")}</li>
-                      <li>{t("Book a bike service")}</li>
-                    </ul>
-                  </details>}
-                </div>
+                <p className="empty">
+                  {activeTagFilters.length ? t("No tasks match these tags.") : area ? t("No tasks in this area.") : t("Your inbox is clear.")}
+                </p>
               ) : (
-                <section className="capture-list" aria-labelledby="capture-list-title">
-                  <h2 id="capture-list-title">{t("Tasks")} <span className="task-count">{visibleTasks.length}</span></h2>
+                <section className="capture-list" aria-label={t("Tasks")}>
+                  {area && <h2>{t("Tasks")} <span className="task-count">{visibleTasks.length}</span></h2>}
                   <ul className="task-list" aria-label={format("{name} tasks", { name: pageTitle })}>
                     {visibleTasks.map((task) => renderActiveTask(task))}
                   </ul>
@@ -2463,44 +2561,60 @@ function App() {
               ? projects.filter((item) => item.areaId === area.id && matchesTags("project", item.id)).map((item) => projectLink(item, "project-link"))
               : <p>{t("No projects in this area.")}</p>)}
           </section>}
-          {selectedTasks.length > 0 && (activeView || historyStatus === "ready") && (
-            <div className="selection-actions" role="group" aria-label={t("Selected task actions")}>
-              <span>{format("{count} selected", { count: selectedTasks.length })}</span>
-              {activeView && <button className="secondary" type="button" disabled={taskWriteBusy}
-                onClick={(event) => openTags("assign", event.currentTarget, selectedTasks)}>{t("Tags…")}</button>}
-              {activeView && selectedTasks.length === 1 && (
-                <button className="secondary" type="button" disabled={taskWriteBusy || editDraft?.id === selectedTasks[0].id} onClick={() => openEditor(selectedTasks[0])}>
-                  {t("Edit task")}
-                </button>
-              )}
-              {activeView && selectedTasks.length === 1 && !editDraft && <DateActions dates={selectedTasks[0]} paused={selectedTasks[0].paused}
-                disabled={taskWriteBusy || projectWorking}
-                onOpen={(field, trigger) => openSchedule("task", selectedTasks[0], field, trigger)} />}
-              {activeView && (
+          {!editDraft && activeView && (selectedTasks.length > 0 || showSelectedProject) && (
+            <div className="selection-actions" role="group" aria-label={t(showSelectedProject ? "Selected project actions" : "Selected task actions")}>
+              <span>{format("{count} selected", { count: selectedTasks.length || 1 })}</span>
+              {!showSelectedProject && <>
+                {selectedTask ? (
+                  <button className="secondary" type="button" disabled={taskWriteBusy}
+                    onClick={() => openEditor(selectedTask)}>{t("Edit task")}</button>
+                ) : (
+                  <button className="secondary" type="button" disabled={taskWriteBusy}
+                    onClick={(event) => void changeLifecycle(selectedTasks, "complete", event.currentTarget)}>{t("Complete selected")}</button>
+                )}
                 <button className="secondary" type="button" aria-keyshortcuts={shortcut("Shift+M")}
                   disabled={taskWriteBusy || headingWorking || projectWorking || areaMoving}
                   onClick={(event) => void openTaskMove(selectedTasks, event.currentTarget)}>{t("Move…")}</button>
-              )}
-              {activeView && selectedTasks.length > 1 && selectedTasks.every((item) => !item.paused) &&
-                <button type="button" className="secondary" disabled={taskWriteBusy || projectWorking}
-                  onClick={(event) => openBatchStart(selectedTasks, event.currentTarget)}>{t("Set start dates…")}</button>}
-              {activeView && selectedTasks.some((item) => !item.paused) && <button type="button" className="secondary" disabled={taskWriteBusy}
-                onClick={(event) => openTaskPause(selectedTasks.filter((item) => !item.paused), event.currentTarget)}>{t("Pause…")}</button>}
-              {activeView && selectedTasks.some((item) => item.paused) && <button type="button" className="secondary" disabled={taskWriteBusy}
-                onClick={(event) => void setTasksPaused(selectedTasks.filter((item) => item.paused), false, event.currentTarget)}>{t("Resume")}</button>}
-              <button className="secondary" type="button" disabled={taskWriteBusy} onClick={(event) => {
-                const action = activeView ? "complete" : view === "logbook" ? "restore" : "restoreFromTrash";
-                void changeLifecycle(selectedTasks, action, event.currentTarget);
-              }}>{activeView ? t("Complete selected") : t("Restore selected")}</button>
+              </>}
+              {todayControls()}
+              {!showSelectedProject && <ActionDisclosure key={`${selection.active}:${selection.anchor}:${selectedTasks.length}`} label={t("More actions")}>
+                {selectedTask && <button className="secondary" type="button" disabled={taskWriteBusy}
+                  onClick={(event) => void changeLifecycle(selectedTasks, "complete", event.currentTarget)}>{t("Complete selected")}</button>}
+                <button className="secondary" type="button" disabled={taskWriteBusy}
+                  onClick={(event) => openTags("assign", event.currentTarget, selectedTasks)}>{t("Tags…")}</button>
+                {selectedTask ? <DateActions dates={selectedTask} paused={selectedTask.paused}
+                  disabled={taskWriteBusy || projectWorking}
+                  onOpen={(field, trigger) => openSchedule("task", selectedTask, field, trigger)} />
+                  : selectedTasks.every((item) => !item.paused) && <button type="button" className="secondary"
+                    disabled={taskWriteBusy || projectWorking}
+                    onClick={(event) => openBatchStart(selectedTasks, event.currentTarget)}>{t("Set start dates…")}</button>}
+                {selectedTasks.some((item) => !item.paused) && <button type="button" className="secondary" disabled={taskWriteBusy}
+                  onClick={(event) => openTaskPause(selectedTasks.filter((item) => !item.paused), event.currentTarget)}>{t("Pause…")}</button>}
+                {selectedTasks.some((item) => item.paused) && <button type="button" className="secondary" disabled={taskWriteBusy}
+                  onClick={(event) => void setTasksPaused(selectedTasks.filter((item) => item.paused), false, event.currentTarget)}>{t("Resume")}</button>}
+                <button className="task-cancel" type="button" disabled={taskWriteBusy}
+                  onClick={(event) => void changeLifecycle(selectedTasks, "trash", event.currentTarget)}>{t("Move selected to Trash")}</button>
+              </ActionDisclosure>}
+            </div>
+          )}
+          {archiveView && historyStatus === "ready" && selectedTasks.length > 0 && (
+            <div className="selection-actions" role="group" aria-label={t("Selected task actions")}>
+              <span>{format("{count} selected", { count: selectedTasks.length })}</span>
+              <button className="secondary" type="button" disabled={taskWriteBusy}
+                onClick={(event) => void changeLifecycle(selectedTasks, view === "logbook" ? "restore" : "restoreFromTrash", event.currentTarget)}>
+                {t("Restore selected")}
+              </button>
               {view === "trash" ? (
                 <button className="task-cancel" type="button" disabled={taskWriteBusy} onClick={(event) => confirmPurge(selectedTasks, event.currentTarget)}>
                   {t("Permanently delete selected")}
                 </button>
               ) : (
-                <button className="task-cancel" type="button" disabled={taskWriteBusy} onClick={(event) => void changeLifecycle(selectedTasks, "trash", event.currentTarget)}>
-                  {t("Move selected to Trash")}
-                </button>
+                <button className="task-cancel" type="button" disabled={taskWriteBusy}
+                  onClick={(event) => void changeLifecycle(selectedTasks, "trash", event.currentTarget)}>{t("Move selected to Trash")}</button>
               )}
+              {view === "logbook" && selectedTask?.projectId && projects.some(({ id }) => id === selectedTask.projectId) &&
+                <a className="secondary" href={`#project:${selectedTask.projectId}`}
+                  onClick={(event) => navigate(event, `project:${selectedTask.projectId}`)}>{t("Open project")}</a>}
             </div>
           )}
         </div>

@@ -114,6 +114,7 @@ export function TaskMoveDialog({ options, count, onClose, onMove }: DialogProps)
 }
 
 export type Placement = { taskId: string; side: "before" | "after" };
+export const todayOrderDestination = "today-order";
 
 type DropTarget = {
   element: HTMLElement;
@@ -194,11 +195,12 @@ export function PointerDropPreview<T>({ preview, reason, children }: {
 export function TaskDragPreview({ preview, options }: { preview: DragPreview<DragTask>; options: MoveOption[] }) {
   const { count, target } = preview;
   const option = target && options.find(({ destination }) => destinationKey(destination) === target.key);
-  const reason = target?.reason ?? (option ? null : t("Drop on a task or destination"));
+  const label = target?.key === todayOrderDestination ? t("Today") : option?.label;
+  const reason = target?.reason ?? (label ? null : t("Drop on a task or destination"));
 
   return <PointerDropPreview preview={preview} reason={reason}>
-    <strong>{count} {count === 1 ? "task" : "tasks"}</strong>
-    {option && <span>{option.label}</span>}
+    <strong>{count === 1 ? t("1 task") : format("{count} tasks", { count })}</strong>
+    {label && <span>{label}</span>}
     {!reason && target?.placement && <span>
       {target.placement.side === "before" ? t("Before") : t("After")} {target.title}
     </span>}
@@ -207,12 +209,16 @@ export function TaskDragPreview({ preview, options }: { preview: DragPreview<Dra
 
 export function useTaskDrag<T extends DragTask>(
   onDrop: (sources: T[], target: string, placement: Placement | null) => void, targetKind: "move" | "date" = "move",
+  validate?: (sources: T[], key: string, placement: Placement | null) => string | null,
 ) {
   const gesture = useRef<Gesture<T> | null>(null);
   const canceledPointer = useRef<number | null>(null);
   const suppressClick = useRef(false);
   const [preview, setPreview] = useState<DragPreview<T> | null>(null);
   const drop = useEffectEvent(onDrop);
+  const validateDrop = useEffectEvent((current: Gesture<T>, target: DropTarget) => {
+    if (!target.reason) target.reason = validate?.(current.sources, target.key, target.placement) ?? null;
+  });
 
   useEffect(() => {
     let frame = 0;
@@ -229,6 +235,7 @@ export function useTaskDrag<T extends DragTask>(
       const under = document.elementFromPoint(x, y);
       scrollAtEdge(under, y);
       const target = hitTest(document.elementFromPoint(x, y), y, current, targetKind);
+      if (target) validateDrop(current, target);
       setPreview((previous) => {
         if (previous?.x === x && previous.y === y && previous.target?.element === target?.element
             && previous.target?.key === target?.key && previous.target?.title === target?.title
@@ -269,6 +276,7 @@ export function useTaskDrag<T extends DragTask>(
       window.setTimeout(() => { suppressClick.current = false; }, 0);
       if (!current?.active) return;
       const target = hitTest(document.elementFromPoint(event.clientX, event.clientY), event.clientY, current, targetKind);
+      if (target) validateDrop(current, target);
       if (target && !target.reason) drop(current.sources, target.key, target.placement);
     }
 

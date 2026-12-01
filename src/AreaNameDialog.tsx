@@ -58,6 +58,7 @@ export function NameDialog({ controlId, name: initialName, existingId, title, la
     setError("");
     try {
       await onSave(existingId ?? request.id, value);
+      dialog.current?.close();
     } catch (reason) {
       setError(typeof reason === "string" ? localizeMessage(reason) : t("Couldn’t save the name. Try again."));
       input.current?.focus();

@@ -61,6 +61,7 @@ export function ProjectDialog({ project, defaultArea, areas, onClose, onSaved }:
       const projects = project
         ? await invoke<Project[]>("edit_project", { id, details: values })
         : await invoke<Project[]>("create_project", { requestId: id, details: values });
+      dialog.current?.close();
       onSaved(projects, id);
     } catch (reason) {
       setError(typeof reason === "string" ? localizeMessage(reason) : t("Couldn’t save the project. Try again."));
