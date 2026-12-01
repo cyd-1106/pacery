@@ -1,9 +1,10 @@
 import { format, localizeMessage, shortcut, t } from "./locale";
 import { useEffect, useEffectEvent, useLayoutEffect, useRef, useState } from "react";
-import type { FormEvent, KeyboardEvent, MouseEvent, PointerEvent, ReactNode } from "react";
+import type { FormEvent, KeyboardEvent, MouseEvent, PointerEvent } from "react";
 import { invoke, isTauri } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { openUrl } from "@tauri-apps/plugin-opener";
+import { ActionDisclosure, closeActionDisclosure } from "./ActionDisclosure";
 import { AreaNameDialog, NameDialog } from "./AreaNameDialog";
 import type { Area } from "./AreaNameDialog";
 import { Checklist } from "./Checklist";
@@ -165,29 +166,6 @@ function taskDestination(task: Task): Destination {
   return { kind: task.standalone ? "standalone" : "inbox" };
 }
 
-function ActionDisclosure({ label, name, children }: { label: string; name?: string; children: ReactNode }) {
-  return <details className="action-disclosure" onKeyDown={(event) => {
-    const disclosure = event.currentTarget;
-    if (event.key === "Escape" && disclosure.open) {
-      event.preventDefault();
-      disclosure.open = false;
-      disclosure.querySelector("summary")?.focus();
-    }
-  }}>
-    <summary className="secondary" aria-label={name}>{label}</summary>
-    <div className="disclosed-actions">{children}</div>
-  </details>;
-}
-
-function closeActionDisclosure(trigger: HTMLElement) {
-  const disclosure = trigger.closest<HTMLDetailsElement>(".action-disclosure");
-  const summary = disclosure?.querySelector("summary");
-  if (!disclosure || !summary) return trigger;
-  disclosure.open = false;
-  summary.focus();
-  return summary;
-}
-
 function addOrderReplacements(replacements: Map<string, string>, before: TodayRow[], after: TodayRow[]) {
   after.forEach((row, index) => {
     if (row !== before[index]) replacements.set(before[index].key, row.key);
@@ -291,8 +269,8 @@ function App() {
   const pauseTaskTrigger = useRef<HTMLElement | null>(null);
   const pauseProjectDialog = useRef<HTMLDialogElement>(null);
   const purgeDialog = useRef<HTMLDialogElement>(null);
-  const purgeTrigger = useRef<HTMLButtonElement>(null);
-  const areaEditorTrigger = useRef<HTMLButtonElement>(null);
+  const purgeTrigger = useRef<HTMLElement>(null);
+  const areaEditorTrigger = useRef<HTMLElement>(null);
   const areaMovePending = useRef(false);
   const projectEditorTrigger = useRef<HTMLElement>(null);
   const projectWritePending = useRef(false);
@@ -760,7 +738,7 @@ function App() {
     }
   }
 
-  async function openAreaEditor(target: Area | "new", trigger: HTMLButtonElement) {
+  async function openAreaEditor(target: Area | "new", trigger: HTMLElement) {
     if (areaMovePending.current || lifecycleNow.current || editingNow.current || checklistNow.current
         || savingNow.current || containerRestorePending.current) return;
     if (editDraft && !await saveEdit(undefined, false)) return;
@@ -822,7 +800,7 @@ function App() {
     return task.areaId === areaId && task.projectId === projectId && !task.standalone;
   }
 
-  async function openHeadingDialog(mode: "edit" | "delete", heading: Heading | "new", trigger: HTMLButtonElement) {
+  async function openHeadingDialog(mode: "edit" | "delete", heading: Heading | "new", trigger: HTMLElement) {
     if (headingWritePending.current || projectWritePending.current || lifecycleNow.current
         || editingNow.current || checklistNow.current || savingNow.current) return;
     if (editDraft && !await saveEdit(undefined, false)) return;
@@ -872,7 +850,7 @@ function App() {
     }
   }
 
-  async function openProjectEditor(target: Project | null, defaultArea: string | null, trigger: HTMLButtonElement) {
+  async function openProjectEditor(target: Project | null, defaultArea: string | null, trigger: HTMLElement) {
     if (projectWritePending.current || lifecycleNow.current || editingNow.current || checklistNow.current
         || savingNow.current || containerRestorePending.current) return;
     if (editDraft && !await saveEdit(undefined, false)) return;
@@ -1067,7 +1045,7 @@ function App() {
     }
   }
 
-  async function openContainerArchive(target: ContainerTarget, trigger: HTMLButtonElement) {
+  async function openContainerArchive(target: ContainerTarget, trigger: HTMLElement) {
     if (areaMovePending.current || projectWritePending.current || lifecycleNow.current
         || editingNow.current || checklistNow.current || savingNow.current) return;
     if (editDraft && !await saveEdit(undefined, false)) return;
@@ -1812,7 +1790,7 @@ function App() {
     }
   }
 
-  function confirmPurge(tasks: Task[], trigger: HTMLButtonElement) {
+  function confirmPurge(tasks: Task[], trigger: HTMLElement) {
     const targets = tasks.flatMap(({ id, trashedAt }) => trashedAt ? [{ id, trashedAt }] : []);
     if (lifecycleNow.current || targets.length === 0) return;
     purgeTrigger.current = trigger;
@@ -1822,6 +1800,7 @@ function App() {
 
   function cancelPurge() {
     if (lifecycleNow.current) return;
+    purgeDialog.current?.close();
     setPurgeTargets(null);
     requestAnimationFrame(() => purgeTrigger.current?.focus());
   }
@@ -1837,6 +1816,7 @@ function App() {
       const removed = new Set(purgeTargets.map(({ id }) => id));
       for (const id of removed) checklistHistory.current.delete(id);
       setHistory((current) => current.filter(({ id }) => !removed.has(id)));
+      purgeDialog.current?.close();
       setPurgeTargets(null);
       setAnnouncement(purgeTargets.length === 1 ? t("Task permanently deleted.") : format("{count} tasks permanently deleted.", { count: purgeTargets.length }));
       if (selection.ids.size) focusAfterRemoval(removed);
@@ -2003,7 +1983,7 @@ function App() {
         (trigger) => openSchedule("task", selectedTask, selectedTask.paused ? "deadline" : "startDate", trigger,
           { switchField: !selectedTask.paused }), dateBusy)] : []),
       ...(selectedTask ? [command("edit", t("Edit task"), () => openEditor(selectedTask))] : []),
-      command("complete", t("Complete selected"), (trigger) => void changeLifecycle(selectedTasks, "complete", trigger)),
+      ...(!selectedTask ? [command("complete", t("Complete selected"), (trigger) => void changeLifecycle(selectedTasks, "complete", trigger))] : []),
       command("move", t("Move…"), (trigger) => void openTaskMove(selectedTasks, trigger),
         taskWriteBusy || headingWorking || projectWorking || areaMoving),
       ...(selectedTask && !selectedTask.paused
@@ -2168,7 +2148,7 @@ function App() {
 
   const commands = selectionCommands();
   const orderButtons = todayControls();
-  const primaryKeys = activeView ? [selectedTask ? "edit" : "complete", "move"] : ["restore", "remove", "project"];
+  const primaryKeys = activeView ? [selectedTask ? "edit" : "complete", "move"] : ["restore"];
   if (view === "today" && selectedTask) primaryKeys.push("schedule");
   const primaryCommands = primaryKeys.flatMap((key) => commands.find((command) => command.key === key) ?? []);
 
@@ -2300,6 +2280,8 @@ function App() {
             <summary className="nav-item" id="workspace-settings-title">{t("Workspace settings")}</summary>
             <button id="manage-tags" className="nav-item" type="button" disabled={taskWriteBusy}
               onClick={(event) => openTags("manage", event.currentTarget)}>{t("Manage Tags…")}</button>
+            {tagCatalog.tags.length > 0 && projects.length > 0 && <button className="nav-item" type="button" disabled={taskWriteBusy}
+              onClick={(event) => openTags("assign", event.currentTarget)}>{t("Tag projects…")}</button>}
             {quickEntryAvailable && <button className="nav-item" type="button" id="quick-entry-shortcut-settings"
               onClick={(event) => openShortcutSettings(event.currentTarget)}>{t("Quick Entry Shortcut…")}</button>}
             <DataTools restoreBlocked={taskWriteBusy || areaMoving || projectWorking || headingWorking || restoringContainer !== null || Boolean(editDraft)}
@@ -2366,17 +2348,15 @@ function App() {
             {view === "inbox" && status === "ready" && activeTagFilters.length > 0 && <span className="tag-label" role="status">
               {visibleTasks.length === 1 ? t("1 matching task") : format("{count} matching tasks", { count: visibleTasks.length })}
             </span>}
-            {view === "all-projects" && !!projects.length && <button type="button" className="secondary" disabled={taskWriteBusy}
-              onClick={(event) => openTags("assign", event.currentTarget)}>{t("Tag projects…")}</button>}
           </div>}
           {projectArea && <a className="project-parent" href={`#area:${projectArea.id}`}
             onClick={(event) => navigate(event, `area:${projectArea.id}`)}>{projectArea.name}</a>}
           {project && (
             <>
               <div className="project-actions" role="group" aria-label={t("Project management")}>
-                <button className="secondary" type="button" disabled={taskWriteBusy || headingWorking || headingStatus !== "ready"}
-                  onClick={(event) => void openHeadingDialog("edit", "new", event.currentTarget)}>{t("New Heading…")}</button>
                 <ActionDisclosure label={t("Project actions")}>
+                  <button className="secondary" type="button" disabled={taskWriteBusy || headingWorking || headingStatus !== "ready"}
+                    onClick={(event) => void openHeadingDialog("edit", "new", closeActionDisclosure(event.currentTarget))}>{t("New Heading…")}</button>
                   <button type="button" className="secondary" disabled={taskWriteBusy || projectWorking}
                     onClick={(event) => openTags("assign", closeActionDisclosure(event.currentTarget), [], [project.id])}>{t("Tags…")}</button>
                   {tagCatalog.tags.filter(({ id }) => membershipByTarget.get(`project:${project.id}`)?.has(id))
@@ -2423,17 +2403,21 @@ function App() {
             </>
           )}
           {area && (
-            <div className="area-actions" role="group" aria-label={t("Area actions")}>
-              <button className="secondary" type="button" disabled={areaMoving || taskWriteBusy}
-                onClick={(event) => void openAreaEditor(area, event.currentTarget)}>{t("Rename…")}</button>
-              <button className="secondary" type="button" aria-disabled={areaMoving || areaIndex === 0}
-                onClick={() => void moveArea("up")}>{t("Move up")}</button>
-              <button className="secondary" type="button" aria-disabled={areaMoving || areaIndex === areas.length - 1}
-                onClick={() => void moveArea("down")}>{t("Move down")}</button>
-              <button className="secondary" type="button" disabled={areaMoving || projectWorking || taskWriteBusy}
-                onClick={(event) => void openContainerArchive({ kind: "area", id: area.id, name: area.name }, event.currentTarget)}>
-                {t("Archive Area…")}
-              </button>
+            <div className="area-actions">
+              <ActionDisclosure key={area.id} label={t("Area actions")}>
+                <button className="secondary" type="button" disabled={projectStatus !== "ready" || projectWorking || taskWriteBusy}
+                  onClick={(event) => void openProjectEditor(null, area.id, closeActionDisclosure(event.currentTarget))}>{t("New Project…")}</button>
+                <button className="secondary" type="button" disabled={areaMoving || taskWriteBusy}
+                  onClick={(event) => void openAreaEditor(area, closeActionDisclosure(event.currentTarget))}>{t("Rename…")}</button>
+                <button className="secondary" type="button" aria-disabled={areaMoving || areaIndex === 0}
+                  onClick={() => void moveArea("up")}>{t("Move up")}</button>
+                <button className="secondary" type="button" aria-disabled={areaMoving || areaIndex === areas.length - 1}
+                  onClick={() => void moveArea("down")}>{t("Move down")}</button>
+                <button className="task-cancel" type="button" disabled={areaMoving || projectWorking || taskWriteBusy}
+                  onClick={(event) => void openContainerArchive({ kind: "area", id: area.id, name: area.name }, closeActionDisclosure(event.currentTarget))}>
+                  {t("Archive Area…")}
+                </button>
+              </ActionDisclosure>
             </div>
           )}
           {areaError && <p className="error" role="alert">{areaError}</p>}
@@ -2591,9 +2575,10 @@ function App() {
           {view === "trash" && historyStatus === "ready" && (
             history.length === 0 ? <p className="empty">{t("Trash is empty.")}</p> : (
               <>
-                <button className="secondary" type="button" disabled={lifecycleBusy} onClick={(event) => confirmPurge(history, event.currentTarget)}>
-                  {t("Empty Trash")}
-                </button>
+                <ActionDisclosure label={t("Trash actions")}>
+                  <button className="task-cancel" type="button" disabled={lifecycleBusy}
+                    onClick={(event) => confirmPurge(history, closeActionDisclosure(event.currentTarget))}>{t("Empty Trash")}</button>
+                </ActionDisclosure>
                 <ul className="task-list" aria-label={t("Trashed tasks")}>
                   {history.map((task) => (
                     <li className="history-row" key={task.id} data-selected={selection.ids.has(task.id)} onContextMenu={(event) => rowContextMenu(event, task)}>
@@ -2849,11 +2834,7 @@ function App() {
             </>
           )}
           {area && <section className="area-projects" aria-labelledby="area-projects-title">
-            <div className="area-projects-heading">
-              <h2 id="area-projects-title">{t("Projects")}</h2>
-              <button className="secondary" type="button" disabled={projectStatus !== "ready" || projectWorking || taskWriteBusy}
-                onClick={(event) => void openProjectEditor(null, area.id, event.currentTarget)}>{t("New Project…")}</button>
-            </div>
+            <h2 id="area-projects-title">{t("Projects")}</h2>
             {projectStatus === "loading" && <p role="status">{t("Opening projects…")}</p>}
             {projectStatus === "error" && <p role="alert">{t("Projects couldn’t open.")}</p>}
             {projectStatus === "ready" && (projects.some((item) => item.areaId === area.id && matchesTags("project", item.id))

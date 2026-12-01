@@ -244,14 +244,11 @@ h1 {
   overflow-wrap: anywhere;
 }
 
-.area-actions, .project-actions { display: flex; flex-wrap: wrap; gap: 8px; margin-block-end: 24px; }
-.area-actions [aria-disabled="true"], .disclosed-actions [aria-disabled="true"] { opacity: 0.6; cursor: default; }
-.project-actions { align-items: flex-start; margin-block-end: 12px; }
-.project-actions > button { min-height: 34px; padding: 6px 10px; font-size: 13px; }
+.area-actions, .project-actions { margin-block-end: 12px; }
+.disclosed-actions [aria-disabled="true"] { opacity: 0.6; cursor: default; }
 .area-projects { border-block-start: 1px solid var(--rule); margin-block-start: 28px; padding-block-start: 16px; }
 .area-projects h2 { margin: 0; font: 22px/1.25 Georgia, "Songti SC", serif; }
 .area-projects p { color: var(--secondary); font-size: 14px; }
-.area-projects-heading { display: flex; flex-wrap: wrap; align-items: center; gap: 12px; justify-content: space-between; }
 .project-link {
   display: flex;
   gap: 10px;
@@ -504,7 +501,11 @@ button:disabled {
 .task-editor textarea { min-height: 84px; resize: vertical; }
 .edit-actions { display: flex; flex-wrap: wrap; gap: 8px; margin-block-start: 4px; }
 .task-editor-actions { margin-block-start: 16px; }
-.secondary { background: transparent; border-color: var(--input-border); color: var(--ink); }
+.secondary { background: transparent; border-color: transparent; color: var(--ink); }
+.secondary:disabled { background: transparent; border-color: transparent; color: var(--secondary); }
+.secondary:not(:disabled, [aria-disabled="true"]):hover,
+.task-cancel:not(:disabled):hover,
+.action-disclosure[open] > summary { background: var(--selection); }
 .task-cancel { background: transparent; color: var(--danger); }
 .action-disclosure { min-inline-size: 0; max-inline-size: 100%; }
 .action-disclosure[open] { flex-basis: 100%; }
@@ -512,21 +513,28 @@ button:disabled {
   width: fit-content;
   max-width: 100%;
   padding: 7px 10px;
-  border: 1px solid var(--input-border);
   border-radius: 6px;
   cursor: pointer;
   font-size: 13px;
   line-height: 18px;
   overflow-wrap: anywhere;
 }
-.disclosed-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin-block-start: 8px; }
+.disclosed-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 2px 4px;
+  margin-block-start: 4px;
+  padding-inline-start: 6px;
+  border-inline-start: 1px solid var(--rule);
+}
 .disclosed-actions :is(button, a), .selection-actions > :is(button, a), .day-order-controls button {
   min-height: 34px;
   padding: 6px 10px;
   overflow-wrap: anywhere;
   max-inline-size: 100%;
 }
-.selection-actions > a { border: 1px solid var(--input-border); border-radius: 6px; }
+.disclosed-actions > a { display: inline-flex; align-items: center; border-radius: 6px; }
 
 .history-filter { display: flex; align-items: center; gap: 10px; color: var(--secondary); }
 .history-day { margin-block-start: 28px; }
@@ -535,7 +543,6 @@ button:disabled {
 .history-row { display: flex; align-items: center; justify-content: space-between; gap: 16px; padding: 8px; }
 .history-row > :first-child { flex: 1; min-width: 0; }
 .history-row .task-title { padding-block: 2px; min-height: 24px; }
-.row-actions { display: flex; flex-wrap: wrap; justify-content: end; gap: 6px; }
 .task-status { color: var(--secondary); font-size: 13px; }
 
 dialog {
@@ -572,8 +579,10 @@ dialog p.error { color: var(--danger); }
 .checklist { margin-block-start: 16px; padding-block-start: 12px; border-block-start: 1px solid var(--rule); }
 .checklist summary { color: var(--ink); cursor: pointer; font-size: 14px; }
 .checklist-items { margin: 8px 0; padding: 0; list-style: none; }
-.checklist-items li { display: flex; align-items: center; gap: 8px; border: 0; }
-.checklist-items .row-actions { margin-inline-start: auto; }
+.checklist-items li { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; border: 0; }
+.checklist-items .checklist-text { flex: 1; min-width: 0; }
+.checklist-items .action-disclosure > summary { margin-inline-start: auto; }
+.checklist-items .disclosed-actions { justify-content: end; }
 .checklist-items input[type="checkbox"] { flex: none; min-height: 0; margin: 0; accent-color: var(--accent); }
 .checklist-text { min-height: 32px; padding: 4px 6px; background: transparent; color: var(--ink); text-align: start; overflow-wrap: anywhere; }
 .checklist-text:hover { text-decoration: underline; }
@@ -643,11 +652,10 @@ dialog p.error { color: var(--danger); }
   .selection-dock { padding: 0 10px 5px; }
   .selection-actions { gap: 5px; padding: 5px 7px; }
   .selection-actions button { min-height: 31px; padding: 4px 8px; }
-  .selection-actions :is([data-command="edit"], [data-command="remove"], [data-command="project"], .selection-desktop-order) { display: none; }
+  .selection-actions :is([data-command="edit"], .selection-desktop-order) { display: none; }
   .task-row, .dated-project, .history-row { flex-wrap: wrap; }
   .task-row > .task-title { min-width: min(10rem, calc(100% - 42px)); }
   .task-deadline, .task-row > .task-status { white-space: normal; }
-  .row-actions { justify-content: start; }
   h1 { font-size: 34px; }
 }
 
@@ -690,12 +698,10 @@ dialog p.error { color: var(--danger); }
 @media (max-width: 570px) {
   .capture + .date-view-actions, .capture + .jump-date, .date-section { margin-block-start: 10px; }
 }
-.sidebar .view-menu-trigger { border-color: var(--sidebar-rule); }
 .view-menu-trigger kbd {
   flex: none;
   margin-inline-start: auto;
   padding: 2px 4px;
-  border: 1px solid var(--sidebar-rule);
   border-radius: 4px;
   color: var(--sidebar-muted);
   font: inherit;

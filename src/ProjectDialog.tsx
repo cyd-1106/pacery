@@ -45,6 +45,12 @@ export function ProjectDialog({ project, defaultArea, areas, onClose, onSaved }:
     return composition.current.active || performance.now() - composition.current.endedAt < 35;
   }
 
+  function dismiss() {
+    if (busy.current) return;
+    dialog.current?.close();
+    onClose();
+  }
+
   async function save(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     const values = { ...details, title: details.title.trim() };
@@ -75,7 +81,7 @@ export function ProjectDialog({ project, defaultArea, areas, onClose, onSaved }:
   return (
     <dialog ref={dialog} aria-labelledby="project-dialog-title" onCancel={(event) => {
       event.preventDefault();
-      if (!busy.current && !composing()) onClose();
+      if (!composing()) dismiss();
     }}>
       <h2 id="project-dialog-title">{project ? t("Edit Project") : t("New Project")}</h2>
       <form className="area-name-form" onSubmit={(event) => void save(event)}
@@ -102,7 +108,7 @@ export function ProjectDialog({ project, defaultArea, areas, onClose, onSaved }:
         </select>
         {error && <p className="error" role="alert">{error}</p>}
         <div className="edit-actions">
-          <button className="secondary" type="button" disabled={saving} onClick={onClose}>{t("Cancel")}</button>
+          <button className="secondary" type="button" disabled={saving} onClick={dismiss}>{t("Cancel")}</button>
           <button type="submit" disabled={saving || !details.title.trim()}>{project ? t("Save project") : t("Create Project")}</button>
         </div>
       </form>

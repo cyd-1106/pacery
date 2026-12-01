@@ -1,6 +1,7 @@
 import { format, t } from "./locale";
 import { useRef, useState } from "react";
 import type { FormEvent, KeyboardEvent } from "react";
+import { ActionDisclosure, closeActionDisclosure } from "./ActionDisclosure";
 
 export type ChecklistItem = { id: string; text: string; done: boolean };
 export type ChecklistHistory = { undo: ChecklistItem[][]; redo: ChecklistItem[][] };
@@ -124,18 +125,25 @@ export function Checklist({ taskId, items, history, disabled, save }: Props) {
                   setEditing(item);
                   requestAnimationFrame(() => document.getElementById(`checklist-text-${taskId}`)?.focus());
                 }}>{item.text}</button>
-              <div className="row-actions">
-                <button type="button" className="checklist-text" aria-label={format("Move {name} up", { name: item.text })} disabled={unavailable || index === 0}
-                  onClick={() => move(index, -1)}>↑</button>
-                <button type="button" className="checklist-text" aria-label={format("Move {name} down", { name: item.text })} disabled={unavailable || index === items.length - 1}
-                  onClick={() => move(index, 1)}>↓</button>
-                <button type="button" className="checklist-text" aria-label={format("Remove {name}", { name: item.text })} disabled={unavailable}
-                  onClick={() => {
+              <ActionDisclosure label={t("Actions")} name={format("{name} checklist item actions", { name: item.text })}>
+                {items.length > 1 && <>
+                  <button type="button" className="secondary" disabled={unavailable || index === 0}
+                    onClick={() => move(index, -1)}>{t("Move up")}</button>
+                  <button type="button" className="secondary" disabled={unavailable || index === items.length - 1}
+                    onClick={() => move(index, 1)}>{t("Move down")}</button>
+                </>}
+                <button type="button" className="task-cancel" aria-label={format("Remove {name}", { name: item.text })} disabled={unavailable}
+                  onClick={(event) => {
+                    const row = event.currentTarget.closest("li");
+                    const neighbor = row?.nextElementSibling ?? row?.previousElementSibling;
+                    closeActionDisclosure(event.currentTarget);
+                    const fallback = document.getElementById(`checklist-text-${taskId}`);
+                    (neighbor?.querySelector("summary") ?? fallback)?.focus();
                     void apply(items.filter(({ id }) => id !== item.id)).then((saved) => {
                       if (saved && item.id === editing?.id) setEditing(null);
                     });
                   }}>{t("Remove")}</button>
-              </div>
+              </ActionDisclosure>
             </li>
           ))}
         </ol>

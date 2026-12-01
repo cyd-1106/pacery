@@ -54,6 +54,12 @@ export function ContainerArchiveDialog<Task>({ target, onClose, onArchived }: Ar
     return () => { active = false; };
   }, [target, loadAttempt]);
 
+  function dismiss() {
+    if (pending.current) return;
+    dialog.current?.close();
+    onClose();
+  }
+
   async function confirm() {
     if (pending.current || (target.kind === "area" && !impact)) return;
     pending.current = true;
@@ -67,6 +73,7 @@ export function ContainerArchiveDialog<Task>({ target, onClose, onArchived }: Ar
         setImpact(result.impact);
         setError(t("The area changed. Review the updated scope before archiving."));
       } else {
+        dialog.current?.close();
         onArchived(result.workspace);
       }
     } catch (reason) {
@@ -81,7 +88,7 @@ export function ContainerArchiveDialog<Task>({ target, onClose, onArchived }: Ar
     <dialog className="archive-dialog" ref={dialog} aria-labelledby="container-archive-title"
       onCancel={(event) => {
         event.preventDefault();
-        if (!pending.current) onClose();
+        dismiss();
       }}>
       <h2 id="container-archive-title">{format("Archive {name}?", { name: impact?.areaName ?? target.name })}</h2>
       <p>{target.kind === "area"
@@ -100,7 +107,7 @@ export function ContainerArchiveDialog<Task>({ target, onClose, onArchived }: Ar
       </>}
       {error && <p className="error" role="alert">{error}</p>}
       <div className="edit-actions">
-        <button className="secondary" type="button" autoFocus disabled={busy} onClick={onClose}>{t("Cancel")}</button>
+        <button className="secondary" type="button" autoFocus disabled={busy} onClick={dismiss}>{t("Cancel")}</button>
         {!impact && target.kind === "area" && error ? (
           <button type="button" onClick={() => { setError(""); setLoadAttempt((attempt) => attempt + 1); }}>{t("Try again")}</button>
         ) : (

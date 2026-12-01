@@ -72,9 +72,15 @@ export function TagDialog({ mode, catalog, tasks, projects, selectedProjects, on
     void edit({ action: "save", id: requestId, name, create: !tag });
   }
 
+  function dismiss() {
+    if (pending.current) return;
+    dialog.current?.close();
+    onClose();
+  }
+
   return <dialog ref={dialog} aria-labelledby="tag-dialog-title" onCancel={(event) => {
     event.preventDefault();
-    if (!pending.current) onClose();
+    dismiss();
   }}>
     <h2 id="tag-dialog-title">{mode === "manage" ? t("Manage Tags") : t("Apply or remove tags")}</h2>
     <fieldset disabled={working} className="tag-fields">
@@ -140,6 +146,6 @@ export function TagDialog({ mode, catalog, tasks, projects, selectedProjects, on
       </>}
     </fieldset>
     {error && <p className="error" role="alert">{error}</p>}
-    <button className="secondary" type="button" disabled={working} onClick={onClose}>{t("Done")}</button>
+    <button className="secondary" type="button" disabled={working} onClick={dismiss}>{t("Done")}</button>
   </dialog>;
 }
