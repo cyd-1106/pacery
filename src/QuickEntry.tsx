@@ -1,3 +1,4 @@
+import { format, localizeMessage, t } from "./locale";
 import { useEffect, useEffectEvent, useRef, useState } from "react";
 import type { FormEvent, KeyboardEvent } from "react";
 import { invoke } from "@tauri-apps/api/core";
@@ -15,7 +16,7 @@ import { useLocalCalendar } from "./useLocalCalendar";
 type Options = { areas: Area[]; projects: Project[]; headings: Heading[]; tags: Tag[] };
 type ShortcutStatus = { accelerator: string; registered: boolean };
 const noDates: Schedule = { startDate: null, deadline: null, tonightDate: null };
-const inbox: MoveOption = { label: "Inbox", destination: { kind: "inbox" } };
+const inbox: MoveOption = { label: t("Inbox"), destination: { kind: "inbox" } };
 const defaultShortcut = "Control+Shift+Space";
 
 function ShortcutDialog({ onClose }: { onClose: () => void }) {
@@ -34,7 +35,7 @@ function ShortcutDialog({ onClose }: { onClose: () => void }) {
         setShortcut(result.accelerator);
       }
     }).catch(() => {
-      if (active) setError("Couldn’t read the shortcut settings.");
+      if (active) setError(t("Couldn’t read the shortcut settings."));
     });
     return () => { active = false; };
   }, []);
@@ -49,7 +50,7 @@ function ShortcutDialog({ onClose }: { onClose: () => void }) {
       await invoke("change_quick_entry_shortcut", { accelerator: shortcut });
       onClose();
     } catch (reason) {
-      setError(typeof reason === "string" ? reason : "Couldn’t change the shortcut.");
+      setError(typeof reason === "string" ? localizeMessage(reason) : t("Couldn’t change the shortcut."));
     } finally {
       pending.current = false;
       setBusy(false);
@@ -60,18 +61,18 @@ function ShortcutDialog({ onClose }: { onClose: () => void }) {
     event.preventDefault();
     if (!pending.current) onClose();
   }}>
-    <h2 id="quick-entry-shortcut-title">Quick Entry Shortcut</h2>
-    {status && !status.registered && <p role="status">“{status.accelerator}” is unavailable. Open Quick Entry from the File menu or choose a different shortcut.</p>}
+    <h2 id="quick-entry-shortcut-title">{t("Quick Entry Shortcut")}</h2>
+    {status && !status.registered && <p role="status">{format("“{keys}” is unavailable. Open Quick Entry from the File menu or choose a different shortcut.", { keys: status.accelerator })}</p>}
     <form className="area-name-form" onSubmit={(event) => void save(event)}>
-      <label htmlFor="entry-accelerator">Global shortcut</label>
+      <label htmlFor="entry-accelerator">{t("Global shortcut")}</label>
       <input id="entry-accelerator" value={shortcut} autoFocus autoComplete="off" spellCheck={false} disabled={busy}
         placeholder={defaultShortcut} aria-describedby="shortcut-format" onChange={(event) => setShortcut(event.target.value)} />
-      <small id="shortcut-format">Use + between keys, as in Control+Shift+Space. Use a letter, number, Space, or F1–F12 as the final key.</small>
+      <small id="shortcut-format">{t("Use + between keys, as in Control+Shift+Space. Use a letter, number, Space, or F1–F12 as the final key.")}</small>
       {error && <p role="alert" className="error">{error}</p>}
       <div className="edit-actions">
-        <button className="secondary" type="button" disabled={busy} onClick={() => setShortcut(defaultShortcut)}>Use default</button>
-        <button className="secondary" type="button" disabled={busy} onClick={onClose}>Cancel</button>
-        <button type="submit" disabled={busy || !shortcut.trim()}>Save shortcut</button>
+        <button className="secondary" type="button" disabled={busy} onClick={() => setShortcut(defaultShortcut)}>{t("Use default")}</button>
+        <button className="secondary" type="button" disabled={busy} onClick={onClose}>{t("Cancel")}</button>
+        <button type="submit" disabled={busy || !shortcut.trim()}>{t("Save shortcut")}</button>
       </div>
     </form>
   </dialog>;
@@ -156,7 +157,7 @@ export default function QuickEntry() {
       await invoke("finish_quick_entry");
       clear();
     } catch (reason) {
-      setError(typeof reason === "string" ? reason : "Quick Entry couldn’t finish.");
+      setError(typeof reason === "string" ? localizeMessage(reason) : t("Quick Entry couldn’t finish."));
       if (optionsOpen) void loadOptions();
     } finally {
       pending.current = false;
@@ -173,10 +174,14 @@ export default function QuickEntry() {
     titleInput.current?.focus();
     let active = true;
     const connected = Promise.all([
+      listen<"undo" | "redo">("task-history-menu", ({ payload }) => {
+        if (active && !composing.current && performance.now() - compositionEnded.current >= 35
+          && document.activeElement?.matches("input, textarea")) document.execCommand(payload);
+      }),
       listen("quick-entry-shown", () => { if (active) shown(); }),
       listen("quick-entry-cancel", () => { if (active) cancelFromMenu(); }),
     ]).catch((reason) => {
-      console.error("Couldn’t connect the Quick Entry window events.", reason);
+      console.error(t("Couldn’t connect the Quick Entry window events."), reason);
       return [];
     });
     return () => {
@@ -203,38 +208,38 @@ export default function QuickEntry() {
     }
   }
 
-  return <main className="quick-entry" aria-label="Quick Entry" onKeyDown={keys}
+  return <main className="quick-entry" aria-label={t("Quick Entry")} onKeyDown={keys}
     onCompositionStart={() => { composing.current = true; }}
     onCompositionEnd={() => { composing.current = false; compositionEnded.current = performance.now(); }}>
     <form className="entry-form" onSubmit={(event) => {
       event.preventDefault();
       void finish(true);
     }}>
-      <label className="entry-title-label" htmlFor="entry-title">New task</label>
+      <label className="entry-title-label" htmlFor="entry-title">{t("New task")}</label>
       <input id="entry-title" ref={titleInput} autoFocus required autoComplete="off" value={title} readOnly={busy}
-        placeholder="What needs doing?" onChange={(event) => setTitle(event.target.value)} />
+        placeholder={t("What needs doing?")} onChange={(event) => setTitle(event.target.value)} />
       <div className="entry-actions">
         <button className="secondary" type="button" disabled={busy} aria-expanded={notesOpen} aria-controls="entry-notes-area"
           onClick={() => {
             setNotesOpen(!notesOpen);
             if (!notesOpen) requestAnimationFrame(() => notesInput.current?.focus());
-          }}>Notes</button>
+          }}>{t("Notes")}</button>
         <button className="secondary" type="button" disabled={busy} aria-expanded={optionsOpen} aria-controls="entry-options"
           onClick={() => {
             setOptionsOpen(!optionsOpen);
             if (!optionsOpen) void loadOptions();
-          }}>{destination.label === "Inbox" ? "Options" : destination.label}</button>
+          }}>{destination.destination.kind === "inbox" ? t("Options") : destination.label}</button>
         <button className="secondary entry-shortcut" type="button" ref={shortcutTrigger}
-          disabled={busy} onClick={() => setShortcutOpen(true)}>Shortcut…</button>
+          disabled={busy} onClick={() => setShortcutOpen(true)}>{t("Shortcut…")}</button>
       </div>
       <div id="entry-notes-area" hidden={!notesOpen}>
-        <label htmlFor="entry-notes">Notes</label>
+        <label htmlFor="entry-notes">{t("Notes")}</label>
         <textarea id="entry-notes" ref={notesInput} rows={3} readOnly={busy} value={notes}
           onChange={(event) => setNotes(event.target.value)} />
       </div>
       <fieldset id="entry-options" className="tag-fields entry-options" hidden={!optionsOpen} disabled={busy}>
-        <legend>Capture options</legend>
-        <label>Find destination
+        <legend>{t("Capture options")}</legend>
+        <label>{t("Find destination")}
           <input autoComplete="off" value={destinationQuery} onChange={(event) => setDestinationQuery(event.target.value)}
             onKeyDown={(event) => {
               if (event.key === "Enter" && !event.metaKey && !event.ctrlKey && !event.nativeEvent.isComposing) {
@@ -243,24 +248,24 @@ export default function QuickEntry() {
               }
             }} />
         </label>
-        <label>Destination
+        <label>{t("Destination")}
           <select id="entry-destination" value={destinationKeyValue} onChange={(event) => {
             const choice = filtered.find(({ destination }) => destinationKey(destination) === event.target.value);
             if (choice) setDestination(choice);
           }}>
             {!filtered.some(({ destination }) => destinationKey(destination) === destinationKeyValue)
-              && <option value={destinationKeyValue}>{destination.label} (unavailable)</option>}
+              && <option value={destinationKeyValue}>{destination.label} {t("(unavailable)")}</option>}
             {filtered.map((option) => <option key={destinationKey(option.destination)} value={destinationKey(option.destination)}>{option.label}</option>)}
           </select>
         </label>
-        {optionError && <p className="error" role="alert">Destinations and tags couldn’t load. <button type="button"
-          className="secondary" onClick={() => void loadOptions()}>Try again</button></p>}
+        {optionError && <p className="error" role="alert">{t("Destinations and tags couldn’t load.")} <button type="button"
+          className="secondary" onClick={() => void loadOptions()}>{t("Try again")}</button></p>}
         <DateActions dates={dates} disabled={busy} onOpen={(field, trigger) => {
           dateTrigger.current = trigger;
           setSchedule(field);
         }} />
         {(!!options?.tags.length || !!missingTags.length) && <fieldset className="tag-fields">
-          <legend>Tags</legend>
+          <legend>{t("Tags")}</legend>
           <ul className="tag-options">
             {options?.tags.map(({ id, name }) => <li key={id}><label>
               <input type="checkbox" checked={tagIds.includes(id)} onChange={(event) => {
@@ -269,19 +274,19 @@ export default function QuickEntry() {
               }} />{name}
             </label></li>)}
             {!!missingTags.length && <li><button type="button" className="secondary"
-              onClick={() => setTagIds((current) => current.filter((id) => availableTags.has(id)))}>Clear unavailable tags ({missingTags.length})</button></li>}
+              onClick={() => setTagIds((current) => current.filter((id) => availableTags.has(id)))}>{format("Clear unavailable tags ({count})", { count: missingTags.length })}</button></li>}
           </ul>
         </fieldset>}
       </fieldset>
-      {error && <p className="error" role="alert">{error} Your draft is still here.</p>}
+      {error && <p className="error" role="alert">{error} {t("Your draft is still here.")}</p>}
       <div className="edit-actions entry-submit">
-        <button className="secondary" type="button" disabled={busy} onClick={() => void finish(false)}>Cancel</button>
+        <button className="secondary" type="button" disabled={busy} onClick={() => void finish(false)}>{t("Cancel")}</button>
         <button type="submit" disabled={busy || !title.trim()} aria-keyshortcuts="Meta+Enter Control+Enter">
-          {busy ? "Working…" : error ? "Try again" : "Add task"}
+          {busy ? t("Working…") : error ? t("Try again") : t("Add task")}
         </button>
       </div>
     </form>
-    {schedule && <ScheduleDialog target={{ kind: "task", id: "", title: title.trim() || "New task", dates }}
+    {schedule && <ScheduleDialog target={{ kind: "task", id: "", title: title.trim() || t("New task"), dates }}
       field={schedule} today={today} onSave={async (_, next) => { setDates(next); return { status: "saved" }; }}
       onClose={() => {
         setSchedule(null);

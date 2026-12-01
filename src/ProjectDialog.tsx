@@ -1,3 +1,4 @@
+import { localizeMessage, t } from "./locale";
 import { useEffect, useRef, useState } from "react";
 import type { FormEvent } from "react";
 import { invoke } from "@tauri-apps/api/core";
@@ -62,7 +63,7 @@ export function ProjectDialog({ project, defaultArea, areas, onClose, onSaved }:
         : await invoke<Project[]>("create_project", { requestId: id, details: values });
       onSaved(projects, id);
     } catch (reason) {
-      setError(typeof reason === "string" ? reason : "Couldn’t save the project. Try again.");
+      setError(typeof reason === "string" ? localizeMessage(reason) : t("Couldn’t save the project. Try again."));
       titleInput.current?.focus();
     } finally {
       busy.current = false;
@@ -75,7 +76,7 @@ export function ProjectDialog({ project, defaultArea, areas, onClose, onSaved }:
       event.preventDefault();
       if (!busy.current && !composing()) onClose();
     }}>
-      <h2 id="project-dialog-title">{project ? "Edit Project" : "New Project"}</h2>
+      <h2 id="project-dialog-title">{project ? t("Edit Project") : t("New Project")}</h2>
       <form className="area-name-form" onSubmit={(event) => void save(event)}
         onCompositionStart={() => { composition.current.active = true; }}
         onCompositionEnd={() => { composition.current = { active: false, endedAt: performance.now() }; }}
@@ -86,22 +87,22 @@ export function ProjectDialog({ project, defaultArea, areas, onClose, onSaved }:
             event.stopPropagation();
           }
         }}>
-        <label htmlFor="project-title">Title</label>
+        <label htmlFor="project-title">{t("Title")}</label>
         <input id="project-title" ref={titleInput} autoComplete="off" value={details.title} readOnly={saving}
           onChange={(event) => setDetails({ ...details, title: event.target.value })} />
-        <label htmlFor="project-notes">Notes</label>
+        <label htmlFor="project-notes">{t("Notes")}</label>
         <textarea id="project-notes" rows={3} value={details.notes} readOnly={saving}
           onChange={(event) => setDetails({ ...details, notes: event.target.value })} />
-        <label htmlFor="project-area">Area</label>
+        <label htmlFor="project-area">{t("Area")}</label>
         <select id="project-area" value={details.areaId ?? ""} disabled={saving}
           onChange={(event) => setDetails({ ...details, areaId: event.target.value || null })}>
-          <option value="">No area</option>
+          <option value="">{t("No area")}</option>
           {areas.map((area) => <option key={area.id} value={area.id}>{area.name}</option>)}
         </select>
         {error && <p className="error" role="alert">{error}</p>}
         <div className="edit-actions">
-          <button className="secondary" type="button" disabled={saving} onClick={onClose}>Cancel</button>
-          <button type="submit" disabled={saving || !details.title.trim()}>{project ? "Save project" : "Create Project"}</button>
+          <button className="secondary" type="button" disabled={saving} onClick={onClose}>{t("Cancel")}</button>
+          <button type="submit" disabled={saving || !details.title.trim()}>{project ? t("Save project") : t("Create Project")}</button>
         </div>
       </form>
     </dialog>

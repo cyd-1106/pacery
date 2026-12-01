@@ -1,3 +1,4 @@
+import { format, localizeMessage, t } from "./locale";
 import { useEffect, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import type { Area } from "./AreaNameDialog";
@@ -48,7 +49,7 @@ export function ContainerArchiveDialog<Task>({ target, onClose, onArchived }: Ar
     void invoke<AreaImpact>("preview_area_archive", { id: target.id }).then((result) => {
       if (active) setImpact(result);
     }).catch(() => {
-      if (active) setError("Couldn’t check the area. Try again.");
+      if (active) setError(t("Couldn’t check the area. Try again."));
     });
     return () => { active = false; };
   }, [target, loadAttempt]);
@@ -64,12 +65,12 @@ export function ContainerArchiveDialog<Task>({ target, onClose, onArchived }: Ar
       });
       if (result.status === "changed") {
         setImpact(result.impact);
-        setError("The area changed. Review the updated scope before archiving.");
+        setError(t("The area changed. Review the updated scope before archiving."));
       } else {
         onArchived(result.workspace);
       }
     } catch (reason) {
-      setError(typeof reason === "string" ? reason : "Couldn’t archive this item. Try again.");
+      setError(typeof reason === "string" ? localizeMessage(reason) : t("Couldn’t archive this item. Try again."));
     } finally {
       pending.current = false;
       setBusy(false);
@@ -82,29 +83,29 @@ export function ContainerArchiveDialog<Task>({ target, onClose, onArchived }: Ar
         event.preventDefault();
         if (!pending.current) onClose();
       }}>
-      <h2 id="container-archive-title">Archive {impact?.areaName ?? target.name}?</h2>
+      <h2 id="container-archive-title">{format("Archive {name}?", { name: impact?.areaName ?? target.name })}</h2>
       <p>{target.kind === "area"
-        ? "The area and its contents will be hidden from the workspace."
-        : "The project and its tasks will be hidden from the workspace."} You can restore it from Archive.</p>
-      {target.kind === "area" && !impact && !error && <p role="status">Checking the area…</p>}
+        ? t("The area and its contents will be hidden from the workspace.")
+        : t("The project and its tasks will be hidden from the workspace.")} {t("You can restore it from Archive.")}</p>
+      {target.kind === "area" && !impact && !error && <p role="status">{t("Checking the area…")}</p>}
       {impact && <>
         <dl className="archive-impact">
-          <dt>Projects</dt><dd>{impact.projects.length}</dd>
-          <dt>Direct pending tasks</dt><dd>{impact.directTaskIds.length}</dd>
-          <dt>Pending tasks in projects</dt><dd>{impact.projectTaskIds.length}</dd>
+          <dt>{t("Projects")}</dt><dd>{impact.projects.length}</dd>
+          <dt>{t("Direct pending tasks")}</dt><dd>{impact.directTaskIds.length}</dd>
+          <dt>{t("Pending tasks in projects")}</dt><dd>{impact.projectTaskIds.length}</dd>
         </dl>
-        {impact.projects.length > 0 && <ul className="archive-project-names" aria-label="Affected projects">
+        {impact.projects.length > 0 && <ul className="archive-project-names" aria-label={t("Affected projects")}>
           {impact.projects.map(({ id, title }) => <li key={id}>{title}</li>)}
         </ul>}
       </>}
       {error && <p className="error" role="alert">{error}</p>}
       <div className="edit-actions">
-        <button className="secondary" type="button" autoFocus disabled={busy} onClick={onClose}>Cancel</button>
+        <button className="secondary" type="button" autoFocus disabled={busy} onClick={onClose}>{t("Cancel")}</button>
         {!impact && target.kind === "area" && error ? (
-          <button type="button" onClick={() => { setError(""); setLoadAttempt((attempt) => attempt + 1); }}>Try again</button>
+          <button type="button" onClick={() => { setError(""); setLoadAttempt((attempt) => attempt + 1); }}>{t("Try again")}</button>
         ) : (
           <button className="danger-button" type="button" aria-disabled={busy || (target.kind === "area" && !impact)}
-            onClick={() => void confirm()}>{busy ? "Archiving…" : "Archive"}</button>
+            onClick={() => void confirm()}>{busy ? t("Archiving…") : t("Archive")}</button>
         )}
       </div>
     </dialog>
@@ -119,11 +120,11 @@ type ArchiveListProps = {
 
 export function ContainerArchiveList({ containers, restoring, onRestore }: ArchiveListProps) {
   const sections = [
-    { kind: "area", title: "Areas", items: containers.areas },
-    { kind: "project", title: "Projects", items: containers.projects },
+    { kind: "area", title: t("Areas"), items: containers.areas },
+    { kind: "project", title: t("Projects"), items: containers.projects },
   ] as const;
   if (!containers.areas.length && !containers.projects.length) {
-    return <p className="empty">Archive is empty.</p>;
+    return <p className="empty">{t("Archive is empty.")}</p>;
   }
   return sections.filter(({ items }) => items.length > 0).map(({ kind, title, items }) => (
     <section className="archive-section" key={kind} aria-label={title}>
@@ -133,12 +134,12 @@ export function ContainerArchiveList({ containers, restoring, onRestore }: Archi
           <li className="archive-container-row" key={id}>
             <div>
               <strong>{name}</strong>
-              {areaName && <span className="task-status">{parentArchived ? `Restore ${areaName} first` : areaName}</span>}
+              {areaName && <span className="task-status">{parentArchived ? format("Restore {name} first", { name: areaName }) : areaName}</span>}
             </div>
-            <button className="secondary" type="button" aria-label={`Restore ${name}`}
+            <button className="secondary" type="button" aria-label={format("Restore {name}", { name })}
               aria-disabled={restoring !== null || parentArchived} onClick={() => {
                 if (restoring === null && !parentArchived) onRestore({ kind, id, name });
-              }}>{restoring === id ? "Restoring…" : "Restore"}</button>
+              }}>{restoring === id ? t("Restoring…") : t("Restore")}</button>
           </li>
         ))}
       </ul>

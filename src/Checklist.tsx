@@ -1,3 +1,4 @@
+import { format, t } from "./locale";
 import { useRef, useState } from "react";
 import type { FormEvent, KeyboardEvent } from "react";
 
@@ -108,7 +109,7 @@ export function Checklist({ taskId, items, history, disabled, save }: Props) {
   const following = versions.redo[versions.redo.length - 1];
   return (
     <details className="checklist">
-      <summary>Checklist{items.length > 0 ? ` · ${items.filter((item) => item.done).length}/${items.length}` : ""}</summary>
+      <summary>{t("Checklist")}{items.length > 0 ? ` · ${items.filter((item) => item.done).length}/${items.length}` : ""}</summary>
       {items.length > 0 && (
         <ol className="checklist-items">
           {items.map((item, index) => (
@@ -118,29 +119,29 @@ export function Checklist({ taskId, items, history, disabled, save }: Props) {
                   const done = event.currentTarget.checked;
                   void apply(items.map((entry) => entry.id === item.id ? { ...entry, done } : entry));
                 }} />
-              <button type="button" className="checklist-text" aria-label={`Edit ${item.text}`} disabled={unavailable}
+              <button type="button" className="checklist-text" aria-label={format("Edit {name}", { name: item.text })} disabled={unavailable}
                 onClick={() => {
                   setEditing(item);
                   requestAnimationFrame(() => document.getElementById(`checklist-text-${taskId}`)?.focus());
                 }}>{item.text}</button>
               <div className="row-actions">
-                <button type="button" className="checklist-text" aria-label={`Move ${item.text} up`} disabled={unavailable || index === 0}
+                <button type="button" className="checklist-text" aria-label={format("Move {name} up", { name: item.text })} disabled={unavailable || index === 0}
                   onClick={() => move(index, -1)}>↑</button>
-                <button type="button" className="checklist-text" aria-label={`Move ${item.text} down`} disabled={unavailable || index === items.length - 1}
+                <button type="button" className="checklist-text" aria-label={format("Move {name} down", { name: item.text })} disabled={unavailable || index === items.length - 1}
                   onClick={() => move(index, 1)}>↓</button>
-                <button type="button" className="checklist-text" aria-label={`Remove ${item.text}`} disabled={unavailable}
+                <button type="button" className="checklist-text" aria-label={format("Remove {name}", { name: item.text })} disabled={unavailable}
                   onClick={() => {
                     void apply(items.filter(({ id }) => id !== item.id)).then((saved) => {
                       if (saved && item.id === editing?.id) setEditing(null);
                     });
-                  }}>Remove</button>
+                  }}>{t("Remove")}</button>
               </div>
             </li>
           ))}
         </ol>
       )}
       <form onSubmit={(event) => void submit(event)}>
-        <label htmlFor={`checklist-text-${taskId}`}>{editing ? "Edit checklist item" : "New checklist item"}</label>
+        <label htmlFor={`checklist-text-${taskId}`}>{editing ? t("Edit checklist item") : t("New checklist item")}</label>
         <div className="capture-controls">
           <input id={`checklist-text-${taskId}`} value={editing?.text ?? draft} readOnly={unavailable}
             onChange={(event) => {
@@ -153,17 +154,17 @@ export function Checklist({ taskId, items, history, disabled, save }: Props) {
               composing.current = false;
               lastComposition.current = performance.now();
             }} />
-          <button type="submit" disabled={unavailable || !(editing?.text ?? draft).trim()}>{editing ? "Save item" : "Add item"}</button>
-          {editing && <button className="secondary" type="button" disabled={unavailable} onClick={() => setEditing(null)}>Cancel edit</button>}
+          <button type="submit" disabled={unavailable || !(editing?.text ?? draft).trim()}>{editing ? t("Save item") : t("Add item")}</button>
+          {editing && <button className="secondary" type="button" disabled={unavailable} onClick={() => setEditing(null)}>{t("Cancel edit")}</button>}
         </div>
       </form>
-      {error && <p className="error" role="alert">Checklist changes couldn’t be saved. Try again.</p>}
+      {error && <p className="error" role="alert">{t("Checklist changes couldn’t be saved. Try again.")}</p>}
       {(previous || following) && (
         <div className="edit-actions">
           <button type="button" className="secondary" disabled={unavailable || !!editing || !previous}
-            onClick={() => { if (previous) void apply(previous, "undo"); }}>Undo checklist</button>
+            onClick={() => { if (previous) void apply(previous, "undo"); }}>{t("Undo checklist")}</button>
           <button type="button" className="secondary" disabled={unavailable || !!editing || !following}
-            onClick={() => { if (following) void apply(following, "redo"); }}>Redo checklist</button>
+            onClick={() => { if (following) void apply(following, "redo"); }}>{t("Redo checklist")}</button>
         </div>
       )}
     </details>

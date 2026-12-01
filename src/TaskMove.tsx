@@ -1,3 +1,4 @@
+import { format, localizeMessage, t } from "./locale";
 import { useEffect, useEffectEvent, useRef, useState } from "react";
 import type { FormEvent, PointerEvent as ReactPointerEvent, ReactNode } from "react";
 
@@ -31,14 +32,14 @@ export function moveChoices(
     else headingsByProject.set(heading.projectId, [heading]);
   }
   return [
-    { label: "Inbox", destination: { kind: "inbox" } },
-    { label: "Standalone tasks", destination: { kind: "standalone" } },
+    { label: t("Inbox"), destination: { kind: "inbox" } },
+    { label: t("Standalone tasks"), destination: { kind: "standalone" } },
     ...areas.map((item): MoveOption => ({ label: item.name, destination: { kind: "area", id: item.id } })),
     ...projects.flatMap((item): MoveOption[] => {
       const parent = item.areaId && names.get(item.areaId);
       const path = parent ? `${parent} / ${item.title}` : item.title;
       return [
-        { label: `${path} / Ungrouped`, destination: { kind: "project", id: item.id, headingId: null } },
+        { label: `${path} / ${t("Ungrouped")}`, destination: { kind: "project", id: item.id, headingId: null } },
         ...(headingsByProject.get(item.id) ?? []).map((heading): MoveOption => ({
           label: `${path} / ${heading.title}`,
           destination: { kind: "project", id: item.id, headingId: heading.id },
@@ -77,7 +78,7 @@ export function TaskMoveDialog({ options, count, onClose, onMove }: DialogProps)
     try {
       await onMove(option);
     } catch (reason) {
-      setError(typeof reason === "string" ? reason : "Couldn’t move the tasks. Try again.");
+      setError(typeof reason === "string" ? localizeMessage(reason) : t("Couldn’t move the tasks. Try again."));
       requestAnimationFrame(() => select.current?.focus());
     } finally {
       pending.current = false;
@@ -90,22 +91,22 @@ export function TaskMoveDialog({ options, count, onClose, onMove }: DialogProps)
       event.preventDefault();
       if (!pending.current) onClose();
     }}>
-      <h2 id="move-dialog-title">Move {count === 1 ? "task" : `${count} tasks`}</h2>
+      <h2 id="move-dialog-title">{format("Move {items}", { items: count === 1 ? t("task") : format("{count} tasks", { count }) })}</h2>
       <form className="area-name-form" onSubmit={(event) => void submit(event)}>
         {options.length > 0 ? <>
-          <label htmlFor="move-destination">Destination</label>
+          <label htmlFor="move-destination">{t("Destination")}</label>
           <select id="move-destination" ref={select} value={selected} disabled={saving} autoFocus
             onChange={(event) => setSelected(event.target.value)}>
-            <option value="">Choose a destination</option>
+            <option value="">{t("Choose a destination")}</option>
             {options.map(({ destination, label }) => (
               <option key={destinationKey(destination)} value={destinationKey(destination)}>{label}</option>
             ))}
           </select>
-        </> : <p>No other destinations are available.</p>}
+        </> : <p>{t("No other destinations are available.")}</p>}
         {error && <p className="error" role="alert">{error}</p>}
         <div className="edit-actions">
-          <button className="secondary" type="button" disabled={saving} onClick={onClose}>Cancel</button>
-          {options.length > 0 && <button type="submit" disabled={!selected || saving}>{saving ? "Moving…" : "Move"}</button>}
+          <button className="secondary" type="button" disabled={saving} onClick={onClose}>{t("Cancel")}</button>
+          {options.length > 0 && <button type="submit" disabled={!selected || saving}>{saving ? t("Moving…") : t("Move")}</button>}
         </div>
       </form>
     </dialog>
@@ -143,7 +144,7 @@ function hitTest(under: Element | null, y: number, current: Gesture<DragTask>, t
     if (!element || !key) return null;
     return {
       element, key, placement: null, title: undefined,
-      reason: current.blockedReason ?? (current.destinations.has(key) ? "Already on this date" : null),
+      reason: current.blockedReason ?? (current.destinations.has(key) ? t("Already on this date") : null),
     };
   }
   const element = under?.closest<HTMLElement>("[data-move-target]");
@@ -152,13 +153,13 @@ function hitTest(under: Element | null, y: number, current: Gesture<DragTask>, t
   const taskId = element.dataset.moveRow;
   if (!taskId) return {
     element, key, placement: null, title: undefined,
-    reason: current.destinations.size === 1 && current.destinations.has(key) ? "Already in this destination" : null,
+    reason: current.destinations.size === 1 && current.destinations.has(key) ? t("Already in this destination") : null,
   };
   const bounds = element.getBoundingClientRect();
   const side = y < bounds.top + bounds.height / 2 ? "before" : "after";
   return {
     element, key, placement: { taskId, side }, title: element.dataset.moveTitle,
-    reason: current.ids.has(taskId) ? "This task is part of the drag" : null,
+    reason: current.ids.has(taskId) ? t("This task is part of the drag") : null,
   };
 }
 
@@ -193,13 +194,13 @@ export function PointerDropPreview<T>({ preview, reason, children }: {
 export function TaskDragPreview({ preview, options }: { preview: DragPreview<DragTask>; options: MoveOption[] }) {
   const { count, target } = preview;
   const option = target && options.find(({ destination }) => destinationKey(destination) === target.key);
-  const reason = target?.reason ?? (option ? null : "Drop on a task or destination");
+  const reason = target?.reason ?? (option ? null : t("Drop on a task or destination"));
 
   return <PointerDropPreview preview={preview} reason={reason}>
     <strong>{count} {count === 1 ? "task" : "tasks"}</strong>
     {option && <span>{option.label}</span>}
     {!reason && target?.placement && <span>
-      {target.placement.side === "before" ? "Before" : "After"} {target.title}
+      {target.placement.side === "before" ? t("Before") : t("After")} {target.title}
     </span>}
   </PointerDropPreview>;
 }

@@ -1,6 +1,6 @@
 :root {
   font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
-  color-scheme: light dark;
+  color-scheme: light;
   color: var(--ink);
   background: var(--paper);
   --paper: #faf8f2;
@@ -19,22 +19,21 @@
   --danger: #9b3628;
 }
 
-@media (prefers-color-scheme: dark) {
-  :root {
-    --paper: #212622;
-    --surface: #292f29;
-    --ink: #f0efe4;
-    --secondary: #b9beae;
-    --rule: #444d43;
-    --selection: #35463a;
-    --input-border: #747e70;
-    --forest: #192d28;
-    --sidebar-active: #35463a;
-    --accent: #e69a78;
-    --accent-ink: #212622;
-    --focus: #9ec7a6;
-    --danger: #f0a68d;
-  }
+:root[data-theme="dark"] {
+  color-scheme: dark;
+  --paper: #212622;
+  --surface: #292f29;
+  --ink: #f0efe4;
+  --secondary: #b9beae;
+  --rule: #444d43;
+  --selection: #35463a;
+  --input-border: #747e70;
+  --forest: #192d28;
+  --sidebar-active: #35463a;
+  --accent: #e69a78;
+  --accent-ink: #212622;
+  --focus: #9ec7a6;
+  --danger: #f0a68d;
 }
 
 *, *::before, *::after { box-sizing: border-box; }
@@ -92,7 +91,7 @@ body { margin: 0; }
 }
 
 .nav-item[aria-current="page"], .nav-item:hover { background: var(--sidebar-active); }
-.nav-item:focus-visible { outline-color: #b5dfbe; }
+.sidebar :focus-visible { outline-color: #b5dfbe; }
 
 .areas-navigation { margin-block-start: 24px; min-width: 0; }
 .areas-navigation h2 { margin: 0 10px 4px; font-size: 13px; font-weight: 600; }
@@ -106,6 +105,19 @@ body { margin: 0; }
 .data-tools > button[aria-disabled="true"] { cursor: progress; }
 .data-message { margin: 0; padding-inline: 10px; font-size: 13px; overflow-wrap: anywhere; }
 .data-error { color: #f0a68d; }
+.appearance { display: grid; gap: 6px; margin: 24px 10px 0; font-size: 14px; }
+.appearance select { width: 100%; padding-inline: 8px; }
+.skip-link:focus {
+  z-index: 6;
+  inset: 6px auto auto 6px;
+  width: auto;
+  height: auto;
+  padding: 10px;
+  overflow: visible;
+  clip-path: none;
+  background: var(--surface);
+  color: var(--ink);
+}
 
 .nav-mark {
   width: 12px;
@@ -313,6 +325,7 @@ button:disabled {
 }
 
 .task-row { display: flex; align-items: center; gap: 8px; }
+.task-row .task-title { flex: 1 1 0; min-width: 0; }
 
 .complete-task {
   display: grid;
@@ -425,7 +438,12 @@ dialog p.error { color: var(--danger); }
   .wordmark { margin: 8px 10px; }
   .areas-navigation, .data-tools { margin-block-start: 0; min-width: 0; }
   .page { padding: 28px 18px; }
-  h1 { font-size: 38px; margin-block-end: 24px; }
+  .appearance { margin: 0 10px; }
+  .task-row, .dated-project, .history-row { flex-wrap: wrap; }
+  .task-row > .task-title { min-width: min(10rem, calc(100% - 42px)); }
+  .task-deadline, .task-row > .task-status { white-space: normal; }
+  .row-actions { justify-content: start; }
+  h1 { font-size: 38px; }
 }
 
 .date-actions { display: flex; flex-wrap: wrap; gap: 8px; }
@@ -592,4 +610,8 @@ dialog p.error { color: var(--danger); }
 .entry-options select {
   min-width: 0;
   width: 100%;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after { scroll-behavior: auto !important; }
 }

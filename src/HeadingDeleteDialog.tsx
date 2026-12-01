@@ -1,3 +1,4 @@
+import { format, localizeMessage, t } from "./locale";
 import { useEffect, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 
@@ -29,7 +30,7 @@ export function HeadingDeleteDialog<T, S, H>({ heading, selection, onClose, onDe
     void invoke<Impact>("preview_heading_delete", { id: heading.id }).then((result) => {
       if (active) setImpact(result);
     }).catch(() => {
-      if (active) setError("Couldn’t check the heading. Try again.");
+      if (active) setError(t("Couldn’t check the heading. Try again."));
     });
     return () => { active = false; };
   }, [heading.id, loadAttempt]);
@@ -45,12 +46,12 @@ export function HeadingDeleteDialog<T, S, H>({ heading, selection, onClose, onDe
       });
       if (value.status === "changed") {
         setImpact(value.impact);
-        setError("The heading changed. Review the updated scope before deleting.");
+        setError(t("The heading changed. Review the updated scope before deleting."));
       } else {
         onDeleted(value.projection, history);
       }
     } catch (reason) {
-      setError(typeof reason === "string" ? reason : "Couldn’t delete the heading. Try again.");
+      setError(typeof reason === "string" ? localizeMessage(reason) : t("Couldn’t delete the heading. Try again."));
     } finally {
       pending.current = false;
       setBusy(false);
@@ -63,19 +64,19 @@ export function HeadingDeleteDialog<T, S, H>({ heading, selection, onClose, onDe
       event.preventDefault();
       if (!pending.current) onClose();
     }}>
-      <h2 id="heading-delete-title">Delete {impact?.title ?? heading.title}?</h2>
-      {!impact && !error && <p role="status">Checking tasks…</p>}
+      <h2 id="heading-delete-title">{format("Delete {name}?", { name: impact?.title ?? heading.title })}</h2>
+      {!impact && !error && <p role="status">{t("Checking tasks…")}</p>}
       {impact && <p>{count
-        ? `${count} ${count === 1 ? "task will" : "tasks will"} become ungrouped in this project.`
-        : "This heading is empty."}</p>}
+        ? format("{count} {items} become ungrouped in this project.", { count, items: count === 1 ? "task will" : "tasks will" })
+        : t("This heading is empty.")}</p>}
       {error && <p className="error" role="alert">{error}</p>}
       <div className="edit-actions">
-        <button className="secondary" type="button" autoFocus disabled={busy} onClick={onClose}>Cancel</button>
+        <button className="secondary" type="button" autoFocus disabled={busy} onClick={onClose}>{t("Cancel")}</button>
         {!impact && error ? (
-          <button type="button" onClick={() => { setError(""); setLoadAttempt((attempt) => attempt + 1); }}>Try again</button>
+          <button type="button" onClick={() => { setError(""); setLoadAttempt((attempt) => attempt + 1); }}>{t("Try again")}</button>
         ) : (
           <button className="danger-button" type="button" aria-disabled={busy || !impact} onClick={() => void remove()}>
-            {busy ? "Deleting…" : "Delete heading"}
+            {busy ? t("Deleting…") : t("Delete heading")}
           </button>
         )}
       </div>

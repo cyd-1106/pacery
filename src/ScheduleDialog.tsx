@@ -1,3 +1,4 @@
+import { format, t } from "./locale";
 import { useEffect, useRef, useState } from "react";
 import type { FormEvent } from "react";
 import { dayOffset, formatDay, nextMonday } from "./calendar";
@@ -18,14 +19,14 @@ export function dateConflict({ startDate, deadline }: Schedule) {
 export function DateActions({ dates, paused, disabled, onOpen }: {
   dates: Schedule; paused?: boolean; disabled: boolean; onOpen: (field: DateField, trigger: HTMLButtonElement) => void;
 }) {
-  return <div className="date-actions" role="group" aria-label="Schedule">
+  return <div className="date-actions" role="group" aria-label={t("Schedule")}>
     {!paused && <button className="secondary" type="button" disabled={disabled}
       onClick={(event) => onOpen("startDate", event.currentTarget)}>
-      {dates.startDate ? `Start ${formatDay(dates.startDate)}` : "Set start…"}
+      {dates.startDate ? format("Start {date}", { date: formatDay(dates.startDate) }) : t("Set start…")}
     </button>}
     <button className="secondary" type="button" disabled={disabled}
       onClick={(event) => onOpen("deadline", event.currentTarget)}>
-      {dates.deadline ? `Due ${formatDay(dates.deadline)}` : "Set deadline…"}
+      {dates.deadline ? format("Due {date}", { date: formatDay(dates.deadline) }) : t("Set deadline…")}
     </button>
   </div>;
 }
@@ -74,13 +75,13 @@ export function ScheduleDialog({ target, field, initialStart, moveStart, batch, 
       else if (result.status === "changed") {
         setOriginal(result.dates);
         setDraft(result.dates);
-        setError("The schedule changed. Review the current dates and try again.");
+        setError(t("The schedule changed. Review the current dates and try again."));
       } else {
-        setError("Enter a valid calendar date.");
+        setError(t("Enter a valid calendar date."));
         dateInput.current?.focus();
       }
     } catch {
-      setError("The schedule couldn’t be saved. Your changes are still here.");
+      setError(t("The schedule couldn’t be saved. Your changes are still here."));
     } finally {
       busy.current = false;
       setSaving(false);
@@ -91,41 +92,41 @@ export function ScheduleDialog({ target, field, initialStart, moveStart, batch, 
     event.preventDefault();
     if (!busy.current) dismiss();
   }}>
-    <h2 id="schedule-title">{selectedField === "startDate" ? "Plan start" : "Set deadline"}</h2>
+    <h2 id="schedule-title">{selectedField === "startDate" ? t("Plan start") : t("Set deadline")}</h2>
     <p>{target.title}</p>
     <form className="area-name-form" onSubmit={(event) => void save(event)}>
-      <label htmlFor="schedule-date">{selectedField === "startDate" ? "Start date" : "Deadline"}</label>
+      <label htmlFor="schedule-date">{selectedField === "startDate" ? t("Start date") : t("Deadline")}</label>
       <input ref={dateInput} id="schedule-date" type="date" min="0001-01-01" max="9999-12-31"
         value={draft[selectedField] ?? ""} readOnly={saving}
         onChange={(event) => setDate(event.currentTarget.value || null)} />
       <div className="edit-actions">
-        <button className="secondary" type="button" disabled={saving} onClick={() => setDate(today)}>Today</button>
-        <button className="secondary" type="button" disabled={saving} onClick={() => setDate(dayOffset(today, 1))}>Tomorrow</button>
-        <button className="secondary" type="button" disabled={saving} onClick={() => setDate(nextMonday(today))}>Next Monday</button>
+        <button className="secondary" type="button" disabled={saving} onClick={() => setDate(today)}>{t("Today")}</button>
+        <button className="secondary" type="button" disabled={saving} onClick={() => setDate(dayOffset(today, 1))}>{t("Tomorrow")}</button>
+        <button className="secondary" type="button" disabled={saving} onClick={() => setDate(nextMonday(today))}>{t("Next Monday")}</button>
         {selectedField === "startDate" && !moveStart && <button className="secondary" type="button" disabled={saving}
-          aria-pressed={draft.tonightDate === today} onClick={() => setDate(today, true)}>Tonight</button>}
-        <button className="secondary" type="button" disabled={saving} onClick={() => setDate(null)}>Clear date</button>
+          aria-pressed={draft.tonightDate === today} onClick={() => setDate(today, true)}>{t("Tonight")}</button>}
+        <button className="secondary" type="button" disabled={saving} onClick={() => setDate(null)}>{t("Clear date")}</button>
       </div>
-      {initialStart && <p>Start moves from {target.dates.startDate ? formatDay(target.dates.startDate) : "no date"} to {draft.startDate ? formatDay(draft.startDate) : "no date"}.</p>}
-      <p>{selectedField === "startDate" ? `${batch ? "Earliest deadline" : "Deadline"}: ${draft.deadline ? formatDay(draft.deadline) : "None"}`
-        : `Start: ${draft.startDate ? formatDay(draft.startDate) : "None"}`}</p>
+      {initialStart && <p>{format("Start moves from {before} to {after}.", { before: target.dates.startDate ? formatDay(target.dates.startDate) : t("no date"), after: draft.startDate ? formatDay(draft.startDate) : t("no date") })}</p>}
+      <p>{selectedField === "startDate" ? format("{field}: {date}", { field: batch ? t("Earliest deadline") : t("Deadline"), date: draft.deadline ? formatDay(draft.deadline) : t("None") })
+        : format("{field}: {date}", { field: t("Start"), date: draft.startDate ? formatDay(draft.startDate) : t("None") })}</p>
       {conflict && <div className="date-conflict" role="status">
-        <p>{batch ? "The start date is later than at least one deadline." : "The start date is later than the deadline."}</p>
+        <p>{batch ? t("The start date is later than at least one deadline.") : t("The start date is later than the deadline.")}</p>
         <div className="edit-actions">
           <button className="secondary" type="button" disabled={saving} onClick={() => {
             if (selectedField === "startDate") dateInput.current?.focus();
             else setSelectedField("startDate");
-          }}>Change start</button>
+          }}>{t("Change start")}</button>
           {!batch && <button className="secondary" type="button" disabled={saving} onClick={() => {
             if (selectedField === "deadline") dateInput.current?.focus();
             else setSelectedField("deadline");
-          }}>Change deadline</button>}
+          }}>{t("Change deadline")}</button>}
         </div>
       </div>}
       {error && <p className="error" role="alert">{error}</p>}
       <div className="edit-actions">
-        <button className="secondary" type="button" disabled={saving} onClick={dismiss}>Cancel</button>
-        <button type="submit" disabled={saving}>{saving ? "Saving…" : conflict ? batch ? "Keep deadlines" : "Keep both dates" : "Save date"}</button>
+        <button className="secondary" type="button" disabled={saving} onClick={dismiss}>{t("Cancel")}</button>
+        <button type="submit" disabled={saving}>{saving ? t("Saving…") : conflict ? batch ? t("Keep deadlines") : t("Keep both dates") : t("Save date")}</button>
       </div>
     </form>
   </dialog>;

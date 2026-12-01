@@ -1,3 +1,4 @@
+import { format, localizeMessage, t } from "./locale";
 import { useEffect, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 
@@ -18,9 +19,9 @@ type BackupPreview = {
 };
 
 const actions: { command: DataAction; label: string; working: string }[] = [
-  { command: "export_tasks", label: "Export JSON…", working: "Exporting…" },
-  { command: "create_backup", label: "Create Backup…", working: "Creating backup…" },
-  { command: "preview_backup", label: "Preview Backup…", working: "Checking backup…" },
+  { command: "export_tasks", label: t("Export JSON…"), working: t("Exporting…") },
+  { command: "create_backup", label: t("Create Backup…"), working: t("Creating backup…") },
+  { command: "preview_backup", label: t("Preview Backup…"), working: t("Checking backup…") },
 ];
 
 type Props = {
@@ -53,18 +54,18 @@ export function DataTools({ restoreBlocked, onRestored }: Props) {
       switch (action.command) {
         case "export_tasks": {
           const count = await invoke<number | null>("export_tasks");
-          if (count !== null) setMessage(`${count} ${count === 1 ? "task" : "tasks"} exported.`);
+          if (count !== null) setMessage(format("{count} {items} exported.", { count, items: count === 1 ? "task" : "tasks" }));
           break;
         }
         case "create_backup":
-          if (await invoke<boolean>("create_backup")) setMessage("Backup saved.");
+          if (await invoke<boolean>("create_backup")) setMessage(t("Backup saved."));
           break;
         case "preview_backup":
           setPreview(await invoke<BackupPreview | null>("preview_backup"));
           break;
       }
     } catch (reason) {
-      setError(typeof reason === "string" ? reason : "Couldn’t finish the data operation. Try again.");
+      setError(typeof reason === "string" ? localizeMessage(reason) : t("Couldn’t finish the data operation. Try again."));
     } finally {
       pending.current = false;
       setWorking("");
@@ -79,10 +80,10 @@ export function DataTools({ restoreBlocked, onRestored }: Props) {
     try {
       await invoke("restore_backup", { restoreId: preview.restoreId });
       onRestored();
-      setMessage("Backup restored.");
+      setMessage(t("Backup restored."));
       previewDialog.current?.close("restored");
     } catch (reason) {
-      setRestoreError(typeof reason === "string" ? reason : "Couldn’t restore the backup. Try again.");
+      setRestoreError(typeof reason === "string" ? localizeMessage(reason) : t("Couldn’t restore the backup. Try again."));
     } finally {
       pending.current = false;
       setRestoring(false);
@@ -110,30 +111,30 @@ export function DataTools({ restoreBlocked, onRestored }: Props) {
             if (event.currentTarget.returnValue !== "restored") previewTrigger.current?.focus();
             void invoke("discard_backup_preview", { restoreId: preview.restoreId }).catch(() => {});
           }}>
-          <h2 id="backup-preview-title">Backup Preview</h2>
+          <h2 id="backup-preview-title">{t("Backup Preview")}</h2>
           <p>{preview.fileName}</p>
           <dl>
-            <dt>Areas</dt><dd>{preview.areas}</dd>
-            <dt>Projects</dt><dd>{preview.projects}</dd>
-            <dt>Headings</dt><dd>{preview.headings}</dd>
-            <dt>Inbox</dt><dd>{preview.inbox}</dd>
-            <dt>Standalone tasks</dt><dd>{preview.standalone}</dd>
-            <dt>Area tasks</dt><dd>{preview.areaTasks}</dd>
-            <dt>Project tasks</dt><dd>{preview.projectTasks}</dd>
-            <dt>Completed</dt><dd>{preview.completed}</dd>
-            <dt>Canceled</dt><dd>{preview.canceled}</dd>
-            <dt>Trash</dt><dd>{preview.trash}</dd>
+            <dt>{t("Areas")}</dt><dd>{preview.areas}</dd>
+            <dt>{t("Projects")}</dt><dd>{preview.projects}</dd>
+            <dt>{t("Headings")}</dt><dd>{preview.headings}</dd>
+            <dt>{t("Inbox")}</dt><dd>{preview.inbox}</dd>
+            <dt>{t("Standalone tasks")}</dt><dd>{preview.standalone}</dd>
+            <dt>{t("Area tasks")}</dt><dd>{preview.areaTasks}</dd>
+            <dt>{t("Project tasks")}</dt><dd>{preview.projectTasks}</dd>
+            <dt>{t("Completed")}</dt><dd>{preview.completed}</dd>
+            <dt>{t("Canceled")}</dt><dd>{preview.canceled}</dd>
+            <dt>{t("Trash")}</dt><dd>{preview.trash}</dd>
           </dl>
-          <p>Restoring replaces your areas, projects and saved tasks, including Logbook and Trash, and clears undo history.</p>
-          {restoreBlocked && <p>Close the task editor or wait for the current save to finish.</p>}
+          <p>{t("Restoring replaces your areas, projects and saved tasks, including Logbook and Trash, and clears undo history.")}</p>
+          {restoreBlocked && <p>{t("Close the task editor or wait for the current save to finish.")}</p>}
           {restoreError && <p className="error" role="alert">{restoreError}</p>}
           <div className="backup-preview-actions">
             <button className="secondary" type="button" disabled={restoring} onClick={() => previewDialog.current?.close()}>
-              Cancel
+              {t("Cancel")}
             </button>
             <button className="danger-button" type="button" aria-disabled={restoring || restoreBlocked}
               onClick={() => void restore()}>
-              {restoring ? "Restoring…" : "Restore Backup"}
+              {restoring ? t("Restoring…") : t("Restore Backup")}
             </button>
           </div>
         </dialog>

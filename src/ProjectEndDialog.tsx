@@ -1,3 +1,4 @@
+import { format, localizeMessage, t } from "./locale";
 import { useEffect, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 
@@ -30,7 +31,7 @@ export function ProjectEndDialog<T, S, H>({ target, selection, onClose, onFinish
     void invoke<Impact>("preview_project_end", { id: target.id }).then((result) => {
       if (active) setImpact(result);
     }).catch(() => {
-      if (active) setError("Couldn’t check the project. Try again.");
+      if (active) setError(t("Couldn’t check the project. Try again."));
     });
     return () => { active = false; };
   }, [target.id, loadAttempt]);
@@ -46,12 +47,12 @@ export function ProjectEndDialog<T, S, H>({ target, selection, onClose, onFinish
       });
       if (value.status === "changed") {
         setImpact(value.impact);
-        setError("The pending tasks changed. Review the updated list before confirming.");
+        setError(t("The pending tasks changed. Review the updated list before confirming."));
       } else {
         onFinished(value.projection, history);
       }
     } catch (reason) {
-      setError(typeof reason === "string" ? reason : "Couldn’t update the project. Try again.");
+      setError(typeof reason === "string" ? localizeMessage(reason) : t("Couldn’t update the project. Try again."));
     } finally {
       pending.current = false;
       setBusy(false);
@@ -59,31 +60,31 @@ export function ProjectEndDialog<T, S, H>({ target, selection, onClose, onFinish
   }
 
   const completing = target.action === "complete";
-  const verb = completing ? "Complete" : "Cancel";
+  const verb = completing ? t("Complete") : t("Cancel");
   const count = impact?.tasks.length ?? 0;
   return (
     <dialog className="archive-dialog" ref={dialog} aria-labelledby="project-end-title" onCancel={(event) => {
       event.preventDefault();
       if (!pending.current) onClose();
     }}>
-      <h2 id="project-end-title">{verb} {impact?.title ?? target.title}?</h2>
-      {!impact && !error && <p role="status">Checking pending tasks…</p>}
+      <h2 id="project-end-title">{format("{action} {name}?", { action: verb, name: impact?.title ?? target.title })}</h2>
+      {!impact && !error && <p role="status">{t("Checking pending tasks…")}</p>}
       {impact && (
         count > 0 ? <>
-          <p>{verb} this project and {count} pending {count === 1 ? "task" : "tasks"}.</p>
-          <ul className="archive-project-names" aria-label="Pending tasks">
+          <p>{format("{action} this project and {count} pending {items}.", { action: verb, count, items: count === 1 ? "task" : "tasks" })}</p>
+          <ul className="archive-project-names" aria-label={t("Pending tasks")}>
             {impact.tasks.map(({ id, title }) => <li key={id}>{title}</li>)}
           </ul>
-        </> : <p>This project has no pending tasks.</p>
+        </> : <p>{t("This project has no pending tasks.")}</p>
       )}
       {error && <p className="error" role="alert">{error}</p>}
       <div className="edit-actions">
-        <button className="secondary" type="button" autoFocus disabled={busy} onClick={onClose}>Keep open</button>
+        <button className="secondary" type="button" autoFocus disabled={busy} onClick={onClose}>{t("Keep open")}</button>
         {!impact && error ? (
-          <button type="button" onClick={() => { setError(""); setLoadAttempt((attempt) => attempt + 1); }}>Try again</button>
+          <button type="button" onClick={() => { setError(""); setLoadAttempt((attempt) => attempt + 1); }}>{t("Try again")}</button>
         ) : (
           <button className={completing ? undefined : "danger-button"} type="button" aria-disabled={busy || !impact}
-            onClick={() => void confirm()}>{busy ? "Saving…" : `${verb} project`}</button>
+            onClick={() => void confirm()}>{busy ? t("Saving…") : format("{action} project", { action: verb })}</button>
         )}
       </div>
     </dialog>

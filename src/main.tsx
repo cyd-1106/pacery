@@ -2,10 +2,15 @@ import React from "react";
 import ReactDOM from "react-dom/client";
 import { isTauri } from "@tauri-apps/api/core";
 import { getCurrentWindow } from "@tauri-apps/api/window";
+import { initializeAppearance } from "./appearance";
+import { language } from "./locale";
 import App from "./App";
 import QuickEntry from "./QuickEntry";
 
 const Root = isTauri() && getCurrentWindow().label === "quick-entry" ? QuickEntry : App;
+
+document.documentElement.lang = language;
+initializeAppearance();
 
 ReactDOM.createRoot(document.getElementById("root") as HTMLElement).render(
   <React.StrictMode>

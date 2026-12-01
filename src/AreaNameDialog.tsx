@@ -1,3 +1,4 @@
+import { localizeMessage, t } from "./locale";
 import { useEffect, useRef, useState } from "react";
 import type { FormEvent } from "react";
 import { invoke } from "@tauri-apps/api/core";
@@ -12,7 +13,7 @@ type Props = {
 
 export function AreaNameDialog({ area, onClose, onSaved }: Props) {
   return <NameDialog controlId="area-name" name={area?.name ?? ""} existingId={area?.id}
-    title={area ? "Rename Area" : "New Area"} label="Name" submitLabel={area ? "Save name" : "Create Area"}
+    title={area ? t("Rename Area") : t("New Area")} label="Name" submitLabel={area ? t("Save name") : t("Create Area")}
     onClose={onClose} onSave={async (id, name) => {
       const areas = area
         ? await invoke<Area[]>("rename_area", { id, name })
@@ -58,7 +59,7 @@ export function NameDialog({ controlId, name: initialName, existingId, title, la
     try {
       await onSave(existingId ?? request.id, value);
     } catch (reason) {
-      setError(typeof reason === "string" ? reason : "Couldn’t save the name. Try again.");
+      setError(typeof reason === "string" ? localizeMessage(reason) : t("Couldn’t save the name. Try again."));
       input.current?.focus();
     } finally {
       busy.current = false;
@@ -87,7 +88,7 @@ export function NameDialog({ controlId, name: initialName, existingId, title, la
           }} />
         {error && <p className="error" role="alert">{error}</p>}
         <div className="edit-actions">
-          <button className="secondary" type="button" disabled={saving} onClick={onClose}>Cancel</button>
+          <button className="secondary" type="button" disabled={saving} onClick={onClose}>{t("Cancel")}</button>
           <button type="submit" disabled={saving || !name.trim()}>{submitLabel}</button>
         </div>
       </form>

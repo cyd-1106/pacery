@@ -1,3 +1,4 @@
+import { format, localizeMessage, t } from "./locale";
 import { useEffect, useRef, useState } from "react";
 import type { FormEvent } from "react";
 
@@ -57,7 +58,7 @@ export function TagDialog({ mode, catalog, tasks, projects, selectedProjects, on
         createId.current = null;
       }
     } catch (reason) {
-      setError(typeof reason === "string" ? reason : "Couldn’t save the tag changes. Try again.");
+      setError(typeof reason === "string" ? localizeMessage(reason) : t("Couldn’t save the tag changes. Try again."));
     } finally {
       pending.current = false;
       setWorking(false);
@@ -75,9 +76,9 @@ export function TagDialog({ mode, catalog, tasks, projects, selectedProjects, on
     event.preventDefault();
     if (!pending.current) onClose();
   }}>
-    <h2 id="tag-dialog-title">{mode === "manage" ? "Manage Tags" : "Apply or remove tags"}</h2>
+    <h2 id="tag-dialog-title">{mode === "manage" ? t("Manage Tags") : t("Apply or remove tags")}</h2>
     <fieldset disabled={working} className="tag-fields">
-      <label>Tag
+      <label>{t("Tag")}
         <select autoFocus value={tagId} onChange={(event) => {
           setId(event.target.value);
           setName(catalog.tags.find(({ id }) => id === event.target.value)?.name ?? "");
@@ -85,14 +86,14 @@ export function TagDialog({ mode, catalog, tasks, projects, selectedProjects, on
           setConfirmDelete(false);
           setError("");
         }}>
-          {mode === "manage" && <option value="">New tag</option>}
-          {mode === "assign" && !tag && <option value="">No tags available</option>}
+          {mode === "manage" && <option value="">{t("New tag")}</option>}
+          {mode === "assign" && !tag && <option value="">{t("No tags available")}</option>}
           {catalog.tags.map((tag) => <option key={tag.id} value={tag.id}>{tag.name}</option>)}
         </select>
       </label>
       {mode === "manage" ? <>
         <form onSubmit={save}>
-          <label>Name
+          <label>{t("Name")}
             <input value={name} required onChange={(event) => setName(event.target.value)}
               onCompositionStart={() => setIsComposing(true)} onCompositionEnd={() => setIsComposing(false)}
               onKeyDown={(event) => {
@@ -100,27 +101,27 @@ export function TagDialog({ mode, catalog, tasks, projects, selectedProjects, on
               }} />
           </label>
           <div className="edit-actions">
-            <button type="submit" disabled={!name.trim() || name === tag?.name}>{tag ? "Save name" : "Create tag"}</button>
+            <button type="submit" disabled={!name.trim() || name === tag?.name}>{tag ? t("Save name") : t("Create tag")}</button>
             {tag && !confirmDelete && <button type="button" className="secondary" onClick={() => {
               setConfirmDelete(true);
               requestAnimationFrame(() => dialog.current?.querySelector<HTMLButtonElement>("[data-delete-tag]")?.focus());
-            }}>Delete tag…</button>}
+            }}>{t("Delete tag…")}</button>}
           </div>
         </form>
         {tag && confirmDelete && <div className="tag-delete">
-          <p>Remove “{tag.name}” from every task and project?</p>
+          <p>{format("Remove “{name}” from every task and project?", { name: tag.name })}</p>
           <div className="edit-actions">
-            <button type="button" data-delete-tag className="danger-button" onClick={() => void edit({ action: "delete", id: tag.id })}>Delete tag</button>
+            <button type="button" data-delete-tag className="danger-button" onClick={() => void edit({ action: "delete", id: tag.id })}>{t("Delete tag")}</button>
             <button type="button" className="secondary" onClick={() => {
               setConfirmDelete(false);
               dialog.current?.querySelector("select")?.focus();
-            }}>Keep tag</button>
+            }}>{t("Keep tag")}</button>
           </div>
         </div>}
       </> : <>
-        {!!tasks.length && <p>{tasks.length} selected {tasks.length === 1 ? "task" : "tasks"}</p>}
+        {!!tasks.length && <p>{format("{count} selected {items}", { count: tasks.length, items: tasks.length === 1 ? "task" : "tasks" })}</p>}
         {!!projects.length && <details open={tasks.length === 0 || undefined}>
-          <summary>Projects{projectIds.length ? ` (${projectIds.length} selected)` : ""}</summary>
+          <summary>{t("Projects")}{projectIds.length ? format(" ({count} selected)", { count: projectIds.length }) : ""}</summary>
           <ul className="tag-options">
             {projects.map((item) => <li key={item.id}><label>
               <input type="checkbox" checked={projectIds.includes(item.id)} onChange={(event) =>
@@ -129,16 +130,16 @@ export function TagDialog({ mode, catalog, tasks, projects, selectedProjects, on
             </label></li>)}
           </ul>
         </details>}
-        {tag && <p role="status">{count} of {targets.length} selected items tagged “{tag.name}”.</p>}
+        {tag && <p role="status">{format("{count} of {total} selected items tagged “{name}”.", { count, total: targets.length, name: tag.name })}</p>}
         <div className="edit-actions">
           <button type="button" disabled={!tag || count === targets.length}
-            onClick={() => void edit({ action: "assign", id: tagId, targets, present: true })}>Apply tag</button>
+            onClick={() => void edit({ action: "assign", id: tagId, targets, present: true })}>{t("Apply tag")}</button>
           <button className="secondary" type="button" disabled={!tag || !count}
-            onClick={() => void edit({ action: "assign", id: tagId, targets, present: false })}>Remove tag</button>
+            onClick={() => void edit({ action: "assign", id: tagId, targets, present: false })}>{t("Remove tag")}</button>
         </div>
       </>}
     </fieldset>
     {error && <p className="error" role="alert">{error}</p>}
-    <button className="secondary" type="button" disabled={working} onClick={onClose}>Done</button>
+    <button className="secondary" type="button" disabled={working} onClick={onClose}>{t("Done")}</button>
   </dialog>;
 }

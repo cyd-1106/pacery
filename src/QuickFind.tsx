@@ -1,3 +1,4 @@
+import { localizeMessage, t } from "./locale";
 import { useEffect, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 
@@ -13,6 +14,23 @@ export type SearchHit = {
 };
 
 const keyOf = (hit: SearchHit) => `${hit.kind}-${hit.id}`;
+const viewPath = { inbox: "Inbox", anytime: "Anytime", someday: "Someday", upcoming: "Upcoming" } as const;
+
+function resultPath(hit: SearchHit) {
+  if (hit.destination === "logbook" && hit.path?.startsWith("Logbook")) {
+    return t("Logbook") + hit.path.slice("Logbook".length);
+  }
+  for (const [destination, label] of Object.entries(viewPath)) {
+    if (hit.destination === destination && hit.path === label) return t(label);
+  }
+  return hit.path;
+}
+
+function resultSummary(summary: string) {
+  const separator = summary.indexOf(" · ");
+  return separator < 0 ? summary : localizeMessage(summary.slice(0, separator)) + summary.slice(separator);
+}
+
 const normalize = (value: string) => value.normalize("NFKC").toLowerCase();
 
 export function QuickFind({ views, recentViews, today, onOpen, onCancel }: {
@@ -78,11 +96,11 @@ export function QuickFind({ views, recentViews, today, onOpen, onCancel }: {
     event.preventDefault();
     cancel();
   }}>
-    <h2 id="quick-find-title">Quick Find</h2>
-    <label className="sr-only" htmlFor="find-query">Search Pacery</label>
+    <h2 id="quick-find-title">{t("Quick Find")}</h2>
+    <label className="sr-only" htmlFor="find-query">{t("Search Pacery")}</label>
     <input id="find-query" ref={input} role="combobox" aria-autocomplete="list" aria-controls="find-results"
       aria-expanded={true} aria-activedescendant={current ? `find-${keyOf(current)}` : undefined}
-      value={query} placeholder="Search Pacery" autoComplete="off" onChange={(event) => {
+      value={query} placeholder={t("Search Pacery")} autoComplete="off" onChange={(event) => {
         setResponse(null);
         setQuery(event.target.value);
         setSelected(0);
@@ -108,23 +126,23 @@ export function QuickFind({ views, recentViews, today, onOpen, onCancel }: {
       setAll(event.target.checked);
       setSelected(0);
       input.current?.focus();
-    }} /> Include Notes, Checklist, and Logbook</label>
-    <ul className="view-results" id="find-results" role="listbox" aria-label="Search results" aria-busy={loading}>
+    }} /> {t("Include Notes, Checklist, and Logbook")}</label>
+    <ul className="view-results" id="find-results" role="listbox" aria-label={t("Search results")} aria-busy={loading}>
       {hits.map((hit) => <li key={keyOf(hit)} role="presentation">
         <button id={`find-${keyOf(hit)}`} type="button" role="option" aria-selected={hit === current} tabIndex={-1}
           onClick={() => choose(hit)}>
-          <strong>{hit.title}</strong><span>{hit.path ? `${hit.kind} · ${hit.path}` : hit.kind}</span>
-          {hit.summary && <span>{hit.summary}</span>}
+          <strong>{hit.title}</strong><span>{hit.path ? `${localizeMessage(hit.kind)} · ${resultPath(hit)}` : localizeMessage(hit.kind)}</span>
+          {hit.summary && <span>{resultSummary(hit.summary)}</span>}
         </button>
       </li>)}
     </ul>
-    {loading && <p role="status">Searching…</p>}
-    {!loading && !failed && !hits.length && <p role="status">No matching results.</p>}
-    {failed && <p role="alert">Search couldn’t finish. <button className="secondary" type="button" onClick={() => {
+    {loading && <p role="status">{t("Searching…")}</p>}
+    {!loading && !failed && !hits.length && <p role="status">{t("No matching results.")}</p>}
+    {failed && <p role="alert">{t("Search couldn’t finish.")} <button className="secondary" type="button" onClick={() => {
       setResponse(null);
       setRetry((count) => count + 1);
       input.current?.focus();
-    }}>Try again</button></p>}
-    <button className="secondary" type="button" onClick={cancel}>Cancel</button>
+    }}>{t("Try again")}</button></p>}
+    <button className="secondary" type="button" onClick={cancel}>{t("Cancel")}</button>
   </dialog>;
 }
