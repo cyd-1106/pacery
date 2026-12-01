@@ -1,0 +1,20 @@
+.data-tools > h3 {
+  margin: 8px 10px 2px;
+  color: var(--sidebar-muted);
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.backup-preview {
+  max-height: min(84dvh, 660px);
+  overflow: auto;
+}
+
+.backup-source {
+  display: grid;
+  gap: 4px;
+}
+
+.backup-source strong { color: var(--ink); }
+.backup-preview summary { cursor: pointer; }
+.backup-preview-actions { margin-block-start: 12px; }

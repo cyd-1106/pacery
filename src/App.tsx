@@ -83,6 +83,8 @@ type BusinessHistory = { revision: number; canUndo: boolean; canRedo: boolean };
 type TaskWrite<T> = { value: T; history: BusinessHistory };
 type TaskWriteWithProjects<T> = TaskWrite<T> & { projects: Project[] };
 type SelectionContext = { view: View; ids: string[]; anchor: string | null; active: string | null };
+type TrashOrigin = { id: string; area: string | null; project: string | null; heading: string | null; available: boolean };
+type Outcome = { message: string; visible: boolean; undo: boolean };
 type ProjectLog = { id: string; title: string; status: "completed" | "canceled"; endedAt: string; canReopen: boolean };
 type TaskProjection = {
   inbox: Task[]; standaloneTasks: Task[]; areaTasks: Task[]; projectTasks: Task[]; archive: Task[] | null;
@@ -259,6 +261,7 @@ function App() {
   const [containerArchiveError, setContainerArchiveError] = useState("");
   const [restoringContainer, setRestoringContainer] = useState<string | null>(null);
   const [history, setHistory] = useState<Task[]>([]);
+  const [trashOrigins, setTrashOrigins] = useState(new Map<string, TrashOrigin>());
   const [historyStatus, setHistoryStatus] = useState<LoadStatus>("loading");
   const [historyFilter, setHistoryFilter] = useState<HistoryFilter>("completed");
   const [lifecycleBusy, setLifecycleBusy] = useState(false);
@@ -273,7 +276,13 @@ function App() {
   const captureFocusRequested = useRef(false);
   const [saving, setSaving] = useState(false);
   const [saveError, setSaveError] = useState<"write" | "destination" | null>(null);
-  const [announcement, setAnnouncement] = useState("");
+  const [outcome, setOutcome] = useState<Outcome>({ message: "", visible: false, undo: false });
+  function setAnnouncement(message: string) {
+    setOutcome({ message, visible: false, undo: false });
+  }
+  function showOutcome(message: string, undo = true) {
+    setOutcome({ message, visible: true, undo });
+  }
   const [editDraft, setEditDraft] = useState<Task | null>(null);
   const [readingTask, setReadingTask] = useState<{ task: Task; section?: TaskContentSection } | null>(null);
   const readingTrigger = useRef<HTMLElement | null>(null);
@@ -727,13 +736,24 @@ function App() {
     const read = ++historyRead.current;
     setHistoryStatus("loading");
     try {
-      const result = target === "logbook"
-        ? await invoke<{ tasks: Task[]; projects: ProjectLog[] }>("list_logbook")
-        : { tasks: await invoke<Task[]>("list_trash"), projects: [] };
-      if (historyRead.current === read) {
-        setHistory(result.tasks);
-        setProjectHistory(result.projects);
-        setHistoryStatus("ready");
+      if (target === "logbook") {
+        const result = await invoke<{ tasks: Task[]; projects: ProjectLog[] }>("list_logbook");
+        if (historyRead.current === read) {
+          setHistory(result.tasks);
+          setProjectHistory(result.projects);
+          setHistoryStatus("ready");
+        }
+      } else {
+        const [tasks, origins] = await Promise.all([
+          invoke<Task[]>("list_trash"),
+          invoke<TrashOrigin[]>("list_trash_origins").catch(() => []),
+        ]);
+        if (historyRead.current === read) {
+          setHistory(tasks);
+          setProjectHistory([]);
+          setTrashOrigins(new Map(origins.map((origin) => [origin.id, origin])));
+          setHistoryStatus("ready");
+        }
       }
     } catch {
       if (historyRead.current === read) setHistoryStatus("error");
@@ -823,6 +843,17 @@ function App() {
   function activeDestination(task: Task) {
     return projects.find(({ id }) => id === task.projectId)?.title
       ?? areas.find(({ id }) => id === task.areaId)?.name ?? (task.standalone ? t("Standalone tasks") : t("Inbox"));
+  }
+
+  function trashLocation(task: Task) {
+    const origin = trashOrigins.get(task.id);
+    const path = origin ? [origin.area, origin.project, origin.heading].filter(Boolean).join(" / ") : "";
+    const original = path || taskPath(task);
+    const unavailable = task.status === "pending" && (origin ? !origin.available :
+      Boolean((task.projectId && !projects.some(({ id }) => id === task.projectId))
+        || (task.areaId && !areas.some(({ id }) => id === task.areaId))));
+    const destination = task.status !== "pending" ? t("Logbook") : unavailable ? t("Inbox") : original;
+    return { original, destination, unavailable };
   }
 
   function taskPaused(task: Task, availableProjects = projects) {
@@ -979,7 +1010,9 @@ function App() {
       });
       updateBusinessHistory(result.history);
       updateTaskSchedules(result.value);
-      setAnnouncement(t("Start dates saved."));
+      showOutcome(dates.startDate
+        ? format("{count} tasks now start {date}.", { count: batch.length, date: formatDay(dates.startDate) })
+        : format("Start dates cleared for {count} tasks.", { count: batch.length }));
       return { status: "saved" };
     }
     const result = await invoke<TaskWrite<ScheduleResult>>("set_schedule", {
@@ -993,7 +1026,16 @@ function App() {
     } else {
       setProjects((items) => items.map((item) => item.id === target.id ? { ...item, ...saved } : item));
     }
-    if (result.value.status === "saved") setAnnouncement(t("Schedule saved."));
+    if (result.value.status === "saved") {
+      const parts = [];
+      if (expected.startDate !== saved.startDate || expected.tonightDate !== saved.tonightDate) {
+        parts.push(saved.tonightDate === today ? t("Tonight") : saved.startDate
+          ? format("Start {date}", { date: formatDay(saved.startDate) }) : t("Start date cleared"));
+      }
+      if (expected.deadline !== saved.deadline) parts.push(saved.deadline
+        ? format("Due {date}", { date: formatDay(saved.deadline) }) : t("Deadline cleared"));
+      if (parts.length) showOutcome(format("Schedule for {name} · {dates}", { name: target.title, dates: parts.join(" · ") }));
+    }
     return result.value;
   }
 
@@ -1025,7 +1067,10 @@ function App() {
       updateBusinessHistory(result.history);
       const removed = new Set(result.value.filter((item) => !matchesActiveView(item)).map(({ id }) => id));
       if (removed.size > 0) setSelection((current) => selectionAfterRemoval(current, visibleIds, removed));
-      setAnnouncement(paused ? t("Tasks paused.") : t("Tasks resumed."));
+      showOutcome(paused ? format("{count} paused · Available in Someday", { count: result.value.length })
+        : format("{count} resumed · {locations}", {
+          count: result.value.length, locations: [...new Set(result.value.map(taskPath))].join(" · "),
+        }));
       closeTaskPause();
     } catch (reason) {
       const message = typeof reason === "string" ? localizeMessage(reason) : t("Couldn’t update availability. Try again.");
@@ -1718,8 +1763,8 @@ function App() {
       const next = selectionAfterReplay(selection, visibleIds, ordered.map(({ id }) => id), sources.map(({ id }) => id), null);
       setSelection(next);
       const subject = value.moved === 1 ? t("Task") : format("{count} tasks", { count: value.moved });
-      setAnnouncement(value.moved ? format("{subject} moved to {name}.", { subject, name: option.label })
-        : placement ? t("Tasks are already in that position.") : t("Tasks are already at that destination."));
+      showOutcome(value.moved ? format("{subject} moved to {name}.", { subject, name: option.label })
+        : placement ? t("Tasks are already in that position.") : t("Tasks are already at that destination."), Boolean(value.moved));
       requestAnimationFrame(() => {
         const control = next.active ? document.getElementById(`edit-${next.active}`) : null;
         (control ?? input.current)?.focus();
@@ -1870,20 +1915,20 @@ function App() {
       }
       const subject = updated.length === 1 ? t("Task") : format("{count} tasks", { count: updated.length });
       const messages = {
-        complete: format("{subject} completed.", { subject }),
-        cancel: format("{subject} canceled.", { subject }),
+        complete: format("{subject} completed and moved to Logbook.", { subject }),
+        cancel: format("{subject} canceled and moved to Logbook.", { subject }),
         trash: format("{subject} moved to Trash.", { subject }),
       };
       if (restoring) {
         const counts = new Map<string, number>();
         for (const task of updated) {
-          const destination = task.status === "pending" ? activeDestination(task) : t("Logbook");
+          const destination = task.status === "pending" ? taskPath(task) : t("Logbook");
           counts.set(destination, (counts.get(destination) ?? 0) + 1);
         }
-        setAnnouncement(counts.size === 1 ? format("{subject} restored to {name}.", { subject, name: counts.keys().next().value ?? "" })
+        showOutcome(counts.size === 1 ? format("{subject} restored to {name}.", { subject, name: counts.keys().next().value ?? "" })
           : format("Restored {items}.", { items: Array.from(counts, ([name, count]) => format("{count} to {name}", { count, name })).join(", ") }));
       } else {
-        setAnnouncement(messages[action]);
+        showOutcome(messages[action]);
       }
       focusAfterRemoval(removed, trigger !== undefined);
     } catch {
@@ -1928,7 +1973,7 @@ function App() {
       setHistory((current) => current.filter(({ id }) => !removed.has(id)));
       purgeDialog.current?.close();
       setPurgeTargets(null);
-      setAnnouncement(purgeTargets.length === 1 ? t("Task permanently deleted.") : format("{count} tasks permanently deleted.", { count: purgeTargets.length }));
+      showOutcome(purgeTargets.length === 1 ? t("Task permanently deleted.") : format("{count} tasks permanently deleted.", { count: purgeTargets.length }), false);
       if (selection.ids.size) focusAfterRemoval(removed);
       else requestAnimationFrame(() => document.getElementById("trash")?.focus());
     } catch {
@@ -2002,9 +2047,9 @@ function App() {
       setCaptureDraft(null);
       setChangingCaptureTarget(false);
       const matchesTarget = destinationKey(taskDestination(task)) === destinationKey(destination) && task.startDate === day;
-      setAnnouncement(task.status === "pending" && !task.trashedAt
+      showOutcome(task.status === "pending" && !task.trashedAt
         ? format("Task added to {name}.", { name: matchesTarget ? savedDestination : activeDestination(task) })
-        : t("Task already saved."));
+        : t("Task already saved."), task.status === "pending" && !task.trashedAt);
     } catch (reason) {
       setSaveError(reason === "This capture destination is unavailable." ? "destination" : "write");
     } finally {
@@ -2444,7 +2489,6 @@ function App() {
           </header>
           {searchReturn && <button className="secondary search-return" type="button" aria-keyshortcuts="Alt+ArrowLeft"
             onClick={() => void returnToSearchOrigin()}>{t("Back to search origin")}</button>}
-          <div className="sr-only" role="status">{announcement}</div>
           {tagError && <p role="alert">{t("Tags couldn’t load.")} <button type="button" className="secondary"
             onClick={() => void refreshTags()}>{t("Retry tags")}</button></p>}
           {tagDialog && <TagDialog mode={tagDialog.mode} catalog={tagCatalog} tasks={tagDialog.tasks}
@@ -2670,7 +2714,6 @@ function App() {
             {containerArchiveStatus === "ready" && archived && <ContainerArchiveList containers={archived}
               restoring={restoringContainer} onRestore={(target) => void restoreContainer(target)} />}
           </>}
-          {lifecycleError && <p className="error" role="alert">{lifecycleError}</p>}
           {archiveView && historyStatus === "loading" && <p role="status">{format("Opening {name}…", { name: pageTitle })}</p>}
           {archiveView && historyStatus === "error" && (
             <div role="alert">
@@ -2729,17 +2772,22 @@ function App() {
                     onClick={(event) => confirmPurge(history, closeActionDisclosure(event.currentTarget))}>{t("Empty Trash")}</button>
                 </ActionDisclosure>
                 <ul className="task-list" aria-label={t("Trashed tasks")}>
-                  {history.map((task) => (
-                    <li className="history-row" key={task.id} data-selected={selection.ids.has(task.id)} onContextMenu={(event) => rowContextMenu(event, task)}>
+                  {history.map((task) => {
+                    const location = trashLocation(task);
+                    return <li className="history-row" key={task.id} data-selected={selection.ids.has(task.id)} onContextMenu={(event) => rowContextMenu(event, task)}>
                       <div>
                         <button className="task-title" type="button" {...selectionControl(task)} id={`log-task-${task.id}`}>{task.title}</button>
-                        <span className="task-status">{task.status !== "pending" &&
-                          <>{task.status === "completed" ? t("Completed") : t("Canceled")} · </>}{format("Restores to {name}", {
-                          name: task.status === "pending" ? activeDestination(task) : t("Logbook"),
-                        })}</span>
+                        <div className="task-status">
+                          {task.status !== "pending" && <>{task.status === "completed" ? t("Completed") : t("Canceled")} · </>}
+                          {format("Originally in {name}", { name: location.original })}
+                        </div>
+                        <div className="task-status">
+                          {format("Restores to {name}", { name: location.destination })}
+                          {location.unavailable && <> · {t("Original location is unavailable")}</>}
+                        </div>
                       </div>
-                    </li>
-                  ))}
+                    </li>;
+                  })}
                 </ul>
               </>
             )
@@ -2999,6 +3047,14 @@ function App() {
           )}
         </div>
       </main>
+      <div className="workspace-footer">
+      <div className={outcome.visible ? "operation-feedback" : "sr-only"}>
+        <span role="status">{outcome.message}</span>
+        {outcome.visible && outcome.undo && historyAvailable && businessHistory.canUndo &&
+          <button className="secondary" type="button" disabled={taskWriteBusy}
+            onClick={() => void replayHistory("undo")}>{t("Undo")}</button>}
+      </div>
+      {lifecycleError && <p className="error operation-feedback" role="alert">{lifecycleError}</p>}
       {showSelectionDock && (
         <div className="selection-dock">
           <div className="selection-actions" role="group" aria-label={t(showSelectedProject ? "Selected project actions" : "Selected task actions")}>
@@ -3010,6 +3066,7 @@ function App() {
           </div>
         </div>
       )}
+      </div>
       </div>
       {selectionMenuOpen && showSelectionDock && <dialog className="selection-menu" ref={selectionMenu}
         aria-labelledby="selection-menu-title" onCancel={(event) => { event.preventDefault(); closeSelectionMenu(); }}>

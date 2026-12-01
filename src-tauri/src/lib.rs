@@ -122,6 +122,7 @@ pub fn run() {
             inbox::change_tasks,
             inbox::list_task_history,
             inbox::list_trash,
+            inbox::list_trash_origins,
             inbox::purge_trashed_tasks,
             inbox::task_history_state,
             inbox::replay_task_history

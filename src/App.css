@@ -463,6 +463,18 @@ button:disabled {
   font-size: 13px;
 }
 
+.operation-feedback {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 2px 8px;
+  max-width: 780px;
+  margin: 0 auto;
+  padding: 4px clamp(10px, 3vw, 24px);
+  overflow-wrap: anywhere;
+  font-size: 13px;
+}
+.operation-feedback button { min-height: 28px; padding: 3px 7px; text-decoration: underline; }
 .selection-dock { padding: 0 clamp(20px, 5vw, 64px) 10px; }
 .selection-menu { max-block-size: min(70dvh, 470px); overflow: auto; }
 .selection-menu-actions { display: flex; flex-wrap: wrap; gap: 6px; margin-block: 12px; }

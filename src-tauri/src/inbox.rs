@@ -1427,6 +1427,47 @@ pub(crate) async fn list_trash(store: State<'_, InboxStore>) -> Result<Vec<Task>
     with_store(store, |store| read_trash(&store.connection)).await
 }
 
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct TrashOrigin {
+    id: String,
+    area: Option<String>,
+    project: Option<String>,
+    heading: Option<String>,
+    available: bool,
+}
+
+#[tauri::command]
+pub(crate) async fn list_trash_origins(
+    store: State<'_, InboxStore>,
+) -> Result<Vec<TrashOrigin>, String> {
+    with_connection(store, |connection| {
+        let mut statement = connection.prepare(
+            "SELECT t.id, a.name, p.title, h.title, CASE
+                WHEN t.project_id IS NOT NULL THEN EXISTS (SELECT 1 FROM active_projects WHERE id = t.project_id)
+                WHEN t.area_id IS NOT NULL THEN a.id IS NOT NULL AND a.archived_at IS NULL
+                ELSE 1 END
+             FROM tasks t LEFT JOIN projects p ON p.id = t.project_id
+             LEFT JOIN areas a ON a.id = coalesce(t.area_id, p.area_id)
+             LEFT JOIN headings h ON h.id = t.heading_id
+             WHERE t.trashed_at IS NOT NULL",
+        )?;
+        statement
+            .query_map([], |row| {
+                Ok(TrashOrigin {
+                    id: row.get(0)?,
+                    area: row.get(1)?,
+                    project: row.get(2)?,
+                    heading: row.get(3)?,
+                    available: row.get(4)?,
+                })
+            })?
+            .collect()
+    })
+    .await
+    .map_err(|_| "Couldn’t load the original locations.".into())
+}
+
 fn apply_purge(store: &mut Store, targets: &[PurgeTarget]) -> rusqlite::Result<()> {
     let removed = purge(&mut store.connection, targets)?;
     store.history.forget_purged(removed);
