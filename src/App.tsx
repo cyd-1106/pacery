@@ -24,7 +24,8 @@ import { emptySelection, selectRow, selectionAfterRemoval, selectionAfterReplay 
 import { dayOffset, formatDay } from "./calendar";
 import { TagDialog, tagTargetKey } from "./Tags";
 import type { TagCatalog, TagEdit, TagTarget } from "./Tags";
-import { ViewMenu } from "./ViewMenu";
+import { QuickFind } from "./QuickFind";
+import type { SearchHit } from "./QuickFind";
 import { applyDayOrder, byDeadline, historyByDay, isAnytime, startsTomorrow, stepSelection, todaySection, upcomingNodes } from "./dateViews";
 import type { TodaySection, UpcomingNode } from "./dateViews";
 import { useLocalCalendar } from "./useLocalCalendar";
@@ -163,6 +164,8 @@ function App() {
   const tagRead = useRef(0);
   const [viewMenuOpen, setViewMenuOpen] = useState(false);
   const viewMenuTrigger = useRef<HTMLElement | null>(null);
+  const [recentViews, setRecentViews] = useState<string[]>([]);
+  const [findFocus, setFindFocus] = useState<{ view: View; id: string } | null>(null);
   const [upcomingDay, setUpcomingDay] = useState<string | null>(null);
   const [jumpDate, setJumpDate] = useState<string | null>(null);
   const [groupToday, setGroupToday] = useState(false);
@@ -310,6 +313,7 @@ function App() {
 
   useEffect(() => {
     localStorage.setItem(lastViewKey, view);
+    if (isBuiltIn(view)) setRecentViews((current) => [view, ...current.filter((id) => id !== view)].slice(0, 5));
   }, [view]);
 
   useEffect(() => {
@@ -569,11 +573,12 @@ function App() {
     }
   }
 
-  async function navigateTo(next: View) {
-    if (view === next || lifecycleNow.current || editingNow.current || checklistNow.current
+  async function navigateTo(next: View, focusArchiveHeading = true) {
+    if (view === next) return true;
+    if (lifecycleNow.current || editingNow.current || checklistNow.current
         || savingNow.current || areaMovePending.current || projectWritePending.current || headingWritePending.current
-        || containerRestorePending.current) return;
-    if (editDraft && !await saveEdit(undefined, false)) return;
+        || containerRestorePending.current) return false;
+    if (editDraft && !await saveEdit(undefined, false)) return false;
     setLifecycleError("");
     setAreaError("");
     setProjectError("");
@@ -583,14 +588,15 @@ function App() {
     setView(next);
     if (next === "logbook" || next === "trash") {
       void loadArchive(next);
-      requestAnimationFrame(() => document.getElementById(next)?.focus());
+      if (focusArchiveHeading) requestAnimationFrame(() => document.getElementById(next)?.focus());
     } else {
       historyRead.current++;
       if (next === "archive") {
         void loadContainerArchive();
-        requestAnimationFrame(() => document.getElementById(next)?.focus());
+        if (focusArchiveHeading) requestAnimationFrame(() => document.getElementById(next)?.focus());
       }
     }
+    return true;
   }
 
   function navigate(event: MouseEvent<HTMLAnchorElement>, next: View) {
@@ -1269,9 +1275,45 @@ function App() {
     requestAnimationFrame(() => viewMenuTrigger.current?.focus());
   }
 
+  async function openFindResult(hit: SearchHit) {
+    setViewMenuOpen(false);
+    if (hit.kind === "Tag") {
+      setSelection(emptySelection);
+      setTagFilters([hit.id]);
+      const target = activeView ? view : "anytime";
+      if (await navigateTo(target)) setFindFocus({ view: target, id: "active-tag-filter" });
+      else closeViewMenu();
+      return;
+    }
+    const target = hit.destination as View;
+    if (target === view && hit.focusId && editDraft && !await saveEdit(undefined, false)) {
+      document.getElementById("edit-title")?.focus();
+      return;
+    }
+    if (!await navigateTo(target, false)) {
+      if (!editDraft) closeViewMenu();
+      return;
+    }
+    if (target === "logbook" && hit.focusId) setHistoryFilter("all");
+    if (hit.focusId) setTagFilters([]);
+    setFindFocus({ view: target, id: hit.focusId ?? target });
+  }
+
+  useEffect(() => {
+    if (!findFocus || findFocus.view !== view) return;
+    const target = document.getElementById(findFocus.id);
+    if (target) {
+      target.focus();
+      setFindFocus(null);
+    } else if (activeView ? status === "error" || headingStatus === "error" : historyStatus === "error") {
+      document.getElementById(view)?.focus();
+      setFindFocus(null);
+    }
+  }, [findFocus, view, activeView, status, headingStatus, historyStatus, tasks, history, projectHistory, activeTagFilters.length]);
+
   function workspaceKeys(event: KeyboardEvent<HTMLDivElement>) {
     if (!event.defaultPrevented && (event.metaKey || event.ctrlKey) && event.shiftKey && !event.altKey
-        && !event.nativeEvent.isComposing && !event.repeat && event.key.toLowerCase() === "f"
+        && !event.nativeEvent.isComposing && !composing.current && !event.repeat && event.key.toLowerCase() === "f"
         && !document.querySelector("dialog[open]")) {
       event.preventDefault();
       openViewMenu(document.activeElement instanceof HTMLElement ? document.activeElement : null);
@@ -1789,7 +1831,7 @@ function App() {
         </div>
         <nav className="workspace-navigation" aria-label="Workspace">
           <button type="button" className="nav-item view-menu-trigger" aria-keyshortcuts="Meta+Shift+F Control+Shift+F"
-            disabled={taskWriteBusy || projectWorking} onClick={(event) => openViewMenu(event.currentTarget)}>Go to view…</button>
+            disabled={taskWriteBusy || projectWorking} onClick={(event) => openViewMenu(event.currentTarget)}>Quick Find…</button>
           <a className="nav-item" href="#inbox" data-move-target="inbox"
             aria-current={view === "inbox" ? "page" : undefined} onClick={(event) => void navigate(event, "inbox")}>
             <span className="nav-mark" aria-hidden="true" />
@@ -1887,7 +1929,7 @@ function App() {
             })} onEdit={editTags} onClose={closeTags} />}
           {activeView && tagCatalog.tags.length > 0 && <div className="tag-toolbar">
             <details>
-              <summary>Filter by tags{activeTagFilters.length ? ` (${activeTagFilters.length})` : ""}</summary>
+              <summary id="active-tag-filter">Filter by tags{activeTagFilters.length ? ` (${activeTagFilters.length})` : ""}</summary>
               <fieldset className="tag-fields">
                 <legend>Match all selected tags</legend>
                 <ul className="tag-options">{tagCatalog.tags.map(({ id, name }) => <li key={id}><label>
@@ -2040,7 +2082,7 @@ function App() {
                       </li>
                     ) : (
                       <li className="history-row" key={`task:${task.id}`} data-selected={selection.ids.has(task.id)}>
-                        <div><button className="task-title" type="button" {...selectionControl(task)}>{task.title}</button><span className="task-status">{task.status === "completed" ? "Completed" : "Canceled"}</span></div>
+                        <div><button className="task-title" type="button" {...selectionControl(task)} id={`log-task-${task.id}`}>{task.title}</button><span className="task-status">{task.status === "completed" ? "Completed" : "Canceled"}</span></div>
                         <div className="row-actions">
                           {task.projectId && projects.some(({ id }) => id === task.projectId) &&
                             <a className="secondary" href={`#project:${task.projectId}`}
@@ -2070,7 +2112,7 @@ function App() {
                     const destination = task.status === "pending" ? activeDestination(task) : "Logbook";
                     return (
                       <li className="history-row" key={task.id} data-selected={selection.ids.has(task.id)}>
-                        <div><button className="task-title" type="button" {...selectionControl(task)}>{task.title}</button><span className="task-status">Restores to {destination}</span></div>
+                        <div><button className="task-title" type="button" {...selectionControl(task)} id={`log-task-${task.id}`}>{task.title}</button><span className="task-status">Restores to {destination}</span></div>
                         <div className="row-actions">
                           <button className="secondary" id={`lifecycle-${task.id}`} type="button" aria-label={`Restore ${task.title} to ${destination}`} disabled={lifecycleBusy} onClick={() => void changeLifecycle([task], "restoreFromTrash")}>
                             Restore
@@ -2086,13 +2128,8 @@ function App() {
               </>
             )
           )}
-          {viewMenuOpen && <ViewMenu choices={viewChoices} onCancel={closeViewMenu} onOpen={(next) => {
-            if (next === view) closeViewMenu();
-            else {
-              setViewMenuOpen(false);
-              void navigateTo(next);
-            }
-          }} />}
+          {viewMenuOpen && <QuickFind views={viewChoices} recentViews={recentViews} today={today}
+            onCancel={closeViewMenu} onOpen={(hit) => void openFindResult(hit)} />}
           {scheduleEditor && <ScheduleDialog {...scheduleEditor} today={today} batch={Boolean(scheduleEditor.tasks)}
             onSave={(expected, dates) => saveSchedule(scheduleEditor.target, expected, dates, scheduleEditor.tasks)} onClose={closeSchedule} />}
           {pauseTargets && <dialog ref={pauseTaskDialog} aria-labelledby="task-pause-title" aria-describedby="task-pause-description"

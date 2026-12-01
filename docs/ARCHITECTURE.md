@@ -19,6 +19,7 @@ Tauri 2 承载原生窗口与菜单，React、TypeScript 和 Vite 构成主窗�
 | [schedule.rs](../src-tauri/src/schedule.rs) | 校验任务与项目的本地日历日期，并比对客户端读取的原日期后提交更新。 |
 | [task_move.rs](../src-tauri/src/task_move.rs) | 批量移动的来源校验、目标校验与顺序分配。 |
 | [tags.rs](../src-tauri/src/tags.rs) | 标签名规范化、任务和项目关联、标签变更回放。 |
+| [search.rs](../src-tauri/src/search.rs) | Quick Find 从当前库读取候选，按名称相关度排序并返回稳定 ID、现有位置和首批结果。 |
 | [task_history.rs](../src-tauri/src/task_history.rs) | 保存变更前后状态，在事务中撤销或重做。 |
 | [export.rs](../src-tauri/src/export.rs) | 打开原生保存面板，读取任务快照并写出版本化 JSON。 |
 | [backup.rs](../src-tauri/src/backup.rs) | 创建 SQLite 一致快照，校验并暂存预览数据，按表恢复记录。 |
@@ -46,6 +47,7 @@ Tauri 2 承载原生窗口与菜单，React、TypeScript 和 Vite 构成主窗�
 - **容器与排序**。任务归属为个人容器或有效的项目与可选 Heading。持久层约束 Heading 与父项目一致。手工位置按独立整数顺序键与 ID 排序。间隔耗尽时在同一事务中重排。
 - **日期与投影**。开始与截止为本地日历日 `YYYY-MM-DD`。完成、取消和修改事件有确定时间点。窗口聚焦、可见性变化和定时检查会刷新本地日和时区。视图从保存的记录重新计算，同一对象的多个节点共用 ID。
 - **跨窗口**。Rust 保持共享业务权威。Quick Entry 按正式产品规则写入后等待确认再清空。需要增量同步时以修订版本检测缺口，按请求 ID 去重，并从快照恢复。
+- **搜索**。名称范围包括活跃任务、项目、领域、Heading、标签与内置视图。全量范围加入 Notes、Checklist 与 Logbook。已删除及不能导航的归档内容不进入搜索。库中候选按 Unicode 规范化后的名称匹配，匹配优先级依次为完全、开头、连续片段和内容。搜索每次读取当前数据，无独立索引需要迁移或同步。首批最多显示 40 条。
 - **性能与诊断**。以真实发行配置测量后再选大列表和搜索方案。虚拟化需要保留活动行、编辑行及拖拽源。诊断测量使用临时资料目录，与发布的用户路径隔离。迁移、备份及性能门槛见[产品需求](PRODUCT_REQUIREMENTS.md#5-技术与发布验收)。
 
 旧版原型和当前验证缺项见[项目台账](PROJECT_LEDGER.md#m0-需求与基线)。
