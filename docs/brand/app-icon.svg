@@ -1,0 +1,18 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024" role="img" aria-labelledby="title">
+  <title id="title">Pacery app icon</title>
+  <defs>
+    <linearGradient id="tile" x1="0" y1="0" x2="1" y2="1">
+      <stop stop-color="#36534A"/>
+      <stop offset=".58" stop-color="#213530"/>
+      <stop offset="1" stop-color="#192D28"/>
+    </linearGradient>
+    <linearGradient id="rim" x1="0" y1="0" x2=".72" y2="1">
+      <stop stop-color="#FAF8F2" stop-opacity=".27"/>
+      <stop offset="1" stop-color="#FAF8F2" stop-opacity=".07"/>
+    </linearGradient>
+  </defs>
+  <path fill="url(#tile)" stroke="url(#rim)" stroke-width="3"
+    d="M339 91h346c76 0 119 6 161 29 38 21 67 54 80 99 8 28 7 70 7 120v346c0 76-6 119-29 161-21 38-54 67-99 80-28 8-70 7-120 7H339c-76 0-119-6-161-29-38-21-67-54-80-99-8-28-7-70-7-120V339c0-76 6-119 29-161 21-38 54-67 99-80 28-8 70-7 120-7Z"/>
+  <path fill="#FAF8F2" fill-rule="evenodd"
+    d="M314 748V342c0-58 43-101 101-101h123c114 0 195 73 195 174 0 100-81 175-195 175h-96v72c0 6-2 11-6 15l-78 78c-3 3-7 5-12 5h-20c-7 0-12-5-12-12Zm110-399v170l38-38h76c52 0 85-26 85-66s-33-66-85-66Z"/>
+</svg>
