@@ -10,6 +10,7 @@ export type SearchHit = {
   destination: string;
   focusId?: string;
   summary?: string;
+  detail?: "notes" | "checklist";
   rank: number;
 };
 
@@ -33,16 +34,20 @@ function resultSummary(summary: string) {
 
 const normalize = (value: string) => value.normalize("NFKC").toLowerCase();
 
-export function QuickFind({ views, recentViews, today, onOpen, onCancel }: {
+export function QuickFind({ views, recentViews, today, viewsOnly = false, onOpen, onCancel }: {
   views: readonly { id: string; title: string }[];
   recentViews: string[];
   today: string;
-  onOpen: (hit: SearchHit) => void;
+  viewsOnly?: boolean;
+  onOpen: (hit: SearchHit, dismiss: () => void) => Promise<boolean>;
   onCancel: () => void;
 }) {
   const [query, setQuery] = useState("");
   const [all, setAll] = useState(false);
-  const [selected, setSelected] = useState(0);
+  const [selected, setSelected] = useState<string | null>(null);
+  const [opening, setOpening] = useState(false);
+  const [openError, setOpenError] = useState(false);
+  const pendingOpen = useRef(false);
   const [response, setResponse] = useState<{ query: string; all: boolean; hits?: SearchHit[] } | null>(null);
   const [retry, setRetry] = useState(0);
   const dialog = useRef<HTMLDialogElement>(null);
@@ -51,8 +56,8 @@ export function QuickFind({ views, recentViews, today, onOpen, onCancel }: {
   const compositionEnded = useRef(-Infinity);
   const needle = normalize(query.trim());
   const available = response?.query === query && response.all === all;
-  const loading = !!needle && !available;
-  const failed = !!needle && available && !response.hits;
+  const loading = !viewsOnly && !!needle && !available;
+  const failed = !viewsOnly && !!needle && available && !response.hits;
   const viewsById = new Map(views.map((view) => [view.id, view]));
   const viewHits = (needle ? views : [...new Set([...recentViews, "inbox", "today", "upcoming", "anytime", "someday", "logbook"])]
     .flatMap((id) => viewsById.get(id) ?? [])).flatMap(({ id, title }): SearchHit[] => {
@@ -63,7 +68,7 @@ export function QuickFind({ views, recentViews, today, onOpen, onCancel }: {
     });
   const hits = [...viewHits, ...(needle && available ? response.hits ?? [] : [])]
     .sort((a, b) => a.rank - b.rank).slice(0, 40);
-  const current = hits[selected];
+  const current = hits.find((hit) => keyOf(hit) === selected) ?? hits[0];
 
   useEffect(() => {
     if (!dialog.current?.open) dialog.current?.showModal();
@@ -71,7 +76,7 @@ export function QuickFind({ views, recentViews, today, onOpen, onCancel }: {
   }, []);
 
   useEffect(() => {
-    if (!query.trim()) return;
+    if (viewsOnly || !query.trim()) return;
     let active = true;
     void invoke<SearchHit[]>("quick_find", { query, all, today }).then((hits) => {
       if (active) setResponse({ query, all, hits });
@@ -79,15 +84,26 @@ export function QuickFind({ views, recentViews, today, onOpen, onCancel }: {
       if (active) setResponse({ query, all });
     });
     return () => { active = false; };
-  }, [query, all, today, retry]);
+  }, [query, all, today, retry, viewsOnly]);
 
-  function choose(hit: SearchHit) {
-    dialog.current?.close();
-    onOpen(hit);
+  async function choose(hit: SearchHit) {
+    if (pendingOpen.current) return;
+    pendingOpen.current = true;
+    setOpening(true);
+    setOpenError(false);
+    try {
+      if (!await onOpen(hit, () => dialog.current?.close())) setOpenError(true);
+    } catch {
+      setOpenError(true);
+    } finally {
+      pendingOpen.current = false;
+      setOpening(false);
+      input.current?.focus();
+    }
   }
 
   function cancel() {
-    if (composing.current || performance.now() - compositionEnded.current < 35) return;
+    if (pendingOpen.current || composing.current || performance.now() - compositionEnded.current < 35) return;
     dialog.current?.close();
     onCancel();
   }
@@ -96,14 +112,15 @@ export function QuickFind({ views, recentViews, today, onOpen, onCancel }: {
     event.preventDefault();
     cancel();
   }}>
-    <h2 id="quick-find-title">{t("Quick Find")}</h2>
+    <h2 id="quick-find-title">{viewsOnly ? t("Go to view") : t("Quick Find")}</h2>
     <label className="sr-only" htmlFor="find-query">{t("Search Pacery")}</label>
     <input id="find-query" ref={input} role="combobox" aria-autocomplete="list" aria-controls="find-results"
       aria-expanded={true} aria-activedescendant={current ? `find-${keyOf(current)}` : undefined}
-      value={query} placeholder={t("Search Pacery")} autoComplete="off" onChange={(event) => {
+      value={query} readOnly={opening} placeholder={t("Search Pacery")} autoComplete="off" onChange={(event) => {
         setResponse(null);
         setQuery(event.target.value);
-        setSelected(0);
+        setSelected(null);
+        setOpenError(false);
       }}
       onCompositionStart={() => { composing.current = true; }}
       onCompositionEnd={() => { composing.current = false; compositionEnded.current = performance.now(); }}
@@ -112,30 +129,33 @@ export function QuickFind({ views, recentViews, today, onOpen, onCancel }: {
           || performance.now() - compositionEnded.current < 35) return;
         if (event.key === "Enter" && current) {
           event.preventDefault();
-          choose(current);
+          void choose(current);
         } else if ((event.key === "ArrowDown" || event.key === "ArrowUp") && hits.length) {
           event.preventDefault();
           const change = event.key === "ArrowDown" ? 1 : -1;
-          const next = Math.max(0, Math.min(hits.length - 1, selected + change));
-          setSelected(next);
-          document.getElementById(`find-${keyOf(hits[next])}`)?.scrollIntoView({ block: "nearest" });
+          const index = current ? hits.indexOf(current) : 0;
+          const next = hits[Math.max(0, Math.min(hits.length - 1, index + change))];
+          setSelected(keyOf(next));
+          document.getElementById(`find-${keyOf(next)}`)?.scrollIntoView({ block: "nearest" });
         }
       }} />
-    <label className="find-scope"><input type="checkbox" checked={all} onChange={(event) => {
+    {!viewsOnly && <label className="find-scope"><input type="checkbox" checked={all} onChange={(event) => {
       setResponse(null);
       setAll(event.target.checked);
-      setSelected(0);
+      setOpenError(false);
       input.current?.focus();
-    }} /> {t("Include Notes, Checklist, and Logbook")}</label>
+    }} /> {t("Include Notes, Checklist, and Logbook")}</label>}
     <ul className="view-results" id="find-results" role="listbox" aria-label={t("Search results")} aria-busy={loading}>
       {hits.map((hit) => <li key={keyOf(hit)} role="presentation">
         <button id={`find-${keyOf(hit)}`} type="button" role="option" aria-selected={hit === current} tabIndex={-1}
-          onClick={() => choose(hit)}>
+          disabled={opening} onClick={() => void choose(hit)}>
           <strong>{hit.title}</strong><span>{hit.path ? `${localizeMessage(hit.kind)} · ${resultPath(hit)}` : localizeMessage(hit.kind)}</span>
           {hit.summary && <span>{resultSummary(hit.summary)}</span>}
         </button>
       </li>)}
     </ul>
+    {openError && <p role="alert">{t("That result is no longer available. Choose another result or search again.")}</p>}
+    {hits.length >= 40 && <p>{t("Showing the first 40 results. Refine the search to narrow the list.")}</p>}
     {loading && <p role="status">{t("Searching…")}</p>}
     {!loading && !failed && !hits.length && <p role="status">{t("No matching results.")}</p>}
     {failed && <p role="alert">{t("Search couldn’t finish.")} <button className="secondary" type="button" onClick={() => {

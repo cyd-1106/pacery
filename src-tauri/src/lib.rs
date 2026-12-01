@@ -77,6 +77,7 @@ pub fn run() {
             #[cfg(target_os = "macos")]
             inbox::save_quick_entry,
             search::quick_find,
+            search::resolve_quick_find,
             tags::list_tags,
             inbox::edit_tags,
             inbox::move_tasks,

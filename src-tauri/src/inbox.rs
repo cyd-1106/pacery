@@ -376,11 +376,11 @@ fn insert_capture(
         params![id, title, fields.area_id, fields.project_id, fields.heading_id, fields.standalone,
             fields.dates.start_date, fields.notes, fields.dates.deadline, fields.dates.tonight_date],
     )?;
-    let task = read_capture(connection, id)?;
+    let task = read_task_by_id(connection, id)?;
     Ok((task, changed != 0))
 }
 
-fn read_capture(connection: &Connection, id: &str) -> rusqlite::Result<Task> {
+pub(crate) fn read_task_by_id(connection: &Connection, id: &str) -> rusqlite::Result<Task> {
     connection.query_row(
         "SELECT id, title, notes, status, ended_at, trashed_at, checklist, area_id, project_id, heading_id, start_date, deadline, tonight_date, standalone, paused FROM tasks WHERE id = ?1",
         [id],
@@ -630,7 +630,7 @@ pub(crate) async fn capture_task(
                         heading_id.as_deref(),
                         plan.as_ref(),
                     )?
-                } else if let Some(task) = read_capture(connection, &id).optional()? {
+                } else if let Some(task) = read_task_by_id(connection, &id).optional()? {
                     task
                 } else {
                     return Ok(None);

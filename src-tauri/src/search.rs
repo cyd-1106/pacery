@@ -1,8 +1,8 @@
-use rusqlite::Connection;
+use rusqlite::{Connection, OptionalExtension, Row};
 use serde::Serialize;
 use tauri::State;
 
-use crate::inbox::{InboxStore, with_connection};
+use crate::inbox::{InboxStore, Task, read_task_by_id, with_connection};
 use crate::tags::normalized;
 
 const LIMIT: usize = 40;
@@ -17,11 +17,14 @@ pub(crate) struct Hit {
     destination: String,
     focus_id: Option<String>,
     summary: Option<String>,
+    detail: Option<&'static str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    task: Option<Task>,
     rank: u8,
 }
 
 const CANDIDATES: &str = "
-SELECT 'Task', t.id, t.title, a.name, p.title, h.title,
+SELECT 'Task' AS kind, t.id AS id, t.title, a.name, p.title, h.title,
     CASE WHEN t.status <> 'pending' THEN 'logbook'
          WHEN p.id IS NOT NULL THEN 'project:' || p.id
          WHEN a.id IS NOT NULL THEN 'area:' || a.id
@@ -76,6 +79,39 @@ struct ChecklistText {
     text: String,
 }
 
+fn read_location(row: &Row<'_>, title: String, rank: u8) -> rusqlite::Result<Hit> {
+    let destination: String = row.get(6)?;
+    let mut parts = Vec::new();
+    for column in 3..6 {
+        if let Some(part) = row.get::<_, Option<String>>(column)? {
+            parts.push(part);
+        }
+    }
+    if destination == "logbook" {
+        parts.insert(0, "Logbook".into());
+    } else if parts.is_empty() {
+        match destination.as_str() {
+            "inbox" => parts.push("Inbox".into()),
+            "anytime" => parts.push("Anytime".into()),
+            "someday" => parts.push("Someday".into()),
+            "upcoming" => parts.push("Upcoming".into()),
+            _ => {}
+        }
+    }
+    Ok(Hit {
+        id: row.get(1)?,
+        kind: row.get(0)?,
+        title,
+        path: parts.join(" / "),
+        destination,
+        focus_id: row.get(7)?,
+        summary: None,
+        detail: None,
+        task: None,
+        rank,
+    })
+}
+
 fn search(
     connection: &Connection,
     query: &str,
@@ -93,6 +129,7 @@ fn search(
         let title: String = row.get(2)?;
         let folded = normalized(&title);
         let mut summary = None;
+        let mut detail = None;
         let rank = if folded == needle {
             0
         } else if folded.starts_with(&needle) {
@@ -106,6 +143,7 @@ fn search(
             let notes: String = row.get(8)?;
             if let Some(text) = excerpt(&notes, &normalized(&notes), &needle) {
                 summary = Some(format!("Notes · {text}"));
+                detail = Some("notes");
             } else if let Some(checklist) = row.get::<_, Option<String>>(9)? {
                 if checklist != "[]" {
                     let items: Vec<ChecklistText> =
@@ -120,6 +158,9 @@ fn search(
                         excerpt(&item.text, &normalized(&item.text), &needle)
                             .map(|text| format!("Checklist · {text}"))
                     });
+                    if summary.is_some() {
+                        detail = Some("checklist");
+                    }
                 }
             }
             if summary.is_none() {
@@ -127,37 +168,10 @@ fn search(
             }
             3
         };
-        let destination: String = row.get(6)?;
-        let mut parts = Vec::new();
-        for column in 3..6 {
-            if let Some(part) = row.get::<_, Option<String>>(column)? {
-                parts.push(part);
-            }
-        }
-        if destination == "logbook" {
-            parts.insert(0, "Logbook".into());
-        } else if parts.is_empty() {
-            match destination.as_str() {
-                "inbox" => parts.push("Inbox".into()),
-                "anytime" => parts.push("Anytime".into()),
-                "someday" => parts.push("Someday".into()),
-                "upcoming" => parts.push("Upcoming".into()),
-                _ => {}
-            }
-        }
-        matches.push((
-            folded,
-            Hit {
-                id: row.get(1)?,
-                kind: row.get(0)?,
-                title,
-                path: parts.join(" / "),
-                destination,
-                focus_id: row.get(7)?,
-                summary,
-                rank,
-            },
-        ));
+        let mut hit = read_location(row, title, rank)?;
+        hit.summary = summary;
+        hit.detail = detail;
+        matches.push((folded, hit));
     }
     let by_relevance = |(left, a): &(String, Hit), (right, b): &(String, Hit)| {
         (a.rank, left, &a.kind, &a.id).cmp(&(b.rank, right, &b.kind, &b.id))
@@ -168,6 +182,29 @@ fn search(
     }
     matches.sort_unstable_by(by_relevance);
     Ok(matches.into_iter().map(|(_, hit)| hit).collect())
+}
+
+#[tauri::command]
+pub(crate) async fn resolve_quick_find(
+    store: State<'_, InboxStore>,
+    kind: String,
+    id: String,
+    today: String,
+) -> Result<Option<Hit>, String> {
+    with_connection(store, move |connection| {
+        let sql = format!("SELECT * FROM ({CANDIDATES}) WHERE kind = ?3 AND id = ?4 LIMIT 1");
+        connection
+            .query_row(&sql, rusqlite::params![true, today, kind, id], |row| {
+                let mut hit = read_location(row, row.get(2)?, 0)?;
+                if hit.kind == "Task" {
+                    hit.task = Some(read_task_by_id(connection, &hit.id)?);
+                }
+                Ok(hit)
+            })
+            .optional()
+    })
+    .await
+    .map_err(|_| "Search couldn’t finish. Try again.".into())
 }
 
 #[tauri::command]

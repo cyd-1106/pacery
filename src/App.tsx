@@ -23,6 +23,7 @@ import type { ProjectEndTarget } from "./ProjectEndDialog";
 import { destinationKey, moveChoices, PointerDropPreview, TaskDragPreview, TaskMoveDialog, todayOrderDestination, useTaskDrag } from "./TaskMove";
 import type { Destination, DragPreview, MoveOption, Placement } from "./TaskMove";
 import { emptySelection, selectRow, selectionAfterRemoval, selectionAfterReplay } from "./selection";
+import type { Selection } from "./selection";
 import { dayOffset, formatDay } from "./calendar";
 import { TagDialog, tagTargetKey } from "./Tags";
 import type { TagCatalog, TagEdit, TagTarget } from "./Tags";
@@ -71,6 +72,11 @@ type SelectionCommand = {
 };
 type TaskAction = "complete" | "cancel" | "restore" | "trash" | "restoreFromTrash";
 type HistoryFilter = "completed" | "canceled" | "all";
+type SearchContext = {
+  view: View; top: number; selection: Selection; tagIds: string[]; historyFilter: HistoryFilter; focus: HTMLElement | null;
+};
+type ResolvedSearchHit = SearchHit & { task?: Task };
+type FindFocus ={ view: View; id: string; detail?: { taskId: string; section: TaskContentSection } };
 type PurgeTarget = { id: string; trashedAt: string };
 type HistoryDirection = "undo" | "redo";
 type BusinessHistory = { revision: number; canUndo: boolean; canRedo: boolean };
@@ -208,7 +214,10 @@ function App() {
   const [viewMenuOpen, setViewMenuOpen] = useState(false);
   const viewMenuTrigger = useRef<HTMLElement | null>(null);
   const [recentViews, setRecentViews] = useState<string[]>([]);
-  const [findFocus, setFindFocus] = useState<{ view: View; id: string } | null>(null);
+  const [findFocus, setFindFocus] = useState<FindFocus | null>(null);
+  const [searchReturn, setSearchReturn] = useState<SearchContext | null>(null);
+  const [returningToSearchOrigin, setReturningToSearchOrigin] = useState<SearchContext | null>(null);
+  const page = useRef<HTMLElement>(null);
   const [upcomingDay, setUpcomingDay] = useState<string | null>(null);
   const [jumpDate, setJumpDate] = useState<string | null>(null);
   const [groupToday, setGroupToday] = useState(false);
@@ -1144,7 +1153,9 @@ function App() {
   function openOriginalTask(task: Task) {
     const destination: View = task.projectId ? `project:${task.projectId}` : task.areaId ? `area:${task.areaId}`
       : !task.standalone ? "inbox" : task.paused ? "someday" : task.startDate && task.startDate > today ? "upcoming" : "anytime";
-    void openFindResult({ kind: "Task", id: task.id, title: task.title, destination, focusId: `edit-${task.id}`, rank: 0 });
+    void openFindResult({ kind: "Task", id: task.id, title: task.title, destination, focusId: `edit-${task.id}`, rank: 0 })
+      .then((opened) => { if (!opened) setLifecycleError(t("That result is no longer available. Choose another result or search again.")); })
+      .catch(() => setLifecycleError(t("Search couldn’t finish.")));
   }
 
   function projectLink(item: Project, className: string) {
@@ -1535,37 +1546,89 @@ function App() {
     requestAnimationFrame(() => viewMenuTrigger.current?.focus());
   }
 
-  async function openFindResult(hit: SearchHit) {
-    setViewMenuOpen(false);
-    const target = hit.kind === "Tag" ? `tag:${hit.id}` as const : hit.destination as View;
+  async function openFindResult(hit: SearchHit, dismiss?: () => void) {
+    const origin = dismiss ? {
+      view, top: page.current?.scrollTop ?? 0, selection, tagIds: activeTagFilters, historyFilter,
+      focus: (selection.active && rowControl(selection.active)) || viewMenuTrigger.current,
+    } : null;
+    const resolved: ResolvedSearchHit | null = hit.kind === "View" ? hit : await invoke<ResolvedSearchHit | null>("resolve_quick_find", {
+      kind: hit.kind, id: hit.id, today,
+    });
+    if (!resolved) return false;
+    const target = hit.kind === "Tag" ? `tag:${hit.id}` as const : resolved.destination as View;
     if (hit.kind === "Tag" && !tagId) tagBack.current = view;
-    if (target === view && hit.focusId && editDraft && !await saveEdit(undefined, false)) {
-      document.getElementById("edit-title")?.focus();
-      return;
+    if (target === view && resolved.focusId && editDraft && !await saveEdit(undefined, false)) return false;
+    if (!await navigateTo(target, false)) return false;
+    if (resolved.task) {
+      const record = resolved.task;
+      setTasks((current) => {
+        if (record.status !== "pending") return current.filter((task) => task.id !== record.id);
+        return current.some((task) => task.id === record.id)
+          ? current.map((task) => task.id === record.id ? record : task) : [record, ...current];
+      });
     }
-    if (!await navigateTo(target, false)) {
-      if (!editDraft) closeViewMenu();
-      return;
-    }
+    dismiss?.();
+    if (dismiss) setViewMenuOpen(false);
+    if (origin) setSearchReturn(origin);
     setCompactNavOpen(false);
-    if (target === "logbook" && hit.focusId) setHistoryFilter("all");
-    if (hit.kind === "Task" && hit.focusId) setRevealedTask({ view: target, id: hit.id });
-    setFindFocus({ view: target, id: hit.focusId ?? target });
+    if (target === "logbook" && resolved.focusId) setHistoryFilter("all");
+    if (hit.kind === "Task" && resolved.focusId) setRevealedTask({ view: target, id: hit.id });
+    const projectNotes = hit.kind === "Project" && hit.detail === "notes" && target.startsWith("project:");
+    setFindFocus({
+      view: target,
+      id: projectNotes ? "project-notes" : resolved.focusId ?? target,
+      detail: hit.kind === "Task" && hit.detail ? { taskId: hit.id, section: hit.detail } : undefined,
+    });
+    return true;
   }
+
+  async function returnToSearchOrigin() {
+    if (!searchReturn || !await navigateTo(searchReturn.view, false)) return;
+    setFindFocus(null);
+    setRevealedTask(null);
+    setTagFiltersByView((current) => ({ ...current, [searchReturn.view]: searchReturn.tagIds }));
+    setHistoryFilter(searchReturn.historyFilter);
+    setSelection(searchReturn.selection);
+    setReturningToSearchOrigin(searchReturn);
+    setSearchReturn(null);
+  }
+
+  useEffect(() => {
+    const origin = returningToSearchOrigin;
+    if (!origin || origin.view !== view || (archiveView ? historyStatus === "loading" : status === "loading")) return;
+    const row = origin.selection.active ? rowControl(origin.selection.active) : null;
+    (row ?? (origin.focus?.isConnected ? origin.focus : document.getElementById(view)))?.focus({ preventScroll: true });
+    if (page.current) page.current.scrollTop = origin.top;
+    setReturningToSearchOrigin(null);
+  }, [returningToSearchOrigin, view, archiveView, historyStatus, status]);
 
   useEffect(() => {
     if (!findFocus || findFocus.view !== view) return;
     const target = document.getElementById(findFocus.id);
     if (target) {
-      target.focus();
+      if (target instanceof HTMLDetailsElement) {
+        target.open = true;
+        target.querySelector("summary")?.focus();
+      } else target.focus();
+      const requested = findFocus.detail;
+      if (requested) {
+        const record = (archiveView ? history : tasks).find(({ id }) => id === requested.taskId);
+        if (record) readTaskContent(record, target, requested.section);
+      }
       setFindFocus(null);
     } else if (activeView ? status === "error" || headingStatus === "error" : historyStatus === "error") {
       document.getElementById(view)?.focus();
       setFindFocus(null);
     }
-  }, [findFocus, view, activeView, status, headingStatus, historyStatus, tasks, history, projectHistory, activeTagFilters.length, revealedTask]);
+  }, [findFocus, view, activeView, archiveView, status, headingStatus, historyStatus, tasks, history, projectHistory, activeTagFilters.length, revealedTask]);
 
   function workspaceKeys(event: KeyboardEvent<HTMLDivElement>) {
+    if (searchReturn && !event.defaultPrevented && event.altKey && event.key === "ArrowLeft"
+        && !isTextControl(event.target) && !document.querySelector("dialog[open]")) {
+      event.preventDefault();
+      if (!event.repeat) void returnToSearchOrigin();
+      return;
+    }
     if (!event.defaultPrevented && (event.metaKey || event.ctrlKey) && event.shiftKey && !event.altKey
         && !event.nativeEvent.isComposing && !composing.current && !event.repeat && event.key.toLowerCase() === "f"
         && !document.querySelector("dialog[open]")) {
@@ -2359,7 +2422,7 @@ function App() {
       </div>
 
       <div className="workspace-body">
-      <main className="page">
+      <main className="page" ref={page}>
         <div className="content">
           {shortcutSettings && <QuickEntryShortcutDialog onClose={closeShortcutSettings} />}
           <header className="page-heading">
@@ -2379,6 +2442,8 @@ function App() {
                   aria-keyshortcuts={shortcut("Shift+Z")} disabled={taskWriteBusy} onClick={() => void replayHistory("redo")}>{t("Redo")}</button>}
               </div>}
           </header>
+          {searchReturn && <button className="secondary search-return" type="button" aria-keyshortcuts="Alt+ArrowLeft"
+            onClick={() => void returnToSearchOrigin()}>{t("Back to search origin")}</button>}
           <div className="sr-only" role="status">{announcement}</div>
           {tagError && <p role="alert">{t("Tags couldn’t load.")} <button type="button" className="secondary"
             onClick={() => void refreshTags()}>{t("Retry tags")}</button></p>}
@@ -2459,7 +2524,7 @@ function App() {
                   <button type="button" onClick={() => void toggleProjectPause(true)}>{t("Pause")}</button>
                 </div>
               </dialog>
-              {project.notes && <details className="project-notes">
+              {project.notes && <details className="project-notes" id="project-notes">
                 <summary>{t("Notes")} <span className="project-notes-summary">{project.notes.split("\n", 1)[0]}</span></summary>
                 <p>{project.notes}</p>
               </details>}
@@ -2681,7 +2746,7 @@ function App() {
           )}
           {readingTask && <TaskReadPreview {...readingTask.task} section={readingTask.section} onClose={closeTaskContent} />}
           {viewMenuOpen && <QuickFind views={viewChoices} recentViews={recentViews} today={today}
-            onCancel={closeViewMenu} onOpen={(hit) => void openFindResult(hit)} />}
+            onCancel={closeViewMenu} onOpen={openFindResult} />}
           {scheduleEditor && <ScheduleDialog {...scheduleEditor} today={today} batch={Boolean(scheduleEditor.tasks)}
             onSave={(expected, dates) => saveSchedule(scheduleEditor.target, expected, dates, scheduleEditor.tasks)} onClose={closeSchedule} />}
           {pauseTargets && <dialog ref={pauseTaskDialog} aria-labelledby="task-pause-title" aria-describedby="task-pause-description"
@@ -2728,9 +2793,9 @@ function App() {
                 <section className="tag-results" aria-label={t("Tag results")}>
                   <div className="date-view-actions">
                     <p>{t("Active tasks and projects in all locations")}</p>
-                    <button className="secondary" type="button" onClick={() => void navigateTo(tagBack.current)}>
+                    {!searchReturn && <button className="secondary" type="button" onClick={() => void navigateTo(tagBack.current)}>
                       {t("Back to previous view")}
-                    </button>
+                    </button>}
                   </div>
                   {tagError ? <p className="empty">{t("Tags couldn’t load.")}</p>
                     : !displayedTag ? <p className="empty">{t("This tag is unavailable.")}</p> : (() => {
