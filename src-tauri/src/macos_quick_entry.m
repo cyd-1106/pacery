@@ -167,6 +167,23 @@ void pacery_configure_entry_window(void *reference) {
     }
 }
 
+void pacery_resize_entry_window(void *reference, double height) {
+    NSWindow *window = (__bridge NSWindow *)reference;
+    NSRect frame = window.frame;
+    NSRect content = [window contentRectForFrameRect:frame];
+    content.size.height = height;
+    CGFloat frameHeight = NSHeight([window frameRectForContentRect:content]);
+    NSRect available = (window.screen ?: NSScreen.mainScreen).visibleFrame;
+    CGFloat top = NSMaxY(frame);
+    if (!NSIsEmptyRect(available)) {
+        frameHeight = MIN(frameHeight, NSHeight(available));
+        top = MAX(NSMinY(available) + frameHeight, MIN(top, NSMaxY(available)));
+    }
+    frame.origin.y = top - frameHeight;
+    frame.size.height = frameHeight;
+    [window setFrame:frame display:window.visible];
+}
+
 void pacery_show_storage_error(void) {
     bool chinese = pacery_prefers_chinese();
     NSAlert *alert = [[NSAlert alloc] init];

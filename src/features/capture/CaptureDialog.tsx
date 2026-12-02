@@ -1,9 +1,10 @@
-import { useLayoutEffect, useRef } from "react";
+import { useLayoutEffect, useRef, useState } from "react";
 import type { ComponentProps } from "react";
 import { t } from "../../shared/i18n/locale";
 import { CaptureForm } from "./CaptureForm";
 
-export function CaptureDialog(props: Omit<ComponentProps<typeof CaptureForm>, "input">) {
+export function CaptureDialog(props: Omit<ComponentProps<typeof CaptureForm>, "input" | "expanded" | "onExpandedChange">) {
+  const [expanded, setExpanded] = useState(false);
   const dialog = useRef<HTMLDialogElement>(null);
   const input = useRef<HTMLInputElement>(null);
   const pressedBackdrop = useRef(false);
@@ -30,8 +31,8 @@ export function CaptureDialog(props: Omit<ComponentProps<typeof CaptureForm>, "i
         pressedBackdrop.current = false;
         if (dismiss) props.onCancel();
       }}>
-      <div className="capture-panel capture-surface">
-        <CaptureForm {...props} input={input} />
+      <div className="capture-panel">
+        <CaptureForm {...props} input={input} expanded={expanded} onExpandedChange={setExpanded} />
       </div>
     </dialog>
   );

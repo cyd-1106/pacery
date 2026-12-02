@@ -14,6 +14,9 @@ use tauri::{
 use tempfile::NamedTempFile;
 
 const WINDOW: &str = "quick-entry";
+const WIDTH: f64 = 640.0;
+const COLLAPSED_HEIGHT: f64 = 148.0;
+const EXPANDED_HEIGHT: f64 = 274.0;
 const DEFAULT: &str = "Control+Shift+Space";
 static APP: OnceLock<AppHandle> = OnceLock::new();
 
@@ -26,6 +29,7 @@ unsafe extern "C" {
     ) -> usize;
     fn pacery_unregister_hotkey(reference: usize) -> i32;
     fn pacery_configure_entry_window(window: *mut std::ffi::c_void);
+    fn pacery_resize_entry_window(window: *mut std::ffi::c_void, height: f64);
     fn pacery_focus_entry_on_activation(window: *mut std::ffi::c_void);
 }
 
@@ -136,14 +140,14 @@ pub(crate) fn setup(app: &AppHandle, directory: &Path) -> tauri::Result<()> {
 
     let window = WebviewWindowBuilder::new(app, WINDOW, WebviewUrl::App("index.html".into()))
         .title(crate::desktop::localized("Quick Entry", "快速录入"))
-        .inner_size(640.0, 132.0)
+        .inner_size(WIDTH, COLLAPSED_HEIGHT)
         .decorations(false)
         .resizable(false)
         .transparent(true)
         .effects(WindowEffectsConfig {
             effects: vec![WindowEffect::Popover],
             state: Some(WindowEffectState::Active),
-            radius: Some(18.0),
+            radius: Some(28.0),
             ..Default::default()
         })
         .maximizable(false)
@@ -214,6 +218,9 @@ fn finish(app: &AppHandle, restore_focus: bool) -> tauri::Result<()> {
     let mut session = store.session.lock().expect("Quick Entry session");
     let restore_focus = restore_focus && window.is_focused()?;
     window.hide()?;
+    if let Ok(reference) = window.ns_window() {
+        unsafe { pacery_resize_entry_window(reference, COLLAPSED_HEIGHT) };
+    }
     if let Some(Session { previous }) = session.take().filter(|_| restore_focus) {
         let current = NSRunningApplication::currentApplication();
         match previous {
@@ -258,6 +265,31 @@ pub(crate) fn check_window(window: &WebviewWindow) -> Result<(), String> {
 #[tauri::command]
 pub(crate) fn open_quick_entry(app: AppHandle) -> Result<(), String> {
     open(&app).map_err(|_| "Quick Entry couldn’t open.".into())
+}
+
+#[tauri::command]
+pub(crate) fn set_quick_entry_expanded(
+    window: WebviewWindow,
+    expanded: bool,
+    viewport_width: f64,
+) -> Result<(), String> {
+    check_window(&window)?;
+    let zoom = (WIDTH / viewport_width.max(1.0)).clamp(1.0, 2.0);
+    let height = if expanded {
+        EXPANDED_HEIGHT * zoom
+    } else {
+        COLLAPSED_HEIGHT
+    };
+    let target = window.clone();
+    window
+        .run_on_main_thread(move || {
+            if target.is_visible().unwrap_or(false)
+                && let Ok(reference) = target.ns_window()
+            {
+                unsafe { pacery_resize_entry_window(reference, height) };
+            }
+        })
+        .map_err(|_| "Couldn’t resize Quick Entry.".into())
 }
 
 #[tauri::command]

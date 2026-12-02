@@ -9,6 +9,8 @@ import type { Heading, Project } from "../features/organization/organization";
 import { ContainerArchiveDialog, ContainerArchiveList } from "../features/organization/ContainerArchive";
 import type { ContainerTarget, ContainerWorkspace } from "../features/organization/ContainerArchive";
 import { CaptureDialog } from "../features/capture/CaptureDialog";
+import { capturePlacement, defaultCaptureOptions } from "../features/capture/captureOptions";
+import type { CaptureOptions } from "../features/capture/captureOptions";
 import { DataTools } from "../features/data-tools/DataTools";
 import { HeadingDeleteDialog } from "../features/organization/HeadingDeleteDialog";
 import { ProjectDialog } from "../features/organization/ProjectDialog";
@@ -177,10 +179,10 @@ export default function Workspace() {
   const [lifecycleBusy, setLifecycleBusy] = useState(false);
   const [lifecycleError, setLifecycleError] = useState("");
   const [title, setTitle] = useState("");
-  const [captureDraft, setCaptureDraft] = useState<{ id: string; projectId: string | null; label: string | null } | null>(null);
+  const [captureDraft, setCaptureDraft] = useState<(CaptureOptions & { id: string }) | null>(null);
   const captureTrigger = useRef<HTMLElement | null>(null);
   const [saving, setSaving] = useState(false);
-  const [saveError, setSaveError] = useState<"write" | "destination" | null>(null);
+  const [saveError, setSaveError] = useState<string | null>(null);
   const [outcome, setOutcome] = useState<Outcome>({ message: "", visible: false });
   function setAnnouncement(message: string) {
     setOutcome({ message, visible: false });
@@ -251,7 +253,7 @@ export default function Workspace() {
   const moveOptions = moveChoices(projects, headings);
   const moveOptionByKey = new Map(moveOptions.map((option) => [destinationKey(option.destination), option]));
   const captureReady = status === "ready" && (!projectId || !!project);
-  const captureTargetMissing = saveError === "destination" || Boolean(
+  const captureTargetMissing = saveError === "This capture destination is unavailable." || Boolean(
     captureDraft?.projectId && projectStatus === "ready" && !projects.some(({ id }) => id === captureDraft.projectId),
   );
   const taskDrag = useTaskDrag<Task>((sources, key, placement) => {
@@ -413,7 +415,7 @@ export default function Workspace() {
   function openCapture(trigger = document.activeElement) {
     if (!captureReady || document.querySelector("dialog[open]")) return;
     captureTrigger.current = trigger instanceof HTMLElement ? trigger : null;
-    setCaptureDraft({ id: crypto.randomUUID(), projectId, label: project?.title ?? null });
+    setCaptureDraft({ ...defaultCaptureOptions, id: crypto.randomUUID(), projectId });
   }
 
   function closeCapture() {
@@ -1168,7 +1170,7 @@ export default function Workspace() {
       const { value: task, history, projects } = await invoke<TaskWriteWithProjects<Task>>("capture_task", {
         requestId: captureDraft.id,
         title: trimmed,
-        projectId: captureDraft.projectId,
+        ...capturePlacement(captureDraft),
         selection: selectionContext,
       });
       updateBusinessHistory(history);
@@ -1183,7 +1185,8 @@ export default function Workspace() {
         ? format("Task added to {name}.", { name: activeDestination(task) })
         : t("Task already saved."));
     } catch (reason) {
-      setSaveError(reason === "This capture destination is unavailable." ? "destination" : "write");
+      setSaveError(reason === "This capture destination is unavailable." || reason === "Enter a valid calendar date."
+        ? reason : "Task couldn’t be saved. Your draft is still here.");
     } finally {
       savingNow.current = false;
       setSaving(false);
@@ -1774,10 +1777,14 @@ export default function Workspace() {
       </div>
       </div>
       {captureDraft && <CaptureDialog title={title} busy={saving} blocked={captureTargetMissing}
-        destination={captureDraft.label}
-        error={captureTargetMissing ? t("This capture destination is unavailable.")
-          : saveError === "write" ? t("Task couldn’t be saved. Your draft is still here.") : undefined}
-        onTitleChange={(value) => { setTitle(value); if (saveError === "write") setSaveError(null); }}
+        options={captureDraft} projects={projects} projectStatus={projectStatus}
+        error={captureTargetMissing ? t("This capture destination is unavailable.") : saveError && localizeMessage(saveError)}
+        onTitleChange={(value) => { setTitle(value); if (!captureTargetMissing) setSaveError(null); }}
+        onOptionsChange={(options) => {
+          setCaptureDraft({ ...options, id: captureDraft.id });
+          if (options.projectId !== captureDraft.projectId || !captureTargetMissing) setSaveError(null);
+        }}
+        onRetryProjects={() => { setProjectStatus("loading"); setProjectLoadAttempt((attempt) => attempt + 1); }}
         onSave={() => void addTask()} onCancel={closeCapture} />}
       <dialog className="workspace-settings" ref={workspaceSettings} aria-labelledby="workspace-settings-heading"
         onCancel={(event) => {
