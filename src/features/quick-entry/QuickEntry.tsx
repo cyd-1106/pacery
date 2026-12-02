@@ -9,7 +9,7 @@ import type { Project } from "../../ProjectDialog";
 import { formatDay } from "../scheduling/calendar";
 import { DateActions, ScheduleDialog } from "../scheduling/ScheduleDialog";
 import type { DateField, Schedule } from "../scheduling/ScheduleDialog";
-import type { Tag } from "../../Tags";
+import type { Tag } from "../tags/catalog";
 import { DestinationPicker, destinationKey, moveChoices, rememberDestination } from "../../TaskMove";
 import type { MoveOption } from "../../TaskMove";
 import { useLocalCalendar } from "../scheduling/useLocalCalendar";

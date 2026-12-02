@@ -8,6 +8,7 @@ Tauri 2 承载原生窗口与菜单，React、TypeScript 和 Vite 构成主窗�
 |---|---|
 | [App.tsx](../src/App.tsx) | 工作区导航和任务操作，保留草稿、选择和焦点，按 IPC 确认结果更新界面。 |
 | [dateViews.ts](../src/features/scheduling/dateViews.ts) | 从本地日、可用性和保存的日期推导 Today、Upcoming、Anytime、Someday 与日志分组。 |
+| [workspaceProjection.ts](../src/workspace/workspaceProjection.ts)、[catalog.ts](../src/features/tags/catalog.ts) | 按当前视图、日期和标签条件形成任务分组与可见 ID 顺序，供渲染和列表选择使用。 |
 | [selection.ts](../src/selection.ts)、[Checklist.tsx](../src/Checklist.tsx) | 列表锚点与选区、检查项编辑及独立撤销。 |
 | [lib.rs](../src-tauri/src/lib.rs)、[inbox.rs](../src-tauri/src/inbox.rs) | 注册 Tauri 命令。把储存操作交给阻塞线程池，串行访问连接。 |
 | [desktop.rs](../src-tauri/src/desktop.rs)、[macos_quick_entry.m](../src-tauri/src/macos_quick_entry.m) | 管理 macOS 菜单、当前窗口的内容缩放、主窗框架恢复和启动故障提示。 |
@@ -75,6 +76,8 @@ Rust 侧的 `inbox.rs` 共 3,311 行，其中 `#[cfg(test)] mod tests` 从第 1,
 ### 实施顺序
 
 第 1 批已完成。迁移后前端生产构建的 JS 和 CSS 产物与迁移前一致。6 项日期测试通过。macOS 调试构建用隔离 SQLite 资料库验证 Inbox 录入、Quick Find 查询及取消回焦、设置中的数据工具、行内排程取消回焦、Quick Entry 窗口打开及取消。
+
+第 2 批已完成。工作区列表投影和标签匹配已提取，9 项 Node 测试通过。macOS WKWebView 使用隔离库验证 Today 标签筛选、Upcoming 双日期节点及第二节点退出编辑后回焦。同时复现回放差异。在 Inbox 完成一条未加标签的任务，再到启用了标签筛选的 Today 选中可见任务，执行撤销后，SQLite 恢复了被筛掉的任务，界面清空了原选区，焦点回到 Today 标题。回放选区修正另行验证。
 
 | 批次 | 改动 | 验证 |
 |---|---|---|

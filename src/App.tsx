@@ -25,36 +25,26 @@ import type { Destination, DragPreview, MoveOption, Placement } from "./TaskMove
 import { emptySelection, selectRow, selectionAfterRemoval, selectionAfterReplay } from "./selection";
 import type { Selection } from "./selection";
 import { dayOffset, formatDay } from "./features/scheduling/calendar";
-import { TagDialog, tagTargetKey } from "./Tags";
-import type { TagCatalog, TagEdit, TagTarget } from "./Tags";
+import { TagDialog } from "./Tags";
+import { createTagFilter } from "./features/tags/catalog";
+import type { TagCatalog, TagEdit, TagTarget } from "./features/tags/catalog";
 import { checklistProgress, noteLinks, TaskReadPreview } from "./TaskReadPreview";
 import type { TaskContentSection } from "./TaskReadPreview";
 import { QuickFind } from "./features/search/QuickFind";
 import type { SearchHit } from "./features/search/QuickFind";
 import { QuickEntryShortcutDialog, useQuickEntryShortcut } from "./features/quick-entry/QuickEntryShortcut";
 import type { ShortcutStatus } from "./features/quick-entry/QuickEntryShortcut";
-import { applyDayOrder, byDeadline, historyByDay, isAnytime, startsTomorrow, stepSelection, todaySection, upcomingNodes } from "./features/scheduling/dateViews";
+import { byDeadline, historyByDay, isAnytime, startsTomorrow, stepSelection, upcomingNodes } from "./features/scheduling/dateViews";
 import type { TodaySection, UpcomingNode } from "./features/scheduling/dateViews";
 import { useLocalCalendar } from "./features/scheduling/useLocalCalendar";
 import { AppearanceControl } from "./appearance";
 import { VirtualTaskList } from "./VirtualTaskList";
+import { groupProjectTasks, matchesActiveView, projectWorkspace, taskPaused } from "./workspace/workspaceProjection";
+import type { HistoryFilter, ProjectLog, Task, TodayRow, UpcomingRow } from "./workspace/workspaceProjection";
+import { isBuiltIn, viewChoices, viewTitle } from "./workspace/views";
+import type { View } from "./workspace/views";
 import "./App.css";
 
-type Task = Schedule & {
-  id: string;
-  title: string;
-  notes: string;
-  status: "pending" | "completed" | "canceled";
-  endedAt: string | null;
-  trashedAt: string | null;
-  checklist: ChecklistItem[];
-  areaId: string | null;
-  projectId: string | null;
-  headingId: string | null;
-  standalone: boolean;
-  paused: boolean;
-};
-type TodayRow = { key: string; kind: "task"; item: Task } | { key: string; kind: "project"; item: Project };
 type CaptureTarget = MoveOption & { day: string | null };
 type CaptureDraft = { id: string; target: CaptureTarget };
 const inboxCapture: CaptureTarget = { destination: { kind: "inbox" }, day: null, label: t("Inbox") };
@@ -62,17 +52,14 @@ const inboxCapture: CaptureTarget = { destination: { kind: "inbox" }, day: null,
 function standaloneCapture(day: string | null): CaptureTarget {
   return { destination: { kind: "standalone" }, day, label: t("Standalone tasks") };
 }
-type UpcomingRow = TodayRow & UpcomingNode;
 type ScheduleOptions = { initialStart?: string; moveStart?: boolean; switchField?: boolean; inline?: boolean };
 type UpcomingDragSource = { id: string; row: UpcomingRow; field: DateField; trigger: HTMLElement };
 type LoadStatus = "loading" | "ready" | "error";
 type ArchiveView = "logbook" | "trash";
-type View = keyof typeof viewTitle | `area:${string}` | `project:${string}` | `tag:${string}`;
 type SelectionCommand = {
   key: string; label: string; run: (trigger: HTMLButtonElement) => void; disabled: boolean; danger: boolean;
 };
 type TaskAction = "complete" | "cancel" | "restore" | "trash" | "restoreFromTrash";
-type HistoryFilter = "completed" | "canceled" | "all";
 type SearchContext = {
   view: View; top: number; selection: Selection; tagIds: string[]; historyFilter: HistoryFilter; focus: HTMLElement | null;
 };
@@ -88,7 +75,6 @@ type TaskWriteWithProjects<T> = TaskWrite<T> & { projects: Project[] };
 type SelectionContext = { view: View; ids: string[]; anchor: string | null; active: string | null };
 type TrashOrigin = { id: string; area: string | null; project: string | null; heading: string | null; available: boolean };
 type Outcome = { message: string; visible: boolean };
-type ProjectLog = { id: string; title: string; status: "completed" | "canceled"; endedAt: string; canReopen: boolean };
 type TaskProjection = {
   inbox: Task[]; standaloneTasks: Task[]; areaTasks: Task[]; projectTasks: Task[]; archive: Task[] | null;
   projects: Project[]; projectHistory: ProjectLog[] | null;
@@ -103,17 +89,6 @@ type Replay = {
 type QuickEntryUpdate = { revision: number; projection: TaskProjection; history: BusinessHistory; tags: TagCatalog };
 const quickEntryAvailable = isTauri() && /Macintosh/.test(navigator.userAgent);
 const initialBusinessHistory: BusinessHistory = { revision: 0, canUndo: false, canRedo: false };
-const viewTitle = {
-  inbox: t("Inbox"), today: t("Today"), anytime: t("Anytime"), someday: t("Someday"), upcoming: t("Upcoming"),
-  tomorrow: t("Tomorrow"), deadlines: t("Deadlines"), "all-projects": t("All Projects"),
-  logbook: t("Logbook"), trash: t("Trash"), archive: t("Archive"),
-};
-const viewChoices = (Object.keys(viewTitle) as (keyof typeof viewTitle)[]).map((id) => ({ id, title: viewTitle[id] }));
-
-function isBuiltIn(view: string): view is keyof typeof viewTitle {
-  return Object.prototype.hasOwnProperty.call(viewTitle, view);
-}
-
 const lastViewKey = "pacery.lastView";
 const denseTaskListSize = 160;
 
@@ -139,11 +114,11 @@ function isTextControl(target: EventTarget | null) {
   return target instanceof Element && Boolean(target.closest("input, textarea, select, [contenteditable]"));
 }
 
-const todaySections: { id: TodaySection; title: string }[] = [
-  { id: "daytime", title: t("Daytime") },
-  { id: "tonight", title: t("Tonight") },
-  { id: "pausedDue", title: t("Paused but due") },
-];
+const todaySectionTitles: Record<TodaySection, string> = {
+  daytime: t("Daytime"),
+  tonight: t("Tonight"),
+  pausedDue: t("Paused but due"),
+};
 
 function Deadline({ day, today }: { day: string; today: string }) {
   return <time className="task-deadline" dateTime={day} data-overdue={day < today || undefined}>
@@ -165,17 +140,6 @@ function UpcomingDragPreview({ preview }: { preview: DragPreview<UpcomingDragSou
       {day && dateConflict({ ...row.item, startDate: day }) && <span>{t("Start is later than the deadline.")}</span>}
     </>}
   </PointerDropPreview>;
-}
-
-function groupProjectTasks(tasks: Task[], headings: Heading[]) {
-  const ungrouped = { heading: null, tasks: [] as Task[] };
-  const groups = headings.map((heading) => ({ heading, tasks: [] as Task[] }));
-  const byId = new Map(groups.map((group) => [group.heading.id, group.tasks]));
-  for (const task of tasks) {
-    const group = task.headingId ? byId.get(task.headingId) : undefined;
-    (group ?? ungrouped.tasks).push(task);
-  }
-  return [ungrouped, ...groups];
 }
 
 function taskDestination(task: Task): Destination {
@@ -354,31 +318,21 @@ function App() {
   const areaIndex = areas.findIndex(({ id }) => id === areaId);
   const area = areas[areaIndex];
   const project = projects.find(({ id }) => id === projectId);
+  const activeViewContext = { view, today, tomorrow, tagId, areaId, projectId, projects };
   const projectHeadings = headings.filter((heading) => heading.projectId === projectId);
   const headingId = projectHeadings.some((heading) => heading.id === captureHeadingId) ? captureHeadingId : null;
   const projectArea = areas.find(({ id }) => id === project?.areaId);
   const projectSiblings = project ? projects.filter((item) => item.areaId === project.areaId) : [];
   const projectIndex = projectSiblings.findIndex(({ id }) => id === projectId);
   const pageTitle = (tagId ? displayedTag?.name ?? t("Tag results") : undefined) ?? project?.title ?? area?.name ?? (isBuiltIn(view) ? viewTitle[view] : projectId ? t("Project") : t("Area"));
-  const membershipByTarget = new Map<string, Set<string>>();
-  for (const link of tagCatalog.memberships) {
-    const key = tagTargetKey(link);
-    const existing = membershipByTarget.get(key);
-    if (existing) existing.add(link.tagId);
-    else membershipByTarget.set(key, new Set([link.tagId]));
-  }
-  const activeTagFilters = (tagFiltersByView[view] ?? []).filter((id) => tagCatalog.tags.some((tag) => tag.id === id));
+  const { membershipByTarget, activeTagFilters, matchesTags } = createTagFilter(
+    tagCatalog, tagId, tagFiltersByView[view] ?? [], revealedTask?.view === view ? revealedTask.id : null,
+  );
   function setViewTagFilters(update: (ids: string[]) => string[]) {
     setTagFiltersByView((current) => ({ ...current, [view]: update(current[view] ?? []) }));
     setSelection(emptySelection);
     setSelectedTodayProject(null);
     setRevealedTask(null);
-  }
-  function matchesTags(kind: TagTarget["kind"], id: string) {
-    const assigned = membershipByTarget.get(tagTargetKey({ kind, id }));
-    if (tagId) return assigned?.has(tagId) ?? false;
-    if (kind === "task" && revealedTask?.view === view && revealedTask.id === id) return true;
-    return activeTagFilters.every((tag) => assigned?.has(tag));
   }
   const inboxCount = tasks.filter((task) => !task.standalone && task.areaId === null && task.projectId === null).length;
   const moveOptions = moveChoices(areas, projects, headings);
@@ -937,23 +891,6 @@ function App() {
     return { original, destination, unavailable };
   }
 
-  function taskPaused(task: Task, availableProjects = projects) {
-    return task.paused || availableProjects.some((item) => item.id === task.projectId && item.paused);
-  }
-
-  function matchesActiveView(task: Task, availableProjects = projects) {
-    if (tagId) return true;
-    if (view === "today") return todaySection(task, today, taskPaused(task, availableProjects)) !== null;
-    if (view === "anytime") return isAnytime(task, today, taskPaused(task, availableProjects),
-      task.standalone || task.areaId !== null || task.projectId !== null);
-    if (view === "someday") return task.paused;
-    if (view === "tomorrow") return startsTomorrow(task, tomorrow, taskPaused(task, availableProjects));
-    if (view === "deadlines") return task.deadline !== null;
-    if (view === "upcoming") return upcomingNodes(task, today, taskPaused(task, availableProjects)).length > 0;
-    if (view === "all-projects") return false;
-    return task.areaId === areaId && task.projectId === projectId && !task.standalone;
-  }
-
   async function openHeadingDialog(mode: "edit" | "delete", heading: Heading | "new", trigger: HTMLElement) {
     if (headingWritePending.current || projectWritePending.current || lifecycleNow.current
         || editingNow.current || checklistNow.current || savingNow.current) return;
@@ -1056,7 +993,7 @@ function App() {
     if (lifecycleNow.current || editingNow.current || checklistNow.current || savingNow.current) {
       throw new Error("A task write is in progress");
     }
-    const leavesView = !matchesActiveView({ ...task, ...dates });
+    const leavesView = !matchesActiveView({ ...task, ...dates }, activeViewContext);
     lifecycleNow.current = true;
     setLifecycleBusy(true);
     try {
@@ -1179,7 +1116,7 @@ function App() {
       const updated = new Map(result.value.map((item) => [item.id, item]));
       setTasks((items) => items.map((item) => updated.get(item.id) ?? item));
       updateBusinessHistory(result.history);
-      const removed = new Set(result.value.filter((item) => !matchesActiveView(item)).map(({ id }) => id));
+      const removed = new Set(result.value.filter((item) => !matchesActiveView(item, activeViewContext)).map(({ id }) => id));
       if (removed.size > 0) setSelection((current) => selectionAfterRemoval(current, visibleIds, removed));
       showOutcome(paused ? format("{count} paused · Available in Someday", { count: result.value.length })
         : format("{count} resumed · {locations}", {
@@ -1326,71 +1263,15 @@ function App() {
     </a>;
   }
 
-  const historyDays = view === "logbook"
-    ? historyByDay([...history, ...projectHistory].sort((a, b) => (b.endedAt ?? "").localeCompare(a.endedAt ?? "")), historyFilter, timeZone)
-    : new Map<string, (Task | ProjectLog)[]>();
-  const unfilteredTasksInView = activeView ? tasks.filter((task) => matchesActiveView(task)) : [];
-  const activeTasksInView = unfilteredTasksInView.filter((task) => matchesTags("task", task.id));
-  const projectGroups = project ? groupProjectTasks(activeTasksInView, projectHeadings) : [];
   const orderForDay = todayOrder?.day === today ? todayOrder.entries : null;
-  const dayRows = view === "today" ? applyDayOrder<TodayRow>([
-    ...projects.filter((item) => todaySection(item, today, item.paused)).map((item): TodayRow => ({ key: `project:${item.id}`, kind: "project", item })),
-    ...unfilteredTasksInView.map((item): TodayRow => ({ key: `task:${item.id}`, kind: "task", item })),
-  ], orderForDay ?? []) : [];
-  const dayGroups = todaySections.map(({ id, title }) => {
-    const groups = new Map<string | null, TodayRow[]>();
-    for (const row of dayRows) {
-      const paused = row.kind === "project" ? row.item.paused : taskPaused(row.item);
-      if (todaySection(row.item, today, paused) !== id || !matchesTags(row.kind, row.item.id)) continue;
-      const owner = !groupToday ? null : row.kind === "project" ? row.item.id : row.item.projectId;
-      const group = groups.get(owner);
-      if (group) group.push(row);
-      else groups.set(owner, [row]);
-    }
-    return { id, title, groups };
+  const {
+    historyDays, projectGroups, dayRows, dayGroups, todayGroupByTask,
+    upcomingGroups, upcomingTaskDays, upcomingDates, visibleTasks, visibleIds,
+  } = projectWorkspace({
+    ...activeViewContext,
+    activeView, hasProject: Boolean(project), projectHeadings, tasks, history, projectHistory,
+    historyFilter, timeZone, orderForDay, groupToday, upcomingCaptureDay, matchesTags,
   });
-  const todayGroupByTask = new Map<string, TodayRow[]>();
-  for (const { groups } of dayGroups) {
-    for (const rows of groups.values()) {
-      for (const row of rows) {
-        if (row.kind === "task") todayGroupByTask.set(row.item.id, rows);
-      }
-    }
-  }
-  const upcomingGroups = new Map<string, UpcomingRow[]>();
-  const upcomingTaskDays = new Map<string, string>();
-  if (view === "upcoming") {
-    const rows: TodayRow[] = [
-      ...projects.filter((item) => matchesTags("project", item.id)).map((item): TodayRow => ({ key: `project:${item.id}`, kind: "project", item })),
-      ...activeTasksInView.map((item): TodayRow => ({ key: `task:${item.id}`, kind: "task", item })),
-    ];
-    upcomingGroups.set(upcomingCaptureDay, []);
-    for (const row of rows) {
-      const paused = row.kind === "project" ? row.item.paused : taskPaused(row.item);
-      for (const node of upcomingNodes(row.item, today, paused)) {
-        const dateRows = upcomingGroups.get(node.day) ?? [];
-        dateRows.push({ ...row, ...node });
-        upcomingGroups.set(node.day, dateRows);
-      }
-    }
-  }
-  const upcomingDates = [...upcomingGroups.keys()].sort();
-  const upcomingTasks: Task[] = [];
-  for (const day of upcomingDates) {
-    for (const row of upcomingGroups.get(day) ?? []) {
-      if (row.kind === "task" && !upcomingTaskDays.has(row.item.id)) {
-        upcomingTaskDays.set(row.item.id, day);
-        upcomingTasks.push(row.item);
-      }
-    }
-  }
-  const visibleTasks = activeView ? project ? projectGroups.flatMap((group) => group.tasks)
-    : view === "today" ? dayGroups.flatMap(({ groups }) => Array.from(groups.values()).flat()
-      .flatMap((row) => row.kind === "task" ? [row.item] : []))
-      : view === "upcoming" ? upcomingTasks
-        : view === "deadlines" ? [...activeTasksInView].sort(byDeadline) : activeTasksInView
-    : view === "trash" ? history : Array.from(historyDays.values()).flat().filter((entry): entry is Task => !("canReopen" in entry));
-  const visibleIds = visibleTasks.map(({ id }) => id);
   const selectedTasks = visibleTasks.filter(({ id }) => selection.ids.has(id));
   const selectedTask = selectedTasks.length === 1 ? selectedTasks[0] : null;
   const selectedTodayKeys = new Set(selectedTasks.map(({ id }) => `task:${id}`));
@@ -1675,8 +1556,9 @@ function App() {
       const returnToProject = Boolean(replayedProjectView && projectIsActive && direction === "undo"
         && view === "logbook" && value.selection?.view === replayedProjectView);
       const nextView = returnToProject && replayedProjectView ? replayedProjectView : view;
+      const replayViewContext = { ...activeViewContext, projects: projection.projects };
       const visible = returnToProject ? activeTasks.filter((task) => task.projectId === value.projectId)
-        : activeView ? activeTasks.filter((task) => matchesActiveView(task, projection.projects)) : projection.archive ?? [];
+        : activeView ? activeTasks.filter((task) => matchesActiveView(task, replayViewContext)) : projection.archive ?? [];
       const nextProject = returnToProject ? value.projectId : projectId;
       const ordered = nextView === "logbook" ? Array.from(historyByDay(visible, historyFilter, timeZone).values()).flat()
         : nextProject ? groupProjectTasks(visible, projection.headings.filter((item) => item.projectId === nextProject)).flatMap((group) => group.tasks)
@@ -1888,7 +1770,7 @@ function App() {
       const activeTasks = applyTaskProjection(value.projection);
       updateBusinessHistory(history);
       setMovingTasks(null);
-      const inView = activeTasks.filter((task) => matchesActiveView(task));
+      const inView = activeTasks.filter((task) => matchesActiveView(task, activeViewContext));
       const ordered = projectId
         ? groupProjectTasks(inView, value.projection.headings.filter((heading) => heading.projectId === projectId)).flatMap((group) => group.tasks)
         : inView;
@@ -2379,7 +2261,7 @@ function App() {
   function renderActiveTask(task: Task, controls?: React.ReactNode, node?: UpcomingNode) {
     const secondaryNode = node && upcomingTaskDays.get(task.id) !== node.day;
     const chosenDay = task.id === editDraft?.id && node && editDay;
-    const hasChosenDay = chosenDay && upcomingNodes(task, today, taskPaused(task)).some(({ day }) => day === chosenDay);
+    const hasChosenDay = chosenDay && upcomingNodes(task, today, taskPaused(task, projects)).some(({ day }) => day === chosenDay);
     const editing = editDraft?.id === task.id && (hasChosenDay ? chosenDay === node?.day : !secondaryNode);
     const selectionProps = selectionControl(task);
     const suffix = secondaryNode ? `-${node.day}` : "";
@@ -2444,7 +2326,7 @@ function App() {
           {contentSummary && <button type="button" className="secondary task-summary" aria-haspopup="dialog"
             aria-label={format("{content} for {name}", { content: contentSummary, name: task.title })}
             onClick={(event) => readTaskContent(task, event.currentTarget)}>{contentSummary}</button>}
-          {taskPaused(task) && view !== "someday" && <span className="task-status">
+          {taskPaused(task, projects) && view !== "someday" && <span className="task-status">
             {task.paused ? t("Paused") : t("Project paused")}</span>}
           {!node && task.deadline && <Deadline day={task.deadline} today={today} />}
           {controls}
@@ -3074,7 +2956,8 @@ function App() {
                   {todayOrderError && <p role="alert">{t("Today order couldn’t load.")} <button type="button" className="secondary"
                     onClick={() => setOrderAttempt((attempt) => attempt + 1)}>{t("Try again")}</button></p>}
                   {projectStatus === "loading" && <p role="status">{t("Opening projects…")}</p>}
-                  {projectStatus === "ready" && dayGroups.map(({ id, title, groups }) => {
+                  {projectStatus === "ready" && dayGroups.map(({ id, groups }) => {
+                    const title = todaySectionTitles[id];
                     if (groups.size === 0 && id !== "daytime") return null;
                     return <section className="date-section" key={id} aria-labelledby={`today-${id}`}>
                       <h2 id={`today-${id}`}>{title}</h2>

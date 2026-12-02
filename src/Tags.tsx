@@ -2,15 +2,8 @@ import { format, localizeMessage, t } from "./shared/i18n/locale";
 import { useEffect, useRef, useState } from "react";
 import type { FormEvent } from "react";
 
-export type Tag = { id: string; name: string };
-export type TagTarget = { kind: "task" | "project"; id: string };
-export type TagCatalog = { tags: Tag[]; memberships: (TagTarget & { tagId: string })[] };
-export type TagEdit =
-  | { action: "save"; id: string; name: string; create: boolean }
-  | { action: "delete"; id: string }
-  | { action: "assign"; id: string; targets: TagTarget[]; present: boolean };
-
-export const tagTargetKey = ({ kind, id }: TagTarget) => `${kind}:${id}`;
+import { tagTargetKey } from "./features/tags/catalog";
+import type { TagCatalog, TagEdit, TagTarget } from "./features/tags/catalog";
 
 export function TagDialog({ mode, catalog, tasks, projects, selectedProjects, onEdit, onClose }: {
   mode: "manage" | "assign";
