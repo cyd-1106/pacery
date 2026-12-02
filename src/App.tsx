@@ -1,5 +1,5 @@
 import { format, localizeMessage, shortcut, t } from "./locale";
-import { useEffect, useEffectEvent, useLayoutEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useEffectEvent, useLayoutEffect, useRef, useState } from "react";
 import type { FormEvent, KeyboardEvent, MouseEvent, PointerEvent } from "react";
 import { invoke, isTauri } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
@@ -297,6 +297,14 @@ function App() {
     setOutcome({ message, visible: true });
   }
   const [editDraft, setEditDraft] = useState<Task | null>(null);
+  const [editDay, setEditDay] = useState<string | null>(null);
+  const focusEditTitle = useCallback((control: HTMLTextAreaElement | null) => {
+    if (!control) return;
+    const viewport = control.closest(".page")?.getBoundingClientRect();
+    const bounds = control.getBoundingClientRect();
+    const visible = viewport && bounds.bottom > viewport.top && bounds.top < viewport.bottom;
+    control.focus({ preventScroll: Boolean(visible) });
+  }, []);
   const [readingTask, setReadingTask] = useState<{ task: Task; section?: TaskContentSection } | null>(null);
   const readingTrigger = useRef<HTMLElement | null>(null);
   const [editError, setEditError] = useState("");
@@ -667,7 +675,7 @@ function App() {
 
   useLayoutEffect(() => {
     if (editDraft || !editorReturnFocus.current) return;
-    const control = document.getElementById(`edit-${editorReturnFocus.current}`);
+    const control = rowControl(editorReturnFocus.current);
     editorReturnFocus.current = null;
     (control ?? input.current ?? document.getElementById(view))?.focus();
   }, [editDraft, view]);
@@ -756,6 +764,7 @@ function App() {
     }
 
     const original = tasks.find(({ id }) => id === editDraft.id);
+    const occurrence = view === "upcoming" ? upcomingFocusNode.current : null;
     editingNow.current = true;
     setEditingBusy(true);
     setEditError("");
@@ -772,8 +781,10 @@ function App() {
         setAnnouncement(t("Task updated."));
       }
       if (scheduleEditor?.inline && next?.id !== editDraft.id) setScheduleEditor(null);
-      if (next) setEditDraft(next);
-      else if (restoreFocus) closeEditor(editDraft.id);
+      if (next) {
+        if (next.id !== editDraft.id) setEditDay(occurrence?.id === next.id ? occurrence.day : null);
+        setEditDraft(next);
+      } else if (restoreFocus) closeEditor(editDraft.id);
       else setEditDraft(null);
       return true;
     } catch {
@@ -1965,10 +1976,14 @@ function App() {
   }
 
   function openEditor(task: Task) {
-    if (lifecycleNow.current || checklistNow.current || editingNow.current) return;
+    if (lifecycleNow.current || checklistNow.current || editingNow.current || editDraft?.id === task.id) return;
     setSelectedTodayProject(null);
+    const occurrence = view === "upcoming" ? upcomingFocusNode.current : null;
     if (editDraft) void saveEdit(task);
-    else setEditDraft(task);
+    else {
+      setEditDay(occurrence?.id === task.id ? occurrence.day : null);
+      setEditDraft(task);
+    }
   }
 
   function selectionKeys(event: KeyboardEvent<HTMLButtonElement>, task: Task) {
@@ -2147,8 +2162,9 @@ function App() {
     if (event.key === "Escape" && editDraft && !editingNow.current && !checklistNow.current) {
       event.preventDefault();
       closeEditor(editDraft.id);
-    } else if (event.key === "Enter" && (event.metaKey || event.ctrlKey) &&
-        !(event.target instanceof Element && event.target.closest(".checklist, .inline-schedule"))) {
+    } else if (event.key === "Enter" && event.target instanceof Element &&
+        (event.target.id === "edit-title" ||
+          ((event.metaKey || event.ctrlKey) && !event.target.closest(".checklist, .inline-schedule")))) {
       event.preventDefault();
       void saveEdit();
     }
@@ -2362,6 +2378,9 @@ function App() {
 
   function renderActiveTask(task: Task, controls?: React.ReactNode, node?: UpcomingNode) {
     const secondaryNode = node && upcomingTaskDays.get(task.id) !== node.day;
+    const chosenDay = task.id === editDraft?.id && node && editDay;
+    const hasChosenDay = chosenDay && upcomingNodes(task, today, taskPaused(task)).some(({ day }) => day === chosenDay);
+    const editing = editDraft?.id === task.id && (hasChosenDay ? chosenDay === node?.day : !secondaryNode);
     const selectionProps = selectionControl(task);
     const suffix = secondaryNode ? `-${node.day}` : "";
     const notes = Boolean(task.notes.trim());
@@ -2372,34 +2391,76 @@ function App() {
     return (
       <li key={task.id} data-selected={selection.ids.has(task.id)} data-move-row={task.id}
         onContextMenu={(event) => rowContextMenu(event, task)}
+        onKeyDown={editing ? editKeys : undefined}
         data-move-title={task.title} data-move-target={view === "today" ? todayOrderDestination
           : view === "inbox" || areaId || projectId ? destinationKey(taskDestination(task)) : undefined}>
-        {task.id === editDraft?.id && !secondaryNode ? (
-          <div className="task-editor" onKeyDown={editKeys}>
-            <form
-              className="task-fields"
-              id="task-edit-form"
-              onSubmit={(event) => { event.preventDefault(); void saveEdit(); }}
-              onCompositionStart={() => { composing.current = true; }}
-              onCompositionEnd={compositionEnded}
-            >
-              <label htmlFor="edit-title" className="sr-only">{t("Title")}</label>
-              <input
+        <div className="task-row" onDoubleClick={(event) => {
+          if (editing || event.shiftKey || event.metaKey || event.ctrlKey || !(event.target instanceof Element)) return;
+          if (event.target.closest("button, a")?.matches(":not(.task-title)")) return;
+          if (node) upcomingFocusNode.current = { id: task.id, day: node.day };
+          openEditor(task);
+        }}>
+          <button className="complete-task" id={`lifecycle-${task.id}${suffix}`} type="button" aria-label={format("Complete {name}", { name: task.title })} disabled={lifecycleBusy || checklistBusy} onClick={(event) => void changeLifecycle([task], "complete", event.currentTarget)} />
+          {editing && editDraft ? (
+            <div className="task-title-editor">
+              {/* Use the same wrapping as the task button to size the field. */}
+              <span className="task-title" aria-hidden="true">{editDraft.title}{"\u200b"}</span>
+              <textarea
+                className="task-title"
                 id="edit-title"
-                autoFocus
+                ref={focusEditTitle}
+                rows={1}
+                form="task-edit-form"
+                aria-label={t("Title")}
                 value={editDraft.title}
                 readOnly={editingBusy || lifecycleBusy}
+                onFocus={() => { if (node) upcomingFocusNode.current = { id: task.id, day: node.day }; }}
+                onCompositionStart={() => { composing.current = true; }}
+                onCompositionEnd={compositionEnded}
                 onChange={(event) => {
-                  const title = event.target.value;
+                  const title = event.target.value.replace(/[\r\n]/g, "");
                   setEditDraft((current) => current && { ...current, title });
                 }}
               />
+            </div>
+          ) : (
+            <button className="task-title" type="button" {...selectionProps} id={`edit-${task.id}${suffix}`}
+              tabIndex={secondaryNode ? 0 : selectionProps.tabIndex}
+              onFocus={() => { if (node) upcomingFocusNode.current = { id: task.id, day: node.day }; }}
+              onClick={(event) => {
+                if (node) upcomingFocusNode.current = { id: task.id, day: node.day };
+                selectionProps.onClick(event);
+              }}
+              onPointerDown={(event) => {
+                if (!node && !editDraft && canMoveTasks()) {
+                  const sources = selection.ids.has(task.id) ? selectedTasks : [task];
+                  taskDrag.start(event, sources, new Set(sources.map((source) => destinationKey(taskDestination(source)))));
+                }
+              }}>
+              {task.title}
+            </button>
+          )}
+          {showPath && <span className="task-source">{taskPath(task)}</span>}
+          {contentSummary && <button type="button" className="secondary task-summary" aria-haspopup="dialog"
+            aria-label={format("{content} for {name}", { content: contentSummary, name: task.title })}
+            onClick={(event) => readTaskContent(task, event.currentTarget)}>{contentSummary}</button>}
+          {taskPaused(task) && view !== "someday" && <span className="task-status">
+            {task.paused ? t("Paused") : t("Project paused")}</span>}
+          {!node && task.deadline && <Deadline day={task.deadline} today={today} />}
+          {controls}
+        </div>
+        {editing && editDraft && <div className="task-expansion">
+          <div className="task-editor">
+            <form className="task-fields" id="task-edit-form"
+              onSubmit={(event) => { event.preventDefault(); void saveEdit(); }}>
               <label htmlFor="edit-notes">{t("Notes")}</label>
               <textarea
                 id="edit-notes"
                 rows={3}
                 value={editDraft.notes}
                 readOnly={editingBusy || lifecycleBusy}
+                onCompositionStart={() => { composing.current = true; }}
+                onCompositionEnd={compositionEnded}
                 onChange={(event) => {
                   const notes = event.target.value;
                   setEditDraft((current) => current && { ...current, notes });
@@ -2438,7 +2499,7 @@ function App() {
               onSave={(expected, dates) => saveInlineSchedule(task, expected, dates)} onClose={closeSchedule} />}
             <small className="task-editor-note">{t("Dates and checklist changes are saved separately.")}</small>
             <div className="edit-actions task-editor-actions">
-              <button type="submit" form="task-edit-form" disabled={editingBusy || lifecycleBusy || checklistBusy}>{t("Save changes")}</button>
+              <button className="secondary task-editor-save" type="submit" form="task-edit-form" disabled={editingBusy || lifecycleBusy || checklistBusy}>{t("Save changes")}</button>
               <button className="secondary" type="button" disabled={editingBusy || lifecycleBusy || checklistBusy} onClick={() => closeEditor(task.id)}>
                 {t("Discard changes")}
               </button>
@@ -2453,37 +2514,7 @@ function App() {
               </ActionDisclosure>
             </div>
           </div>
-        ) : (
-          <div className="task-row">
-            <button className="complete-task" id={`lifecycle-${task.id}${suffix}`} type="button" aria-label={format("Complete {name}", { name: task.title })} disabled={lifecycleBusy || checklistBusy} onClick={(event) => void changeLifecycle([task], "complete", event.currentTarget)} />
-          <button className="task-title" type="button" {...selectionProps} id={`edit-${task.id}${suffix}`}
-            tabIndex={secondaryNode ? 0 : selectionProps.tabIndex}
-            onFocus={() => { if (node) upcomingFocusNode.current = { id: task.id, day: node.day }; }}
-            onClick={(event) => {
-              if (node) upcomingFocusNode.current = { id: task.id, day: node.day };
-              selectionProps.onClick(event);
-            }}
-            onPointerDown={(event) => {
-              if (!node && !editDraft && canMoveTasks()) {
-                const sources = selection.ids.has(task.id) ? selectedTasks : [task];
-                taskDrag.start(event, sources, new Set(sources.map((source) => destinationKey(taskDestination(source)))));
-              }
-            }}
-            onDoubleClick={(event) => {
-              if (!event.shiftKey && !event.metaKey && !event.ctrlKey) openEditor(task);
-            }}>
-              {task.title}
-            </button>
-            {showPath && <span className="task-source">{taskPath(task)}</span>}
-            {contentSummary && <button type="button" className="secondary task-summary" aria-haspopup="dialog"
-              aria-label={format("{content} for {name}", { content: contentSummary, name: task.title })}
-              onClick={(event) => readTaskContent(task, event.currentTarget)}>{contentSummary}</button>}
-            {taskPaused(task) && view !== "someday" && <span className="task-status">
-              {task.paused ? t("Paused") : t("Project paused")}</span>}
-            {!node && task.deadline && <Deadline day={task.deadline} today={today} />}
-            {controls}
-          </div>
-        )}
+        </div>}
       </li>
     );
   }

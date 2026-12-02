@@ -176,7 +176,7 @@ export function Checklist({ taskId, items, history, disabled, save }: Props) {
               composing.current = false;
               lastComposition.current = performance.now();
             }} />
-          <button type="submit" disabled={unavailable || !(editing?.text ?? draft).trim()}>{editing ? t("Save item") : t("Add item")}</button>
+          <button className="secondary task-editor-save" type="submit" disabled={unavailable || !(editing?.text ?? draft).trim()}>{editing ? t("Save item") : t("Add item")}</button>
           {editing && <button className="secondary" type="button" disabled={unavailable} onClick={() => setEditing(null)}>{t("Cancel edit")}</button>}
         </div>
       </form>

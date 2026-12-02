@@ -54,8 +54,10 @@ export function ScheduleDialog({ target, field, initialStart, moveStart, batch, 
 
   useLayoutEffect(() => {
     if (dialog.current && !dialog.current.open) dialog.current.showModal();
-    dateInput.current?.focus();
-  }, [selectedField]);
+    const control = dateInput.current;
+    const openingInline = Boolean(control?.closest(".inline-schedule")?.getAnimations().length);
+    control?.focus({ preventScroll: openingInline });
+  }, [inline, selectedField]);
 
   function dismiss() {
     dialog.current?.close();
@@ -134,19 +136,22 @@ export function ScheduleDialog({ target, field, initialStart, moveStart, batch, 
       {error && <p className="error" role="alert">{error}</p>}
       <div className="edit-actions">
         <button className="secondary" type="button" disabled={saving} onClick={dismiss}>{t("Cancel")}</button>
-        <button type="submit" disabled={saving}>{saving ? t("Saving…") : conflict ? batch ? t("Keep deadlines") : t("Keep both dates") : t("Save date")}</button>
+        <button className={inline ? "secondary task-editor-save" : undefined} type="submit" disabled={saving}>{saving ? t("Saving…") : conflict ? batch ? t("Keep deadlines") : t("Keep both dates") : t("Save date")}</button>
       </div>
     </form>
   );
   if (inline) {
-    return <section id="inline-schedule" className="inline-schedule" aria-labelledby="schedule-title" onKeyDown={(event) => {
+    return <section id="inline-schedule" className="inline-schedule" aria-label={title} onAnimationEnd={(event) => {
+      if (event.target === event.currentTarget && document.activeElement === dateInput.current) {
+        dateInput.current?.scrollIntoView({ block: "nearest" });
+      }
+    }} onKeyDown={(event) => {
       if (event.key !== "Escape" || event.nativeEvent.isComposing || event.nativeEvent.keyCode === 229) return;
       event.preventDefault();
       event.stopPropagation();
       if (!busy.current) dismiss();
     }}>
-      <h3 id="schedule-title">{title}</h3>
-      {form}
+      <div>{form}</div>
     </section>;
   }
   return <dialog ref={dialog} aria-labelledby="schedule-title" onCancel={(event) => {
