@@ -367,12 +367,13 @@ button:disabled {
 .task-source { flex: 0 1 auto; min-width: 0; max-width: 38%; color: var(--secondary); font-size: var(--task-meta-size); overflow-wrap: anywhere; }
 .today-view-actions button { min-height: 34px; padding: 5px 10px; }
 
-.complete-task {
+.complete-task, .complete-task:disabled {
   display: grid;
   place-items: center;
   flex: 0 0 34px;
   padding: 0;
   background: transparent;
+  border-color: transparent;
   color: var(--secondary);
 }
 
