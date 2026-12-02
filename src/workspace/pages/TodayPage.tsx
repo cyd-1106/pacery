@@ -7,11 +7,11 @@ import { Deadline } from "../../features/tasks/TaskRow";
 import type { TodaySection } from "../../features/scheduling/dateViews";
 import type { View } from "../views";
 
-const todaySectionTitles: Record<TodaySection, string> = {
-  daytime: t("Daytime"),
-  tonight: t("Tonight"),
-  pausedDue: t("Paused but due"),
-};
+const todaySectionTitles = {
+  daytime: "Daytime",
+  tonight: "Tonight",
+  pausedDue: "Paused but due",
+} as const satisfies Record<TodaySection, string>;
 
 export function TodayPage({
   groupToday, todayOrderError, projectStatus, dayGroups, projects, today, taskWriteBusy, selectedProject,
@@ -34,7 +34,7 @@ export function TodayPage({
         onClick={onRetryOrder}>{t("Try again")}</button></p>}
       {projectStatus === "loading" && <p role="status">{t("Opening projects…")}</p>}
       {projectStatus === "ready" && dayGroups.map(({ id, groups }) => {
-        const title = todaySectionTitles[id];
+        const title = t(todaySectionTitles[id]);
         if (groups.size === 0 && id !== "daytime") return null;
         return <section className="date-section" key={id} aria-labelledby={`today-${id}`}>
           <h2 id={`today-${id}`}>{title}</h2>

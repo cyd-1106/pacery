@@ -1,14 +1,20 @@
 import { t } from "../shared/i18n/locale";
 
-export const viewTitle = {
-  inbox: t("Inbox"), today: t("Today"), anytime: t("Anytime"), someday: t("Someday"), upcoming: t("Upcoming"),
-  tomorrow: t("Tomorrow"), deadlines: t("Deadlines"), "all-projects": t("All Projects"),
-  logbook: t("Logbook"), trash: t("Trash"), archive: t("Archive"),
-};
-export const viewChoices = (Object.keys(viewTitle) as (keyof typeof viewTitle)[]).map((id) => ({ id, title: viewTitle[id] }));
-
-export function isBuiltIn(view: string): view is keyof typeof viewTitle {
-  return Object.prototype.hasOwnProperty.call(viewTitle, view);
+const viewLabels = {
+  inbox: "Inbox", today: "Today", anytime: "Anytime", someday: "Someday", upcoming: "Upcoming",
+  tomorrow: "Tomorrow", deadlines: "Deadlines", "all-projects": "All Projects",
+  logbook: "Logbook", trash: "Trash", archive: "Archive",
+} as const;
+export function viewTitle(id: keyof typeof viewLabels) {
+  return t(viewLabels[id]);
 }
 
-export type View = keyof typeof viewTitle | `project:${string}` | `tag:${string}`;
+export function viewChoices() {
+  return Object.keys(viewLabels).filter(isBuiltIn).map((id) => ({ id, title: viewTitle(id) }));
+}
+
+export function isBuiltIn(view: string): view is keyof typeof viewLabels {
+  return Object.prototype.hasOwnProperty.call(viewLabels, view);
+}
+
+export type View = keyof typeof viewLabels | `project:${string}` | `tag:${string}`;

@@ -93,6 +93,13 @@ pub(crate) fn menu_event(app: &AppHandle, event: tauri::menu::MenuEvent) {
     let result = match event.id().as_ref() {
         "quick-entry-open" => crate::quick_entry::open(app),
         "show-workspace" => show_workspace(app),
+        "workspace-settings" => show_workspace(app).and_then(|()| {
+            app.emit_to(
+                tauri::EventTarget::webview_window("main"),
+                "workspace-menu",
+                "workspace-settings",
+            )
+        }),
         id @ ("workspace-new" | "workspace-find" | "workspace-go" | "workspace-help"
         | "workspace-complete" | "workspace-move" | "workspace-trash") => focused_window(app)
             .filter(|window| window.label() == "main")
@@ -131,10 +138,27 @@ pub(crate) fn menu_event(app: &AppHandle, event: tauri::menu::MenuEvent) {
 
 pub(crate) fn menu(app: &AppHandle) -> tauri::Result<Menu<Wry>> {
     let menu = Menu::default(app)?;
-    for item in menu.items()? {
+    for (index, item) in menu.items()?.into_iter().enumerate() {
         let MenuItemKind::Submenu(submenu) = item else {
             continue;
         };
+        if index == 0 {
+            // The first submenu is the application menu on macOS.
+            submenu.insert_items(
+                &[
+                    &MenuItem::with_id(
+                        app,
+                        "workspace-settings",
+                        localized("Settings…", "设置…"),
+                        true,
+                        Some("Cmd+,"),
+                    )?,
+                    &PredefinedMenuItem::separator(app)?,
+                ],
+                2,
+            )?;
+            continue;
+        }
         match submenu.text()?.as_str() {
             "File" => {
                 submenu.prepend_items(&[

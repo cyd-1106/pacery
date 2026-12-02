@@ -40,7 +40,7 @@ import type { UpcomingNode } from "../features/scheduling/dateViews";
 import { useWorkspaceSchedule } from "../features/scheduling/useWorkspaceSchedule";
 import type { ScheduleEditor } from "../features/scheduling/useWorkspaceSchedule";
 import { useLocalCalendar } from "../features/scheduling/useLocalCalendar";
-import { AppearanceControl } from "../shared/styles/appearance";
+import { SettingsDialog } from "../features/settings/SettingsDialog";
 import { isTextControl } from "../shared/ui/isTextControl";
 import { taskDestination } from "../features/tasks/taskDestinations";
 import { useTaskMove } from "../features/tasks/useTaskMove";
@@ -79,7 +79,7 @@ type SearchContext = {
 type ResolvedSearchHit = SearchHit & { task?: Task };
 type FindFocus ={ view: View; id: string; detail?: { taskId: string; section: TaskContentSection } };
 type WorkspaceMenuAction = "workspace-new" | "workspace-find" | "workspace-go" | "workspace-help" |
-  "workspace-complete" | "workspace-move" | "workspace-trash";
+  "workspace-complete" | "workspace-move" | "workspace-trash" | "workspace-settings";
 type Outcome = { message: string; visible: boolean };
 const quickEntryAvailable = isTauri() && /Macintosh/.test(navigator.userAgent);
 const lastViewKey = "pacery.lastView";
@@ -93,12 +93,12 @@ function initialView(): View {
   return "today";
 }
 
-const deadlineDragHint = t("Use the deadline action to change this date.");
+const deadlineDragHint = "Use the deadline action to change this date.";
 
 function UpcomingDragPreview({ preview }: { preview: DragPreview<UpcomingDragSource> }) {
   const { row, field } = preview.source;
   const day = preview.target?.key;
-  const reason = field === "deadline" ? deadlineDragHint : preview.target?.reason ?? (day ? null : t("Drop on a date"));
+  const reason = field === "deadline" ? t(deadlineDragHint) : preview.target?.reason ?? (day ? null : t("Drop on a date"));
   return <PointerDropPreview preview={preview} reason={reason}>
     <strong>{row.item.title}</strong>
     {field === "startDate" && <>
@@ -138,6 +138,7 @@ export default function Workspace() {
   const [workspaceSettingsOpen, setWorkspaceSettingsOpen] = useState(false);
   const workspaceSettings = useRef<HTMLDialogElement>(null);
   const settingsButton = useRef<HTMLButtonElement>(null);
+  const settingsTrigger = useRef<HTMLElement | null>(null);
   const [shortcutSettings, setShortcutSettings] = useState(false);
   const shortcutSettingsTrigger = useRef<HTMLButtonElement | null>(null);
   const [compactNavOpen, setCompactNavOpen] = useState(false);
@@ -239,7 +240,7 @@ export default function Workspace() {
   const projectHeadings = headings.filter((heading) => heading.projectId === projectId);
   const projectSiblings = projects;
   const projectIndex = projectSiblings.findIndex(({ id }) => id === projectId);
-  const pageTitle = (tagId ? displayedTag?.name ?? t("Tag results") : undefined) ?? project?.title ?? (isBuiltIn(view) ? viewTitle[view] : t("Project"));
+  const pageTitle = (tagId ? displayedTag?.name ?? t("Tag results") : undefined) ?? project?.title ?? (isBuiltIn(view) ? viewTitle(view) : t("Project"));
   const { membershipByTarget, activeTagFilters, matchesTags } = createTagFilter(
     tagCatalog, tagId, tagFiltersByView[view] ?? [], revealedTask?.view === view ? revealedTask.id : null,
   );
@@ -311,10 +312,17 @@ export default function Workspace() {
     if (workspaceSettingsOpen && !workspaceSettings.current?.open) workspaceSettings.current?.showModal();
   }, [workspaceSettingsOpen]);
 
+  function openWorkspaceSettings(trigger: HTMLElement | null) {
+    settingsTrigger.current = trigger;
+    setWorkspaceSettingsOpen(true);
+  }
+
   function closeWorkspaceSettings() {
     workspaceSettings.current?.close();
     setWorkspaceSettingsOpen(false);
-    settingsButton.current?.focus({ preventScroll: true });
+    const trigger = settingsTrigger.current;
+    (trigger?.isConnected && trigger !== document.body ? trigger : settingsButton.current)?.focus({ preventScroll: true });
+    settingsTrigger.current = null;
   }
 
   function openShortcutSettings(trigger: HTMLButtonElement) {
@@ -350,6 +358,7 @@ export default function Workspace() {
   const onWorkspaceMenu = useEffectEvent((action: WorkspaceMenuAction) => {
     if (composing.current || document.querySelector("dialog[open]")) return;
     const control = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+    if (action === "workspace-settings") return openWorkspaceSettings(control);
     if (action === "workspace-new") openCapture();
     if (action === "workspace-find" || action === "workspace-go") openViewMenu(control, action === "workspace-go");
     if (action === "workspace-help") {
@@ -1309,7 +1318,7 @@ export default function Workspace() {
       const startDrag = (event: PointerEvent<HTMLElement>) => {
         if (taskWriteBusy || projectWorking || editDraft || !canMoveTasks()) return;
         dateDrag.start(event, [{ id: row.item.id, row, field, trigger: event.currentTarget }],
-          new Set([row.day]), isStart ? null : deadlineDragHint);
+          new Set([row.day]), isStart ? null : t(deadlineDragHint));
       };
       return canEdit ? <button className="date-role date-drag-handle" type="button"
         data-date-role={field} aria-label={format(isStart ? "Change start for {name}" : "Change deadline for {name}", { name: row.item.title })}
@@ -1594,7 +1603,7 @@ export default function Workspace() {
             selected={selection.ids} selectionControl={selectionControl} confirmPurge={confirmPurge}
             rowContextMenu={rowContextMenu} trashLocation={trashLocation} />}
           {readingTask && <TaskReadPreview {...readingTask.task} section={readingTask.section} onClose={closeTaskContent} />}
-          {viewMenuOpen && <QuickFind views={viewChoices} recentViews={recentViews} today={today} viewsOnly={viewMenuOnly}
+          {viewMenuOpen && <QuickFind views={viewChoices()} recentViews={recentViews} today={today} viewsOnly={viewMenuOnly}
             onCancel={closeViewMenu} onOpen={openFindResult} />}
           {keyboardHelpOpen && <dialog ref={keyboardHelp} aria-labelledby="keyboard-help-title"
             onCancel={(event) => { event.preventDefault(); closeKeyboardHelp(); }}>
@@ -1773,7 +1782,8 @@ export default function Workspace() {
           disabled={projectStatus !== "ready" || projectWorking || taskWriteBusy || restoringContainer !== null}
           onClick={(event) => void openProjectEditor(null, event.currentTarget)}>{t("New Project…")}</button>
         <button id="workspace-settings-title" ref={settingsButton} className="secondary workspace-settings-button" type="button"
-          aria-haspopup="dialog" onClick={() => setWorkspaceSettingsOpen(true)}>{t("Workspace settings")}</button>
+          aria-haspopup="dialog" aria-keyshortcuts={quickEntryAvailable ? shortcut(",") : undefined}
+          onClick={(event) => openWorkspaceSettings(event.currentTarget)}>{t("Workspace settings")}</button>
       </div>
       </div>
       {captureDraft && <CaptureDialog title={title} busy={saving} blocked={captureTargetMissing}
@@ -1786,29 +1796,22 @@ export default function Workspace() {
         }}
         onRetryProjects={() => { setProjectStatus("loading"); setProjectLoadAttempt((attempt) => attempt + 1); }}
         onSave={() => void addTask()} onCancel={closeCapture} />}
-      <dialog className="workspace-settings" ref={workspaceSettings} aria-labelledby="workspace-settings-heading"
-        onCancel={(event) => {
-          if (event.target !== event.currentTarget) return;
-          event.preventDefault();
-          closeWorkspaceSettings();
-        }}>
-        <header>
-          <h2 id="workspace-settings-heading">{t("Workspace settings")}</h2>
-          <button type="button" className="secondary" autoFocus onClick={closeWorkspaceSettings}>{t("Close")}</button>
-        </header>
-        <AppearanceControl />
-        <button id="manage-tags" className="secondary" type="button" disabled={taskWriteBusy}
-          onClick={(event) => openTags("manage", event.currentTarget)}>{t("Manage Tags…")}</button>
-        {tagCatalog.tags.length > 0 && projects.length > 0 && <button className="secondary" type="button" disabled={taskWriteBusy}
-          onClick={(event) => openTags("assign", event.currentTarget)}>{t("Tag projects…")}</button>}
-        {quickEntryAvailable && <button className="secondary" type="button" id="quick-entry-shortcut-settings"
-          onClick={(event) => openShortcutSettings(event.currentTarget)}>{t("Quick Entry Shortcut…")}</button>}
-        {quickEntryShortcut && !quickEntryShortcut.registered && <p className="shortcut-conflict" role="status">
-          {format("“{keys}” is unavailable.", { keys: quickEntryShortcut.accelerator })}
-        </p>}
-        <DataTools restoreBlocked={taskWriteBusy || projectWorking || headingWorking || restoringContainer !== null || Boolean(editDraft)}
-          onRestored={refreshRestoredWorkspace} />
-      </dialog>
+      <SettingsDialog dialog={workspaceSettings} onClose={closeWorkspaceSettings}
+        shortcuts={quickEntryAvailable && <div className="settings-actions">
+          <button className="secondary" type="button" id="quick-entry-shortcut-settings"
+            onClick={(event) => openShortcutSettings(event.currentTarget)}>{t("Quick Entry Shortcut…")}</button>
+          {quickEntryShortcut && !quickEntryShortcut.registered && <p className="shortcut-conflict" role="status">
+            {format("“{keys}” is unavailable.", { keys: quickEntryShortcut.accelerator })}
+          </p>}
+        </div>}
+        tags={<div className="settings-actions">
+          <button id="manage-tags" className="secondary" type="button" disabled={taskWriteBusy}
+            onClick={(event) => openTags("manage", event.currentTarget)}>{t("Manage Tags…")}</button>
+          {tagCatalog.tags.length > 0 && projects.length > 0 && <button className="secondary" type="button" disabled={taskWriteBusy}
+            onClick={(event) => openTags("assign", event.currentTarget)}>{t("Tag projects…")}</button>}
+        </div>}
+        data={<DataTools restoreBlocked={taskWriteBusy || projectWorking || headingWorking || restoringContainer !== null || Boolean(editDraft)}
+          onRestored={refreshRestoredWorkspace} />} />
       {selectionMenuOpen && showSelectionDock && <dialog className="selection-menu" ref={selectionMenu}
         aria-labelledby="selection-menu-title" onCancel={(event) => { event.preventDefault(); closeSelectionMenu(); }}>
         <h2 id="selection-menu-title">{format("{count} selected", { count: selectedTasks.length })}</h2>

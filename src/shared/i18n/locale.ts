@@ -1,10 +1,52 @@
 import { chinese } from "./zh-Hans";
 
-export const language = /^zh(?:-|$)/i.test(navigator.language) ? "zh-Hans" : "en";
-const useChinese = language === "zh-Hans";
+export type LanguagePreference = "system" | "en" | "zh-Hans";
+const preferenceKey = "pacery.language";
+const changes = new EventTarget();
+
+export function getLanguagePreference(): LanguagePreference {
+  const stored = localStorage.getItem(preferenceKey);
+  return stored === "en" || stored === "zh-Hans" ? stored : "system";
+}
+
+function getLanguage() {
+  const choice = getLanguagePreference();
+  if (choice !== "system") return choice;
+  return /^zh(?:-|$)/i.test(navigator.language) ? "zh-Hans" : "en";
+}
+
+let language = getLanguage();
+
+export function currentLanguage() {
+  return language;
+}
+
+function applyLanguage() {
+  language = getLanguage();
+  document.documentElement.lang = language;
+  changes.dispatchEvent(new Event("change"));
+}
+
+export function initializeLanguage() {
+  applyLanguage();
+  window.addEventListener("languagechange", applyLanguage);
+  window.addEventListener("storage", (event) => {
+    if (event.key === preferenceKey || event.key === null) applyLanguage();
+  });
+}
+
+export function subscribeLanguage(listener: () => void) {
+  changes.addEventListener("change", listener);
+  return () => changes.removeEventListener("change", listener);
+}
+
+export function setLanguagePreference(choice: LanguagePreference) {
+  localStorage.setItem(preferenceKey, choice);
+  applyLanguage();
+}
 
 export function t(message: keyof typeof chinese): string {
-  return useChinese ? chinese[message] : message;
+  return language === "zh-Hans" ? chinese[message] : message;
 }
 
 export function format(message: keyof typeof chinese, values: Record<string, string | number>) {

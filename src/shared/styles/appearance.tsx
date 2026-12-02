@@ -31,8 +31,8 @@ export function AppearanceControl() {
     return () => window.removeEventListener("storage", sync);
   }, []);
 
-  return <label className="appearance">
-    {t("Appearance")}
+  return <label className="settings-field appearance">
+    <span>{t("Theme")}</span>
     <select value={choice} onChange={(event) => {
       const value = event.target.value as Appearance;
       localStorage.setItem(preferenceKey, value);

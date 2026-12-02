@@ -17,11 +17,11 @@ type BackupPreview = {
   trash: number;
 };
 
-const actions: { command: DataAction; label: string; working: string }[] = [
-  { command: "export_tasks", label: t("Export tasks as JSON…"), working: t("Exporting…") },
-  { command: "create_backup", label: t("Create full backup…"), working: t("Creating backup…") },
-  { command: "preview_backup", label: t("Restore from backup…"), working: t("Checking backup…") },
-];
+const actions = [
+  { command: "export_tasks", label: "Export tasks as JSON…", working: "Exporting…" },
+  { command: "create_backup", label: "Create full backup…", working: "Creating backup…" },
+  { command: "preview_backup", label: "Restore from backup…", working: "Checking backup…" },
+] as const satisfies readonly { command: DataAction; label: string; working: string }[];
 
 type Props = {
   restoreBlocked: boolean;
@@ -53,7 +53,7 @@ export function DataTools({ restoreBlocked, onRestored }: Props) {
   async function run(action: (typeof actions)[number], trigger: HTMLButtonElement) {
     if (pending.current || preview) return;
     pending.current = true;
-    setWorking(action.working);
+    setWorking(t(action.working));
     setMessage("");
     setError("");
     let openingPreview = false;
@@ -120,12 +120,11 @@ export function DataTools({ restoreBlocked, onRestored }: Props) {
   }
 
   return (
-    <section className="data-tools" aria-labelledby="local-data-title">
-      <h3 id="local-data-title">{t("Local data")}</h3>
+    <div className="data-tools">
       {actions.map((action) => (
         <button key={action.command} className="secondary" type="button" aria-disabled={Boolean(working)}
           ref={action.command === "preview_backup" ? previewTrigger : undefined} onClick={(event) => void run(action, event.currentTarget)}>
-          {action.label}
+          {t(action.label)}
         </button>
       ))}
       <div className="data-message" role="status">{working || message}</div>
@@ -174,6 +173,6 @@ export function DataTools({ restoreBlocked, onRestored }: Props) {
           </div>
         </dialog>
       )}
-    </section>
+    </div>
   );
 }

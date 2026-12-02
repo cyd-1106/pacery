@@ -1,10 +1,3 @@
-.data-tools > h3 {
-  margin: 8px 10px 2px;
-  color: var(--secondary);
-  font-size: 12px;
-  font-weight: 600;
-}
-
 .backup-preview {
   max-height: min(84dvh, 660px);
   overflow: auto;

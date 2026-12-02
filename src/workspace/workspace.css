@@ -57,7 +57,6 @@
 .sidebar button.nav-item:hover:not(:disabled) { background: var(--sidebar-active); }
 .sidebar button.nav-item:disabled { opacity: 0.55; color: inherit; }
 .projects-navigation > button, .history-navigation { color: var(--sidebar-muted); }
-.workspace-settings .shortcut-conflict { margin: 6px 10px; color: var(--secondary); font-size: 13px; overflow-wrap: anywhere; }
 .history-navigation { border-block-start: 1px solid var(--sidebar-rule); padding-block-start: 10px; }
 .workspace[data-native-titlebar] > .workspace-frame { grid-template-rows: 30px minmax(0, 1fr) auto; }
 .workspace-titlebar {
@@ -79,27 +78,10 @@
 .toolbar-new-task { display: inline-flex; align-items: center; gap: 7px; }
 .toolbar-new-task span { font-size: 17px; line-height: 1; }
 .workspace-settings-button { margin-inline-start: auto; }
-.workspace-settings {
-  width: min(460px, calc(100% - 32px));
-  max-block-size: min(86dvh, 640px);
-  overflow: auto;
-}
-.workspace-settings header {
-  display: flex;
-  flex-wrap: wrap;
-  justify-content: space-between;
-  align-items: center;
-  gap: 8px;
-  margin-block-end: 12px;
-}
-.workspace-settings > button, .data-tools > button { display: block; text-align: start; }
-.workspace-settings .data-tools { margin-block-start: 12px; border-block-start: 1px solid var(--rule); }
 .data-tools > button[aria-disabled="true"] { cursor: progress; }
 .data-message { margin: 0; padding-inline: 10px; font-size: 13px; overflow-wrap: anywhere; }
 .data-message:empty { padding: 0; }
 .data-message.data-error { color: var(--danger); }
-.appearance { display: grid; gap: 6px; margin: 12px 10px 4px; font-size: 13px; }
-.appearance select { width: 100%; min-height: 34px; padding: 4px 8px; }
 .skip-link:focus {
   z-index: 6;
   inset: 6px auto auto 6px;
