@@ -2,21 +2,18 @@ import { localizeMessage, t } from "../../shared/i18n/locale";
 import { useEffect, useRef, useState } from "react";
 import type { FormEvent } from "react";
 import { invoke } from "@tauri-apps/api/core";
-import type { Area, Project, ProjectDetails } from "./organization";
+import type { Project, ProjectDetails } from "./organization";
 
 type Props = {
   project: Project | null;
-  defaultArea: string | null;
-  areas: Area[];
   onClose: () => void;
   onSaved: (projects: Project[], id: string) => void;
 };
 
-export function ProjectDialog({ project, defaultArea, areas, onClose, onSaved }: Props) {
+export function ProjectDialog({ project, onClose, onSaved }: Props) {
   const [details, setDetails] = useState<ProjectDetails>(() => ({
     title: project?.title ?? "",
     notes: project?.notes ?? "",
-    areaId: project ? project.areaId : defaultArea,
   }));
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState("");
@@ -48,7 +45,7 @@ export function ProjectDialog({ project, defaultArea, areas, onClose, onSaved }:
     if (!values.title || busy.current || composing()) return;
     const previous = pending.current;
     const sameDraft = previous && previous.details.title === values.title
-      && previous.details.notes === values.notes && previous.details.areaId === values.areaId;
+      && previous.details.notes === values.notes;
     const id = project?.id ?? (sameDraft ? previous.id : crypto.randomUUID());
     pending.current = { id, details: values };
     busy.current = true;
@@ -75,7 +72,7 @@ export function ProjectDialog({ project, defaultArea, areas, onClose, onSaved }:
       if (!composing()) dismiss();
     }}>
       <h2 id="project-dialog-title">{project ? t("Edit Project") : t("New Project")}</h2>
-      <form className="area-name-form" onSubmit={(event) => void save(event)}
+      <form className="dialog-form" onSubmit={(event) => void save(event)}
         onCompositionStart={() => { composition.current.active = true; }}
         onCompositionEnd={() => { composition.current = { active: false, endedAt: performance.now() }; }}
         onKeyDown={(event) => {
@@ -91,12 +88,6 @@ export function ProjectDialog({ project, defaultArea, areas, onClose, onSaved }:
         <label htmlFor="project-notes">{t("Notes")}</label>
         <textarea id="project-notes" rows={3} value={details.notes} readOnly={saving}
           onChange={(event) => setDetails({ ...details, notes: event.target.value })} />
-        <label htmlFor="project-area">{t("Area")}</label>
-        <select id="project-area" value={details.areaId ?? ""} disabled={saving}
-          onChange={(event) => setDetails({ ...details, areaId: event.target.value || null })}>
-          <option value="">{t("No area")}</option>
-          {areas.map((area) => <option key={area.id} value={area.id}>{area.name}</option>)}
-        </select>
         {error && <p className="error" role="alert">{error}</p>}
         <div className="edit-actions">
           <button className="secondary" type="button" disabled={saving} onClick={dismiss}>{t("Cancel")}</button>

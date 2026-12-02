@@ -3,7 +3,7 @@ import { useEffect, useEffectEvent, useRef, useState } from "react";
 import type { KeyboardEvent } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
-import type { Area, Heading, Project } from "../organization/organization";
+import type { Heading, Project } from "../organization/organization";
 import { formatDay } from "../scheduling/calendar";
 import { DateActions, ScheduleDialog } from "../scheduling/ScheduleDialog";
 import type { DateField, Schedule } from "../scheduling/schedule";
@@ -14,7 +14,7 @@ import type { MoveOption } from "../tasks/taskDestinations";
 import { useLocalCalendar } from "../scheduling/useLocalCalendar";
 import { useQuickEntryShortcut } from "./QuickEntryShortcut";
 
-type Options = { areas: Area[]; projects: Project[]; headings: Heading[]; tags: Tag[] };
+type Options = { projects: Project[]; headings: Heading[]; tags: Tag[] };
 const noDates: Schedule = { startDate: null, deadline: null, tonightDate: null };
 const inbox: MoveOption = { label: t("Inbox"), destination: { kind: "inbox" } };
 
@@ -46,7 +46,7 @@ export default function QuickEntry() {
   const compositionEnded = useRef(-Infinity);
   const reads = useRef(0);
   const destinationKeyValue = destinationKey(destination.destination);
-  const choices = options ? moveChoices(options.areas, options.projects, options.headings) : [inbox];
+  const choices = options ? moveChoices(options.projects, options.headings) : [inbox];
   const chosenDestination = choices.find(({ destination }) => destinationKey(destination) === destinationKeyValue);
   const destinationMissing = !!options && !chosenDestination;
   const review = [

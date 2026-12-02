@@ -8,7 +8,6 @@ function destinationType(destination: Destination) {
   switch (destination.kind) {
     case "inbox": return t("Inbox");
     case "standalone": return t("Standalone tasks");
-    case "area": return t("Area");
     case "project": return destination.headingId ? t("Heading") : t("Project");
   }
 }
@@ -33,7 +32,7 @@ export function DestinationPicker({ id, options, selected, disabled, onChoose, o
   const recentOptions = terms.length ? [] : recent.flatMap((key) => options.find((option) => destinationKey(option.destination) === key) ?? []);
   const groups = [
     ...(recentOptions.length ? [{ label: t("Recent destinations"), items: recentOptions }] : []),
-    ...[t("Inbox"), t("Standalone tasks"), t("Area"), t("Project"), t("Heading")].map((label) => ({
+    ...[t("Inbox"), t("Standalone tasks"), t("Project"), t("Heading")].map((label) => ({
       label, items: matches.filter((item) => destinationType(item.destination) === label && !recentOptions.includes(item)),
     })).filter(({ items }) => items.length > 0),
   ];
@@ -132,7 +131,7 @@ export function TaskMoveDialog({ options, count, onClose, onMove }: DialogProps)
           setError("");
           requestAnimationFrame(() => confirm.current?.focus());
         }} /> : <p>{t("No other destinations are available.")}</p>}
-      <form className="area-name-form" onSubmit={(event) => void submit(event)}>
+      <form className="dialog-form" onSubmit={(event) => void submit(event)}>
         {selected && <p className="destination-summary">{format("Move {count} to {name}", {
           count, name: options.find((option) => destinationKey(option.destination) === selected)?.label ?? t("(unavailable)"),
         })}</p>}

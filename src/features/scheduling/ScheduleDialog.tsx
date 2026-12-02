@@ -86,7 +86,7 @@ export function ScheduleDialog({ target, field, initialStart, moveStart, batch, 
 
   const title = selectedField === "startDate" ? t("Plan start") : t("Set deadline");
   const form = (
-    <form className="area-name-form" onSubmit={(event) => void save(event)}>
+    <form className="dialog-form" onSubmit={(event) => void save(event)}>
       {switchField && <div className="date-actions" role="group" aria-label={t("Schedule")}>
         <button className="secondary" type="button" aria-pressed={selectedField === "startDate"} disabled={saving}
           onClick={() => setSelectedField("startDate")}>{t("Plan start")}</button>

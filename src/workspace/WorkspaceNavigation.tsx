@@ -1,5 +1,5 @@
 import type { Dispatch, MouseEvent, ReactNode, RefObject, SetStateAction } from "react";
-import type { Area, Project } from "../features/organization/organization";
+import type { Project } from "../features/organization/organization";
 import { destinationKey } from "../features/tasks/taskDestinations";
 import type { MoveOption } from "../features/tasks/taskDestinations";
 import type { ShortcutStatus } from "../features/quick-entry/QuickEntryShortcut";
@@ -9,21 +9,20 @@ import type { LoadStatus } from "./workspaceTypes";
 
 export function WorkspaceNavigation({
   compactNav, compactNavToggle, compactNavOpen, setCompactNavOpen, draggingOverNavigation, draggingTask, pageTitle,
-  view, inboxCount, areas, areaStatus, areaId, expandedAreas, projects, projectStatus, moveOptions,
+  view, inboxCount, projects, projectStatus, moveOptions,
   findDisabled, quickEntryAvailable, quickEntryShortcut, navigate, openViewMenu, openQuickEntry, openShortcutSettings,
-  toggleAreaProjects, projectLink, retryAreas, retryProjects,
+  projectLink, retryProjects,
 }: {
   compactNav: RefObject<HTMLDivElement | null>; compactNavToggle: RefObject<HTMLButtonElement | null>;
   compactNavOpen: boolean; setCompactNavOpen: Dispatch<SetStateAction<boolean>>;
   draggingOverNavigation: boolean; draggingTask: boolean; pageTitle: string;
-  view: View; inboxCount: number; areas: Area[]; areaStatus: LoadStatus; areaId: string | null;
-  expandedAreas: Set<string>; projects: Project[]; projectStatus: LoadStatus; moveOptions: MoveOption[];
+  view: View; inboxCount: number; projects: Project[]; projectStatus: LoadStatus; moveOptions: MoveOption[];
   findDisabled: boolean; quickEntryAvailable: boolean; quickEntryShortcut: ShortcutStatus | null;
   navigate: (event: MouseEvent<HTMLAnchorElement>, view: View) => void;
   openViewMenu: (trigger: HTMLButtonElement) => void; openQuickEntry: () => void;
   openShortcutSettings: (trigger: HTMLButtonElement) => void;
-  toggleAreaProjects: (id: string) => void; projectLink: (project: Project, className: string) => ReactNode;
-  retryAreas: () => void; retryProjects: () => void;
+  projectLink: (project: Project, className: string) => ReactNode;
+  retryProjects: () => void;
 }) {
   return (
     <div ref={compactNav} className="workspace-nav" data-open={compactNavOpen || draggingOverNavigation || undefined}
@@ -73,30 +72,9 @@ export function WorkspaceNavigation({
           <a className="nav-item" href="#someday" aria-current={view === "someday" ? "page" : undefined}
             onClick={(event) => void navigate(event, "someday")}>{t("Someday")}</a>
         </nav>
-        <nav className="areas-navigation" aria-label={t("Areas")}>
-          <h2>{t("Areas")}</h2>
-          {areas.map((item) => {
-            const children = projects.filter((project) => project.areaId === item.id);
-            const expanded = expandedAreas.has(item.id);
-            return <div className="sidebar-area" key={item.id}>
-              <a className="nav-item" href={`#area:${item.id}`} data-move-target={destinationKey({ kind: "area", id: item.id })}
-                aria-current={item.id === areaId ? "page" : undefined}
-                onClick={(event) => navigate(event, `area:${item.id}`)}><span className="area-mark" aria-hidden="true" />{item.name}</a>
-              {children.length > 0 && <button className="nav-item area-expander" type="button" aria-expanded={expanded}
-                aria-controls={`area-project-nav-${item.id}`} aria-label={format("Projects in {name}", { name: item.name })}
-                onClick={() => toggleAreaProjects(item.id)} />}
-              {children.length > 0 && <div className="sidebar-area-projects" id={`area-project-nav-${item.id}`} hidden={!expanded}>
-                {children.map((project) => projectLink(project, "nav-item"))}
-              </div>}
-            </div>;
-          })}
-          {areaStatus === "error" && (
-            <button type="button" className="nav-item" onClick={retryAreas}>{t("Retry loading areas")}</button>
-          )}
-        </nav>
-        <nav className="areas-navigation" aria-label={t("Unassigned projects")}>
+        <nav className="projects-navigation" aria-label={t("Projects")}>
           <h2>{t("Projects")}</h2>
-          {projects.filter((item) => item.areaId === null).map((item) => projectLink(item, "nav-item"))}
+          {projects.map((item) => projectLink(item, "nav-item"))}
           {projectStatus === "error" && (
             <button type="button" className="nav-item" onClick={retryProjects}>{t("Retry loading projects")}</button>
           )}

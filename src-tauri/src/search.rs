@@ -24,10 +24,9 @@ pub(crate) struct Hit {
 }
 
 const CANDIDATES: &str = "
-SELECT 'Task' AS kind, t.id AS id, t.title, a.name, p.title, h.title,
+SELECT 'Task' AS kind, t.id AS id, t.title, NULL, p.title, h.title,
     CASE WHEN t.status <> 'pending' THEN 'logbook'
          WHEN p.id IS NOT NULL THEN 'project:' || p.id
-         WHEN a.id IS NOT NULL THEN 'area:' || a.id
          WHEN t.paused THEN 'someday'
          WHEN t.standalone AND t.start_date > ?2 THEN 'upcoming'
          WHEN t.standalone THEN 'anytime' ELSE 'inbox' END,
@@ -36,26 +35,20 @@ SELECT 'Task' AS kind, t.id AS id, t.title, a.name, p.title, h.title,
     CASE WHEN ?1 THEN t.checklist ELSE NULL END
 FROM tasks t
 LEFT JOIN projects p ON p.id = t.project_id
-LEFT JOIN areas a ON a.id = coalesce(t.area_id, p.area_id)
 LEFT JOIN headings h ON h.id = t.heading_id
 WHERE t.trashed_at IS NULL AND (
     (?1 AND t.status <> 'pending') OR (t.status = 'pending'
-        AND (a.id IS NULL OR a.archived_at IS NULL)
         AND (p.id IS NULL OR (p.archived_at IS NULL AND p.status = 'pending'))))
 UNION ALL
-SELECT 'Project', p.id, p.title, a.name, NULL, NULL,
+SELECT 'Project', p.id, p.title, NULL, NULL, NULL,
     CASE WHEN p.status = 'pending' THEN 'project:' || p.id ELSE 'logbook' END,
     CASE WHEN p.status <> 'pending' THEN 'log-project-' || p.id END,
     CASE WHEN ?1 THEN p.notes ELSE '' END, NULL
-FROM projects p LEFT JOIN areas a ON a.id = p.area_id
-WHERE (?1 AND p.status <> 'pending') OR (p.status = 'pending' AND p.archived_at IS NULL AND a.archived_at IS NULL)
+FROM projects p
+WHERE (?1 AND p.status <> 'pending') OR (p.status = 'pending' AND p.archived_at IS NULL)
 UNION ALL
-SELECT 'Area', id, name, NULL, NULL, NULL, 'area:' || id, NULL, '', NULL
-FROM areas WHERE archived_at IS NULL
-UNION ALL
-SELECT 'Heading', h.id, h.title, a.name, p.title, NULL, 'project:' || p.id, 'heading-' || h.id, '', NULL
+SELECT 'Heading', h.id, h.title, NULL, p.title, NULL, 'project:' || p.id, 'heading-' || h.id, '', NULL
 FROM headings h JOIN active_projects p ON p.id = h.project_id
-LEFT JOIN areas a ON a.id = p.area_id
 UNION ALL
 SELECT 'Tag', id, name, NULL, NULL, NULL, 'tag', NULL, '', NULL FROM tags";
 
@@ -231,8 +224,7 @@ mod tests {
         let path = dir.path().join("search.sqlite3");
         let db = crate::persistence::open(&path).unwrap();
         db.execute_batch(r#"
-            INSERT INTO areas VALUES ('a','业务领域',1,NULL),('b','下一个领域',2,NULL);
-            INSERT INTO projects (id,title,position,area_id,notes) VALUES ('p','产品计划',1,'a','measure résumé');
+            INSERT INTO projects (id,title,position,notes) VALUES ('p','产品计划',1,'measure résumé');
             INSERT INTO headings VALUES ('h','p','安排会议',1);
             INSERT INTO tasks (id,title,project_id,heading_id,checklist) VALUES
                 ('t','安排会议事项','p','h','[{"text":"核对报价","done":false}]');
@@ -246,7 +238,7 @@ mod tests {
             names.iter().map(|hit| hit.id.as_str()).collect::<Vec<_>>(),
             ["tag", "h", "t"]
         );
-        assert_eq!(names[2].path, "业务领域 / 产品计划 / 安排会议");
+        assert_eq!(names[2].path, "产品计划 / 安排会议");
         assert_eq!(names[2].destination, "project:p");
         assert!(search(&db, "核对", false, "2026-12-01").unwrap().is_empty());
         let checklist = search(&db, "核对", true, "2026-12-01").unwrap();
@@ -267,12 +259,12 @@ mod tests {
             search(&db, "未来", false, "2026-12-01").unwrap()[0].destination,
             "upcoming"
         );
-        db.execute_batch("UPDATE projects SET area_id = 'b' WHERE id = 'p'; DELETE FROM headings WHERE id = 'h';").unwrap();
+        db.execute_batch("DELETE FROM headings WHERE id = 'h';").unwrap();
         drop(db);
         let db = crate::persistence::open(&path).unwrap();
         let moved = search(&db, "会议", false, "2026-12-01").unwrap();
-        assert_eq!(moved[1].path, "下一个领域 / 产品计划");
-        db.execute("UPDATE areas SET archived_at = 'now' WHERE id = 'b'", [])
+        assert_eq!(moved[1].path, "产品计划");
+        db.execute("UPDATE projects SET archived_at = 'now' WHERE id = 'p'", [])
             .unwrap();
         assert_eq!(search(&db, "会议", true, "2026-12-01").unwrap().len(), 2);
     }

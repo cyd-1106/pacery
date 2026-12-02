@@ -26,7 +26,6 @@ type ActiveView = {
   today: string;
   tomorrow: string;
   tagId: string | null;
-  areaId: string | null;
   projectId: string | null;
   projects: Project[];
 };
@@ -61,17 +60,17 @@ export function groupProjectTasks(tasks: Task[], headings: Heading[]) {
   return [ungrouped, ...groups];
 }
 
-export function matchesActiveView(task: Task, { view, today, tomorrow, tagId, areaId, projectId, projects }: ActiveView) {
+export function matchesActiveView(task: Task, { view, today, tomorrow, tagId, projectId, projects }: ActiveView) {
   if (tagId) return true;
   if (view === "today") return todaySection(task, today, taskPaused(task, projects)) !== null;
   if (view === "anytime") return isAnytime(task, today, taskPaused(task, projects),
-    task.standalone || task.areaId !== null || task.projectId !== null);
+    task.standalone || task.projectId !== null);
   if (view === "someday") return task.paused;
   if (view === "tomorrow") return startsTomorrow(task, tomorrow, taskPaused(task, projects));
   if (view === "deadlines") return task.deadline !== null;
   if (view === "upcoming") return upcomingNodes(task, today, taskPaused(task, projects)).length > 0;
   if (view === "all-projects") return false;
-  return task.areaId === areaId && task.projectId === projectId && !task.standalone;
+  return task.projectId === projectId && !task.standalone;
 }
 
 export function projectWorkspace(context: WorkspaceProjectionInput) {

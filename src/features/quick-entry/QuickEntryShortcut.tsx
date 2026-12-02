@@ -72,7 +72,7 @@ export function QuickEntryShortcutDialog({ onClose }: { onClose: (status?: Short
   }}>
     <h2 id="quick-entry-shortcut-title">{t("Quick Entry Shortcut")}</h2>
     {status && !status.registered && <p role="status">{format("“{keys}” is unavailable.", { keys: status.accelerator })}</p>}
-    <form className="area-name-form" onSubmit={(event) => void save(event)}>
+    <form className="dialog-form" onSubmit={(event) => void save(event)}>
       <label htmlFor="entry-accelerator">{t("Global shortcut")}</label>
       <input id="entry-accelerator" value={shortcut} autoFocus autoComplete="off" spellCheck={false} readOnly={busy}
         placeholder={defaultShortcut} aria-describedby="shortcut-format" onChange={(event) => setDraft(event.target.value)} />

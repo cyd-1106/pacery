@@ -11,4 +11,4 @@ export function isBuiltIn(view: string): view is keyof typeof viewTitle {
   return Object.prototype.hasOwnProperty.call(viewTitle, view);
 }
 
-export type View = keyof typeof viewTitle | `area:${string}` | `project:${string}` | `tag:${string}`;
+export type View = keyof typeof viewTitle | `project:${string}` | `tag:${string}`;

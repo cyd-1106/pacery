@@ -14,21 +14,21 @@ function task(id, overrides = {}) {
   return {
     ...dates,
     id, title: id, notes: "", status: "pending", endedAt: null, trashedAt: null, checklist: [],
-    areaId: null, projectId: null, headingId: null, standalone: false, paused: false,
+    projectId: null, headingId: null, standalone: false, paused: false,
     ...overrides,
   };
 }
 
 function project(id, overrides = {}) {
   return {
-    ...dates, id, title: id, notes: "", areaId: null, paused: false, progress: { completed: 0, total: 0 },
+    ...dates, id, title: id, notes: "", paused: false, progress: { completed: 0, total: 0 },
     ...overrides,
   };
 }
 
 function workspaceContext(view, overrides = {}) {
   return {
-    view, today, tomorrow, areaId: null, projectId: null, tagId: null, projects: [],
+    view, today, tomorrow, projectId: null, tagId: null, projects: [],
     activeView: view !== "logbook" && view !== "trash", hasProject: false, projectHeadings: [],
     tasks: [], history: [], projectHistory: [], historyFilter: "all", timeZone: "Asia/Shanghai",
     orderForDay: null, groupToday: false, upcomingCaptureDay: tomorrow, matchesTags: () => true,

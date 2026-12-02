@@ -3,7 +3,7 @@ use serde::{Deserialize, Serialize};
 use tauri::State;
 use uuid::Uuid;
 
-use crate::areas::{MoveDirection, adjacent_swap};
+use crate::adjacent_order::{MoveDirection, adjacent_swap};
 use crate::inbox::{InboxStore, with_connection};
 use crate::task_history::WriteResult;
 

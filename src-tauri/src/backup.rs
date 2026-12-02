@@ -31,8 +31,6 @@ struct BackupSummary {
     file_name: String,
     inbox: usize,
     standalone: usize,
-    area_tasks: usize,
-    areas: usize,
     projects: usize,
     headings: usize,
     project_tasks: usize,
@@ -141,7 +139,6 @@ fn summarize(connection: &Connection, path: &Path) -> Result<BackupSummary, &'st
             return Err(rusqlite::Error::InvalidQuery);
         }
         let area_column = if version >= AREA_SCHEMA_VERSION {
-            preview.areas = areas::read(connection, true)?.len();
             "area_id"
         } else {
             "NULL"
@@ -187,10 +184,12 @@ fn summarize(connection: &Connection, path: &Path) -> Result<BackupSummary, &'st
             Task::read(row)
         })? {
             let task = task?;
+            if version == SCHEMA_VERSION && task.area_id.is_some() {
+                return Err(rusqlite::Error::InvalidQuery);
+            }
             match (task.status.as_str(), task.trashed_at.is_some()) {
                 ("pending" | "completed" | "canceled", true) => preview.trash += 1,
                 ("pending", false) if task.project_id.is_some() => preview.project_tasks += 1,
-                ("pending", false) if task.area_id.is_some() => preview.area_tasks += 1,
                 ("pending", false) if task.standalone => preview.standalone += 1,
                 ("pending", false) => preview.inbox += 1,
                 ("completed", false) => preview.completed += 1,
@@ -273,7 +272,7 @@ pub(crate) fn replace_tasks(
         let mut insert = transaction.prepare(
             "INSERT INTO areas (id, name, position, archived_at) VALUES (?1, ?2, ?3, ?4)",
         )?;
-        for area in areas::read(&staged.connection, true)? {
+        for area in areas::read(&staged.connection)? {
             insert.execute(params![area.id, area.name, area.position, area.archived_at])?;
         }
         "area_id"
@@ -370,6 +369,9 @@ pub(crate) fn replace_tasks(
     let mut insert = transaction.prepare("INSERT INTO purged_task_ids (id) VALUES (?1)")?;
     while let Some(row) = rows.next()? {
         insert.execute([row.get::<_, String>(0)?])?;
+    }
+    if version >= AREA_SCHEMA_VERSION {
+        crate::persistence::flatten_legacy_areas(transaction)?;
     }
     transaction.execute(
         "INSERT INTO restore_receipts (id) VALUES (?1)",
@@ -482,6 +484,7 @@ mod tests {
     fn backup_preserves_wal_records_rowids_tombstones_and_original_database() {
         let source_dir = tempfile::tempdir().unwrap();
         let source = persistence::open(&source_dir.path().join("pacery.sqlite3")).unwrap();
+        source.pragma_update(None, "user_version", TAG_SCHEMA_VERSION).unwrap();
         source.pragma_update(None, "wal_autocheckpoint", 0).unwrap();
         source.execute_batch(
             r#"INSERT INTO areas (id, name, position) VALUES ('work', '工作', 4);
@@ -531,7 +534,6 @@ mod tests {
 
         let preview = inspect(&path).unwrap();
         assert_eq!(preview.file_name, "项目 #1.pacery-backup");
-        assert_eq!((preview.areas, preview.area_tasks), (1, 1));
         assert_eq!(preview.projects, 1);
         assert_eq!(preview.headings, 1);
         assert_eq!(
@@ -541,7 +543,7 @@ mod tests {
                 preview.canceled,
                 preview.trash
             ),
-            (0, 1, 1, 1)
+            (1, 1, 1, 1)
         );
         assert_eq!(fs::read_dir(directory.path()).unwrap().count(), 1);
         let saved = Connection::open_with_flags(&path, OpenFlags::SQLITE_OPEN_READ_ONLY).unwrap();
@@ -601,12 +603,7 @@ mod tests {
                 ..Default::default()
             }
         );
-        let area: (String, i64) = restored.query_row(
-            "SELECT areas.name, areas.position FROM tasks JOIN areas ON tasks.area_id = areas.id WHERE tasks.id = 'a'",
-            [], |row| Ok((row.get(0)?, row.get(1)?)),
-        ).unwrap();
-        assert_eq!(area, ("工作".to_owned(), 4));
-        let project: (String, String, i64, String, bool) = restored
+        let project: (String, Option<String>, i64, String, bool) = restored
             .query_row(
                 "SELECT projects.notes, projects.area_id, projects.position, projects.archived_at, projects.paused FROM tasks
              JOIN projects ON tasks.project_id = projects.id WHERE tasks.id = 'b'",
@@ -616,7 +613,7 @@ mod tests {
             .unwrap();
         assert_eq!(
             project,
-            ("note".into(), "work".into(), 3, "archived".into(), true)
+            ("note".into(), None, 0, "archived".into(), true)
         );
         let restored_heading: (String, i64) = restored.query_row(
             "SELECT h.title, h.position FROM tasks t JOIN headings h ON h.id=t.heading_id WHERE t.id='b'",
@@ -695,7 +692,7 @@ mod tests {
     }
 
     #[test]
-    fn restores_version_eight_area_tasks_into_the_project_schema() {
+    fn restores_version_eight_area_tasks_to_inbox() {
         let directory = tempfile::tempdir().unwrap();
         let path = directory.path().join("version-eight.pacery-backup");
         let previous = persistence::open(&path).unwrap();
@@ -718,11 +715,10 @@ mod tests {
         let (staged, preview) = stage(&path).unwrap();
         assert_eq!(
             (
-                preview.summary.areas,
-                preview.summary.area_tasks,
+                preview.summary.inbox,
                 preview.summary.projects
             ),
-            (1, 1, 0)
+            (1, 0)
         );
         let mut live = persistence::open(&directory.path().join("live.sqlite3")).unwrap();
         live.execute(
@@ -734,14 +730,14 @@ mod tests {
         replace_tasks(&transaction, &staged).unwrap();
         transaction.commit().unwrap();
         assert!(projects::read(&live, true).unwrap().is_empty());
-        let (area, project): (String, Option<String>) = live
+        let (area, project): (Option<String>, Option<String>) = live
             .query_row(
                 "SELECT area_id, project_id FROM tasks WHERE id = 'child'",
                 [],
                 |row| Ok((row.get(0)?, row.get(1)?)),
             )
             .unwrap();
-        assert_eq!((area.as_str(), project), ("area", None));
+        assert_eq!((area, project), (None, None));
     }
 
     #[test]

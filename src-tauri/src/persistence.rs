@@ -13,7 +13,37 @@ pub(crate) const TASK_POSITION_SCHEMA_VERSION: i32 = 13;
 pub(crate) const SCHEDULE_SCHEMA_VERSION: i32 = 14;
 pub(crate) const DAY_PLAN_SCHEMA_VERSION: i32 = 15;
 pub(crate) const TAG_SCHEMA_VERSION: i32 = 16;
-pub(crate) const SCHEMA_VERSION: i32 = TAG_SCHEMA_VERSION;
+pub(crate) const SCHEMA_VERSION: i32 = 17;
+
+// Shared by in-place upgrades and backup restore. The legacy columns remain
+// available to the older-format readers and are empty in the current model.
+pub(crate) fn flatten_legacy_areas(connection: &Connection) -> rusqlite::Result<()> {
+    connection.execute_batch(
+        "WITH ordered AS MATERIALIZED (
+             SELECT p.id, row_number() OVER (
+                 ORDER BY p.area_id IS NOT NULL, a.position, a.id, p.position, p.id
+             ) - 1 AS new_position
+             FROM projects p LEFT JOIN areas a ON a.id = p.area_id
+         )
+         UPDATE projects SET
+             position = (SELECT new_position FROM ordered WHERE ordered.id = projects.id),
+             archived_at = coalesce(archived_at, (SELECT archived_at FROM areas WHERE id = projects.area_id)),
+             area_id = NULL
+         WHERE EXISTS (SELECT 1 FROM areas);
+         WITH legacy_tasks AS MATERIALIZED (
+             SELECT t.rowid, row_number() OVER (
+                 ORDER BY a.position, a.id, coalesce(t.position, t.rowid) DESC, t.rowid DESC
+             ) AS sequence
+             FROM tasks t JOIN areas a ON a.id = t.area_id
+         ), inbox AS MATERIALIZED (
+             SELECT coalesce(min(coalesce(position, rowid)), 0) AS last_position
+             FROM tasks WHERE area_id IS NULL AND project_id IS NULL AND NOT standalone
+         )
+         UPDATE tasks SET position = inbox.last_position - legacy_tasks.sequence, area_id = NULL
+         FROM legacy_tasks, inbox WHERE tasks.rowid = legacy_tasks.rowid;
+         DELETE FROM areas;",
+    )
+}
 
 fn snapshot_before_upgrade(path: &Path, version: i32) -> Result<(), Box<dyn std::error::Error>> {
     let parent = path
@@ -230,6 +260,9 @@ pub(crate) fn open(path: &Path) -> Result<Connection, Box<dyn std::error::Error>
         )?;
     }
     if version < SCHEMA_VERSION {
+        if version >= AREA_SCHEMA_VERSION {
+            flatten_legacy_areas(&migration)?;
+        }
         migration.pragma_update(None, "user_version", SCHEMA_VERSION)?;
     }
 
@@ -469,5 +502,79 @@ mod tests {
             .pragma_query_value(None, "user_version", |row| row.get(0))
             .unwrap();
         assert_eq!(version, future_version);
+    }
+}
+
+#[cfg(test)]
+mod area_upgrade_tests {
+    use super::*;
+
+    #[test]
+    fn version_sixteen_flattens_areas_and_preserves_ids_order_and_inherited_archive() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("workspace.sqlite3");
+        let legacy = open(&path).unwrap();
+        legacy
+            .pragma_update(None, "user_version", TAG_SCHEMA_VERSION)
+            .unwrap();
+        legacy.execute_batch(
+            "INSERT INTO areas VALUES ('open', 'Open', 1, NULL), ('hidden', 'Hidden', 2, 'archived');
+             INSERT INTO projects (id, title, area_id, position, paused) VALUES
+               ('normal', 'Normal', NULL, 9, 0), ('nested', 'Nested', 'open', 0, 0),
+               ('archived', 'Archived', 'hidden', 0, 1);
+             INSERT INTO headings (id, project_id, title, position) VALUES ('h', 'nested', 'Heading', 0);
+             INSERT INTO tasks (id, title, area_id, project_id, heading_id, position, start_date) VALUES
+               ('inbox', 'Inbox', NULL, NULL, NULL, -2, NULL),
+               ('direct1', 'First', 'open', NULL, NULL, 5, '2026-12-02'),
+               ('direct2', 'Second', 'open', NULL, NULL, 10, NULL),
+               ('direct3', 'Third', 'hidden', NULL, NULL, 15, NULL),
+               ('nested-task', 'Nested task', NULL, 'nested', 'h', 3, NULL);
+             INSERT INTO tags VALUES ('tag', 'Tag', 'tag');
+             INSERT INTO task_tags VALUES ('tag', 'direct1');",
+        ).unwrap();
+        drop(legacy);
+
+        let connection = open(&path).unwrap();
+        let ids = |sql| {
+            connection
+                .prepare(sql)
+                .unwrap()
+                .query_map([], |row| row.get::<_, String>(0))
+                .unwrap()
+                .collect::<rusqlite::Result<Vec<_>>>()
+                .unwrap()
+        };
+        assert_eq!(
+            ids("SELECT id FROM active_projects ORDER BY position"),
+            ["normal", "nested"]
+        );
+        assert_eq!(
+            ids(
+                "SELECT id FROM tasks WHERE project_id IS NULL AND area_id IS NULL ORDER BY position DESC"
+            ),
+            ["inbox", "direct2", "direct1", "direct3"]
+        );
+        assert_eq!(
+            ids(
+                "SELECT id FROM tasks WHERE project_id = 'nested' AND heading_id = 'h' AND position = 3"
+            ),
+            ["nested-task"]
+        );
+        assert_eq!(
+            ids(
+                "SELECT id FROM projects WHERE archived_at = 'archived' AND paused AND area_id IS NULL"
+            ),
+            ["archived"]
+        );
+        assert_eq!(
+            ids(
+                "SELECT member_id FROM task_tags JOIN tasks ON id = member_id WHERE start_date = '2026-12-02'"
+            ),
+            ["direct1"]
+        );
+        assert!(ids("SELECT id FROM areas").is_empty());
+        assert!(path.with_extension("v16.sqlite3").is_file());
+        drop(connection);
+        assert!(open(&path).is_ok());
     }
 }

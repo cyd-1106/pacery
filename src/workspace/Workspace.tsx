@@ -4,8 +4,8 @@ import type { FormEvent, KeyboardEvent, MouseEvent, PointerEvent } from "react";
 import { invoke, isTauri } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { ActionDisclosure, closeActionDisclosure } from "../shared/ui/ActionDisclosure";
-import { AreaNameDialog, NameDialog } from "../features/organization/AreaNameDialog";
-import type { Area, Heading, Project } from "../features/organization/organization";
+import { NameDialog } from "../features/organization/NameDialog";
+import type { Heading, Project } from "../features/organization/organization";
 import { ContainerArchiveDialog, ContainerArchiveList } from "../features/organization/ContainerArchive";
 import type { ContainerTarget, ContainerWorkspace } from "../features/organization/ContainerArchive";
 import { CaptureForm } from "../features/capture/CaptureForm";
@@ -86,20 +86,10 @@ const quickEntryAvailable = isTauri() && /Macintosh/.test(navigator.userAgent);
 const lastViewKey = "pacery.lastView";
 const denseTaskListSize = 160;
 
-function readExpandedAreas(): Set<string> {
-  try {
-    const saved: unknown = JSON.parse(localStorage.getItem("pacery.expandedAreas") ?? "[]");
-    return new Set(Array.isArray(saved) ? saved.filter((id): id is string => typeof id === "string") : []);
-  } catch {
-    return new Set();
-  }
-}
-
 function initialView(): View {
   const saved = localStorage.getItem(lastViewKey);
   if (saved === null) return "inbox";
   if (saved && isBuiltIn(saved)) return saved;
-  if (saved?.startsWith("area:") && saved.length > 5) return `area:${saved.slice(5)}`;
   if (saved?.startsWith("project:") && saved.length > 8) return `project:${saved.slice(8)}`;
   return "today";
 }
@@ -136,7 +126,6 @@ export default function Workspace() {
   const archiveView = view === "logbook" || view === "trash" ? view : null;
   const {
     tasks, setTasks, status, setStatus, setLoadAttempt,
-    areas, setAreas, areaStatus, setAreaStatus, setAreaLoadAttempt,
     projects, setProjects, projectStatus, setProjectStatus, setProjectLoadAttempt,
     headings, setHeadings, headingStatus, setHeadingStatus, setHeadingLoadAttempt,
     history, setHistory, projectHistory, historyStatus, invalidateHistoryRead, trashOrigins,
@@ -176,11 +165,7 @@ export default function Workspace() {
   const [jumpDate, setJumpDate] = useState<string | null>(null);
   const [groupToday, setGroupToday] = useState(false);
   const [selectedTodayProject, setSelectedTodayProject] = useState<string | null>(null);
-  const [expandedAreas, setExpandedAreas] = useState(readExpandedAreas);
-  const [areaEditor, setAreaEditor] = useState<Area | "new" | null>(null);
-  const [areaMoving, setAreaMoving] = useState(false);
-  const [areaError, setAreaError] = useState("");
-  const [projectEditor, setProjectEditor] = useState<{ project: Project | null; defaultArea: string | null } | null>(null);
+  const [projectEditor, setProjectEditor] = useState<{ project: Project | null } | null>(null);
   const [projectWorking, setProjectWorking] = useState(false);
   const [projectError, setProjectError] = useState("");
   const [scheduleEditor, setScheduleEditor] = useState<ScheduleEditor | null>(null);
@@ -214,8 +199,6 @@ export default function Workspace() {
   const input = useRef<HTMLInputElement>(null);
   const navigationFocus = useRef<string | null>(null);
   const pauseProjectDialog = useRef<HTMLDialogElement>(null);
-  const areaEditorTrigger = useRef<HTMLElement>(null);
-  const areaMovePending = useRef(false);
   const projectEditorTrigger = useRef<HTMLElement>(null);
   const projectWritePending = useRef(false);
   const headingWritePending = useRef(false);
@@ -254,18 +237,14 @@ export default function Workspace() {
   const upcomingCaptureDay = upcomingDay && upcomingDay > today ? upcomingDay : tomorrow;
   const tagId = view.startsWith("tag:") ? view.slice(4) : null;
   const displayedTag = tagCatalog.tags.find((tag) => tag.id === tagId);
-  const areaId = view.startsWith("area:") ? view.slice(5) : null;
   const projectId = view.startsWith("project:") ? view.slice(8) : null;
-  const areaIndex = areas.findIndex(({ id }) => id === areaId);
-  const area = areas[areaIndex];
   const project = projects.find(({ id }) => id === projectId);
-  const activeViewContext = { view, today, tomorrow, tagId, areaId, projectId, projects };
+  const activeViewContext = { view, today, tomorrow, tagId, projectId, projects };
   const projectHeadings = headings.filter((heading) => heading.projectId === projectId);
   const headingId = projectHeadings.some((heading) => heading.id === captureHeadingId) ? captureHeadingId : null;
-  const projectArea = areas.find(({ id }) => id === project?.areaId);
-  const projectSiblings = project ? projects.filter((item) => item.areaId === project.areaId) : [];
+  const projectSiblings = projects;
   const projectIndex = projectSiblings.findIndex(({ id }) => id === projectId);
-  const pageTitle = (tagId ? displayedTag?.name ?? t("Tag results") : undefined) ?? project?.title ?? area?.name ?? (isBuiltIn(view) ? viewTitle[view] : projectId ? t("Project") : t("Area"));
+  const pageTitle = (tagId ? displayedTag?.name ?? t("Tag results") : undefined) ?? project?.title ?? (isBuiltIn(view) ? viewTitle[view] : t("Project"));
   const { membershipByTarget, activeTagFilters, matchesTags } = createTagFilter(
     tagCatalog, tagId, tagFiltersByView[view] ?? [], revealedTask?.view === view ? revealedTask.id : null,
   );
@@ -275,22 +254,20 @@ export default function Workspace() {
     setSelectedTodayProject(null);
     setRevealedTask(null);
   }
-  const inboxCount = tasks.filter((task) => !task.standalone && task.areaId === null && task.projectId === null).length;
-  const moveOptions = moveChoices(areas, projects, headings);
+  const inboxCount = tasks.filter((task) => !task.standalone && task.projectId === null).length;
+  const moveOptions = moveChoices(projects, headings);
   const moveOptionByKey = new Map(moveOptions.map((option) => [destinationKey(option.destination), option]));
   const projectDestination: Destination | null = projectId ? { kind: "project", id: projectId, headingId } : null;
   const localCaptureTarget: CaptureTarget = projectDestination
     ? { destination: projectDestination, day: null, label: pageTitle }
-    : areaId ? { destination: { kind: "area", id: areaId }, day: null, label: pageTitle }
-      : view === "today" ? standaloneCapture(today)
+    : view === "today" ? standaloneCapture(today)
         : view === "upcoming" ? standaloneCapture(upcomingCaptureDay)
           : view === "anytime" ? standaloneCapture(null) : inboxCapture;
   const captureTarget = captureDraft?.target ?? localCaptureTarget;
   const captureKey = destinationKey(captureTarget.destination);
   const captureOption = moveOptionByKey.get(captureKey);
   const captureTargetMissing = saveError === "destination" ||
-    (captureTarget.destination.kind === "area" ? areaStatus === "ready" :
-      captureTarget.destination.kind === "project" && projectStatus === "ready" && headingStatus === "ready") && !captureOption;
+    (captureTarget.destination.kind === "project" && projectStatus === "ready" && headingStatus === "ready") && !captureOption;
   const captureLabel = captureOption?.label ?? captureTarget.label;
   const captureDayLabel = captureTarget.day
     ? `${captureTarget.day === today ? `${t("Today")} · ` : ""}${captureLabel} · ${formatDay(captureTarget.day, "full")}`
@@ -324,24 +301,6 @@ export default function Workspace() {
     }
   }, "date");
 
-  useEffect(() => {
-    if (projectArea?.id) setExpandedAreas((current) => current.has(projectArea.id)
-      ? current : new Set([...current, projectArea.id]));
-  }, [projectArea?.id]);
-
-  useEffect(() => {
-    localStorage.setItem("pacery.expandedAreas", JSON.stringify([...expandedAreas]));
-  }, [expandedAreas]);
-
-  function toggleAreaProjects(id: string) {
-    setExpandedAreas((current) => {
-      const next = new Set(current);
-      if (next.has(id)) next.delete(id);
-      else next.add(id);
-      return next;
-    });
-  }
-
   function focusSection(id: string) {
     const target = document.getElementById(id);
     target?.focus({ preventScroll: true });
@@ -354,10 +313,10 @@ export default function Workspace() {
   }, [view]);
 
   useEffect(() => {
-    if ((projectId && projectStatus === "ready" && !project) || (areaId && areaStatus === "ready" && !area)) {
+    if (projectId && projectStatus === "ready" && !project) {
       setView("today");
     }
-  }, [projectId, projectStatus, project, areaId, areaStatus, area]);
+  }, [projectId, projectStatus, project]);
 
   const restoreArchiveView = useEffectEvent(() => {
     if (archiveView) void loadArchive(archiveView);
@@ -548,11 +507,10 @@ export default function Workspace() {
   async function navigateTo(next: View, focusArchiveHeading = true) {
     if (view === next) return true;
     if (lifecycleNow.current || editingNow.current || checklistNow.current
-        || savingNow.current || areaMovePending.current || projectWritePending.current || headingWritePending.current
+        || savingNow.current || projectWritePending.current || headingWritePending.current
         || containerRestorePending.current) return false;
     if (editDraft && !await saveEdit(undefined, false)) return false;
     setLifecycleError("");
-    setAreaError("");
     setProjectError("");
     setHeadingError("");
     setCaptureHeadingId(null);
@@ -585,58 +543,17 @@ export default function Workspace() {
     }
   }
 
-  async function openAreaEditor(target: Area | "new", trigger: HTMLElement) {
-    if (areaMovePending.current || lifecycleNow.current || editingNow.current || checklistNow.current
-        || savingNow.current || containerRestorePending.current) return;
-    if (editDraft && !await saveEdit(undefined, false)) return;
-    areaEditorTrigger.current = trigger;
-    setAreaEditor(target);
-  }
-
-  function closeAreaEditor() {
-    setAreaEditor(null);
-    requestAnimationFrame(() => areaEditorTrigger.current?.focus());
-  }
-
-  function areaSaved(result: Area[], id: string) {
-    setAreas(result);
-    if (areaEditor === "new") {
-      setAreaEditor(null);
-      void navigateTo(`area:${id}`);
-    } else {
-      closeAreaEditor();
-    }
-  }
-
-  async function moveArea(direction: "up" | "down") {
-    const neighbor = areas[areaIndex + (direction === "up" ? -1 : 1)];
-    if (!area || !neighbor || areaMovePending.current) return;
-    areaMovePending.current = true;
-    setAreaMoving(true);
-    setAreaError("");
-    try {
-      setAreas(await invoke<Area[]>("move_area", { id: area.id, neighbor: neighbor.id, direction }));
-      setAnnouncement(format("{name} moved {direction}.", { name: area.name, direction: direction === "up" ? t("up") : t("down") }));
-    } catch (reason) {
-      setAreaError(typeof reason === "string" ? localizeMessage(reason) : t("Couldn’t reorder areas. Try again."));
-    } finally {
-      areaMovePending.current = false;
-      setAreaMoving(false);
-    }
-  }
-
   function activeDestination(task: Task) {
     return projects.find(({ id }) => id === task.projectId)?.title
-      ?? areas.find(({ id }) => id === task.areaId)?.name ?? (task.standalone ? t("Standalone tasks") : t("Inbox"));
+      ?? (task.standalone ? t("Standalone tasks") : t("Inbox"));
   }
 
   function trashLocation(task: Task) {
     const origin = trashOrigins.get(task.id);
-    const path = origin ? [origin.area, origin.project, origin.heading].filter(Boolean).join(" / ") : "";
+    const path = origin ? [origin.project, origin.heading].filter(Boolean).join(" / ") : "";
     const original = path || taskPath(task);
     const unavailable = task.status === "pending" && (origin ? !origin.available :
-      Boolean((task.projectId && !projects.some(({ id }) => id === task.projectId))
-        || (task.areaId && !areas.some(({ id }) => id === task.areaId))));
+      Boolean(task.projectId && !projects.some(({ id }) => id === task.projectId)));
     const destination = task.status !== "pending" ? t("Logbook") : unavailable ? t("Inbox") : original;
     return { original, destination, unavailable };
   }
@@ -691,12 +608,12 @@ export default function Workspace() {
     }
   }
 
-  async function openProjectEditor(target: Project | null, defaultArea: string | null, trigger: HTMLElement) {
+  async function openProjectEditor(target: Project | null, trigger: HTMLElement) {
     if (projectWritePending.current || lifecycleNow.current || editingNow.current || checklistNow.current
         || savingNow.current || containerRestorePending.current) return;
     if (editDraft && !await saveEdit(undefined, false)) return;
     projectEditorTrigger.current = closeActionDisclosure(trigger);
-    setProjectEditor({ project: target, defaultArea });
+    setProjectEditor({ project: target });
   }
 
   function closeProjectEditor() {
@@ -761,7 +678,7 @@ export default function Workspace() {
   }
 
   async function openContainerArchive(target: ContainerTarget, trigger: HTMLElement) {
-    if (areaMovePending.current || projectWritePending.current || lifecycleNow.current
+    if (projectWritePending.current || lifecycleNow.current
         || editingNow.current || checklistNow.current || savingNow.current) return;
     if (editDraft && !await saveEdit(undefined, false)) return;
     archiveTrigger.current = closeActionDisclosure(trigger);
@@ -783,13 +700,13 @@ export default function Workspace() {
     setFindFocus({ view: "archive", id: "archive" });
   }
 
-  async function restoreContainer({ kind, id, name }: ContainerTarget) {
+  async function restoreContainer({ id, name }: ContainerTarget) {
     if (containerRestorePending.current) return;
     containerRestorePending.current = true;
     setRestoringContainer(id);
     setContainerArchiveError("");
     try {
-      applyContainerWorkspace(await invoke<ContainerWorkspace<Task>>("restore_container", { kind, id }));
+      applyContainerWorkspace(await invoke<ContainerWorkspace<Task>>("restore_container", { id }));
       setAnnouncement(format("{name} restored.", { name }));
       setFindFocus({ view: "archive", id: "archive" });
     } catch (reason) {
@@ -806,7 +723,7 @@ export default function Workspace() {
   }
 
   function openOriginalTask(task: Task) {
-    const destination: View = task.projectId ? `project:${task.projectId}` : task.areaId ? `area:${task.areaId}`
+    const destination: View = task.projectId ? `project:${task.projectId}`
       : !task.standalone ? "inbox" : task.paused ? "someday" : task.startDate && task.startDate > today ? "upcoming" : "anytime";
     void openFindResult({ kind: "Task", id: task.id, title: task.title, destination, focusId: `edit-${task.id}`, rank: 0 })
       .then((opened) => { if (!opened) setLifecycleError(t("That result is no longer available. Choose another result or search again.")); })
@@ -839,7 +756,7 @@ export default function Workspace() {
   const { changeLifecycle, confirmPurge, cancelPurge, purgeConfirmed, purgeTargets, purgeDialog, purgeError } = useTaskLifecycle({
     page, lifecycleNow, setLifecycleBusy, setLifecycleError, activeView, hasSelection: selection.ids.size > 0, selectionContext,
     isBlocked: () => lifecycleNow.current || editingNow.current || checklistNow.current || savingNow.current
-      || projectWritePending.current || areaMovePending.current || containerRestorePending.current,
+      || projectWritePending.current || containerRestorePending.current,
     saveOpenEditor, applyLifecycleReceipt, updateBusinessHistory, setHistory, checklistHistory, taskPath,
     setAnnouncement, showOutcome, focusAfterRemoval,
   });
@@ -847,7 +764,7 @@ export default function Workspace() {
   function canMoveTasks() {
     return activeView && status === "ready" && !lifecycleNow.current && !editingNow.current
       && !checklistNow.current && !savingNow.current && !headingWritePending.current
-      && !projectWritePending.current && !areaMovePending.current;
+      && !projectWritePending.current;
   }
 
   const { movingTasks, openTaskMove, closeTaskMove, moveTasks } = useTaskMove({
@@ -879,7 +796,7 @@ export default function Workspace() {
     setTasks, setProjects, updateBusinessHistory, showOutcome, rowControl, taskPath,
   });
   const menuHasSelection = Boolean(selectedTasks.length && !taskWriteBusy && !editDraft);
-  const menuCanMove = menuHasSelection && activeView && !projectWorking && !areaMoving && !headingWorking;
+  const menuCanMove = menuHasSelection && activeView && !projectWorking && !headingWorking;
   const menuCanTrash = menuHasSelection && view !== "trash";
   useEffect(() => {
     if (quickEntryAvailable) {
@@ -921,7 +838,7 @@ export default function Workspace() {
 
   async function openProjectEnd(action: ProjectEndTarget["action"], trigger: HTMLButtonElement) {
     if (!project || lifecycleNow.current || editingNow.current || checklistNow.current || savingNow.current
-        || projectWritePending.current || areaMovePending.current) return;
+        || projectWritePending.current) return;
     if (editDraft && !await saveEdit(undefined, false)) return;
     projectEndTrigger.current = closeActionDisclosure(trigger);
     setEndingProject({ id: project.id, title: project.title, action });
@@ -934,7 +851,7 @@ export default function Workspace() {
 
   function canSyncQuickEntry() {
     return !editDraft && !lifecycleNow.current && !editingNow.current && !checklistNow.current
-      && !savingNow.current && !areaMovePending.current && !projectWritePending.current
+      && !savingNow.current && !projectWritePending.current
       && !headingWritePending.current && !containerRestorePending.current && !document.querySelector("dialog[open]");
   }
 
@@ -1003,7 +920,7 @@ export default function Workspace() {
       businessHistory, archiveView, workspaceProjection, selection, visibleIds,
       tagCatalog, tagFiltersByView, revealedTask,
       isBlocked: () => !historyAvailable || lifecycleNow.current || editingNow.current || checklistNow.current || savingNow.current
-        || projectWritePending.current || areaMovePending.current || headingWritePending.current,
+        || projectWritePending.current || headingWritePending.current,
       setBusy: (busy) => { lifecycleNow.current = busy; setLifecycleBusy(busy); },
       setLifecycleError, setAnnouncement, applyProjectionReceipt, refreshTags, setSelection, rowControl,
       openProjectLogbook: () => {
@@ -1020,7 +937,7 @@ export default function Workspace() {
   }
 
   function openViewMenu(trigger: HTMLElement | null, viewsOnly = false) {
-    if (taskWriteBusy || projectWorking || areaMoving || headingWorking || restoringContainer || document.querySelector("dialog[open]")) return;
+    if (taskWriteBusy || projectWorking || headingWorking || restoringContainer || document.querySelector("dialog[open]")) return;
     viewMenuTrigger.current = trigger;
     setViewMenuOnly(viewsOnly);
     setViewMenuOpen(true);
@@ -1307,7 +1224,7 @@ export default function Workspace() {
     event.preventDefault();
     const trimmed = title.trim();
     if (!trimmed || !captureDraft || captureTargetMissing || savingNow.current || lifecycleNow.current
-        || projectWritePending.current || areaMovePending.current || containerRestorePending.current
+        || projectWritePending.current || containerRestorePending.current
         || composing.current || performance.now() - compositionEndAt.current < 35) return;
     const { destination, day } = captureDraft.target;
     const savedDestination = captureDayLabel;
@@ -1320,7 +1237,6 @@ export default function Workspace() {
       const { value: task, history, projects } = await invoke<TaskWriteWithProjects<Task>>("capture_task", {
         requestId: captureDraft.id,
         title: trimmed,
-        areaId: destination.kind === "area" ? destination.id : null,
         projectId: destination.kind === "project" ? destination.id : null,
         headingId: destination.kind === "project" ? destination.headingId : null,
         plan: destination.kind === "standalone" ? { startDate: day } : null,
@@ -1431,7 +1347,7 @@ export default function Workspace() {
       ...(selectedTask ? [command("edit", t("Edit task"), () => openEditor(selectedTask))] : []),
       ...(!selectedTask ? [command("complete", t("Complete selected"), (trigger) => void changeLifecycle(selectedTasks, "complete", trigger))] : []),
       command("move", t("Move…"), (trigger) => void openTaskMove(selectedTasks, trigger),
-        taskWriteBusy || headingWorking || projectWorking || areaMoving),
+        taskWriteBusy || headingWorking || projectWorking),
       ...(selectedTask && !selectedTask.paused
         ? [command("start", selectedTask.startDate ? format("Start {date}", { date: formatDay(selectedTask.startDate) }) : t("Set start…"),
           (trigger) => openSchedule("task", selectedTask, "startDate", trigger), dateBusy)]
@@ -1548,7 +1464,7 @@ export default function Workspace() {
       secondaryDay={secondaryNode ? node.day : undefined} occurrence={Boolean(node)}
       path={showPath ? taskPath(task) : undefined} showPaused={taskPaused(task, projects) && view !== "someday"}
       moveTarget={view === "today" ? todayOrderDestination
-        : view === "inbox" || areaId || projectId ? destinationKey(taskDestination(task)) : undefined}
+        : view === "inbox" || projectId ? destinationKey(taskDestination(task)) : undefined}
       completeDisabled={lifecycleBusy || checklistBusy} selection={selectionControl(task)} controls={controls} editor={editor}
       onFocusOccurrence={focusOccurrence} onEdit={() => openEditor(task)}
       onComplete={(event) => void changeLifecycle([task], "complete", event.currentTarget)}
@@ -1597,14 +1513,12 @@ export default function Workspace() {
       {quickEntryAvailable && <div className="workspace-titlebar" data-tauri-drag-region aria-hidden="true" />}
       <WorkspaceNavigation compactNav={compactNav} compactNavToggle={compactNavToggle} compactNavOpen={compactNavOpen}
         setCompactNavOpen={setCompactNavOpen} draggingOverNavigation={Boolean(draggingOverNavigation)} draggingTask={taskDrag.dragging}
-        pageTitle={pageTitle} view={view} inboxCount={inboxCount} areas={areas} areaStatus={areaStatus} areaId={areaId}
-        expandedAreas={expandedAreas} projects={projects} projectStatus={projectStatus} moveOptions={moveOptions}
+        pageTitle={pageTitle} view={view} inboxCount={inboxCount}
+        projects={projects} projectStatus={projectStatus} moveOptions={moveOptions}
         findDisabled={taskWriteBusy || projectWorking} quickEntryAvailable={quickEntryAvailable} quickEntryShortcut={quickEntryShortcut}
         navigate={navigate} openViewMenu={openViewMenu} openShortcutSettings={openShortcutSettings}
         openQuickEntry={() => void invoke("open_quick_entry").catch(() => setLifecycleError(t("Quick Entry couldn’t open. Try again.")))}
-        toggleAreaProjects={toggleAreaProjects} projectLink={projectLink}
-        retryAreas={() => { setAreaStatus("loading"); setAreaLoadAttempt((attempt) => attempt + 1); }}
-        retryProjects={() => { setProjectStatus("loading"); setProjectLoadAttempt((attempt) => attempt + 1); }} />
+        projectLink={projectLink} retryProjects={() => { setProjectStatus("loading"); setProjectLoadAttempt((attempt) => attempt + 1); }} />
 
       <div className="workspace-body">
       <main className="page" ref={page} onClick={(event) => void deselectOnBackground(event)}>
@@ -1627,10 +1541,7 @@ export default function Workspace() {
           {tagError && <p role="alert">{t("Tags couldn’t load.")} <button type="button" className="secondary"
             onClick={() => void refreshTags()}>{t("Retry tags")}</button></p>}
           {tagDialog && <TagDialog mode={tagDialog.mode} catalog={tagCatalog} tasks={tagDialog.tasks}
-            selectedProjects={tagDialog.projects} projects={projects.map((item) => {
-              const parent = areas.find(({ id }) => id === item.areaId);
-              return { ...item, path: parent ? `${parent.name} / ${item.title}` : item.title };
-            })} onEdit={editTags} onClose={closeTags} />}
+            selectedProjects={tagDialog.projects} projects={projects.map((item) => ({ ...item, path: item.title }))} onEdit={editTags} onClose={closeTags} />}
           {activeView && !tagId && tagCatalog.tags.length > 0 && <div className="tag-toolbar">
             <details>
               <summary id="active-tag-filter">{t("Filter by tags")}{activeTagFilters.length ? ` (${activeTagFilters.length})` : ""}</summary>
@@ -1660,8 +1571,6 @@ export default function Workspace() {
               {visibleTasks.length === 1 ? t("1 matching task") : format("{count} matching tasks", { count: visibleTasks.length })}
             </span>}
           </div>}
-          {projectArea && <a className="project-parent" href={`#area:${projectArea.id}`}
-            onClick={(event) => navigate(event, `area:${projectArea.id}`)}>{projectArea.name}</a>}
           {project && (
             <>
               <div className="project-actions" role="group" aria-label={t("Project management")}>
@@ -1672,8 +1581,8 @@ export default function Workspace() {
                     onClick={(event) => openTags("assign", closeActionDisclosure(event.currentTarget), [], [project.id])}>{t("Tags…")}</button>
                   {tagCatalog.tags.filter(({ id }) => membershipByTarget.get(`project:${project.id}`)?.has(id))
                     .map(({ id, name }) => <span className="tag-label" key={id}>{name}</span>)}
-                  <button className="secondary" type="button" disabled={projectWorking || taskWriteBusy || areaStatus !== "ready"}
-                    onClick={(event) => void openProjectEditor(project, project.areaId, event.currentTarget)}>{t("Edit project…")}</button>
+                  <button className="secondary" type="button" disabled={projectWorking || taskWriteBusy}
+                    onClick={(event) => void openProjectEditor(project, event.currentTarget)}>{t("Edit project…")}</button>
                   <button className="secondary" type="button" aria-disabled={taskWriteBusy || projectWorking || projectIndex === 0}
                     onClick={() => { if (!taskWriteBusy) void moveProject("up"); }}>{t("Move up")}</button>
                   <button className="secondary" type="button" aria-disabled={taskWriteBusy || projectWorking || projectIndex === projectSiblings.length - 1}
@@ -1690,7 +1599,7 @@ export default function Workspace() {
                   <button className="task-cancel" type="button" disabled={projectWorking || taskWriteBusy}
                     onClick={(event) => void openProjectEnd("cancel", event.currentTarget)}>{t("Cancel Project…")}</button>
                   <button className="secondary" type="button" disabled={projectWorking || taskWriteBusy}
-                    onClick={(event) => void openContainerArchive({ kind: "project", id: project.id, name: project.title }, event.currentTarget)}>
+                    onClick={(event) => void openContainerArchive({ id: project.id, name: project.title }, event.currentTarget)}>
                     {t("Archive Project…")}
                   </button>
                 </ActionDisclosure>
@@ -1716,29 +1625,8 @@ export default function Workspace() {
               </div>
             </>
           )}
-          {area && (
-            <div className="area-actions">
-              <ActionDisclosure key={area.id} label={t("Area actions")}>
-                <button className="secondary" type="button" disabled={projectStatus !== "ready" || projectWorking || taskWriteBusy}
-                  onClick={(event) => void openProjectEditor(null, area.id, closeActionDisclosure(event.currentTarget))}>{t("New Project…")}</button>
-                <button className="secondary" type="button" disabled={areaMoving || taskWriteBusy}
-                  onClick={(event) => void openAreaEditor(area, closeActionDisclosure(event.currentTarget))}>{t("Rename…")}</button>
-                <button className="secondary" type="button" aria-disabled={areaMoving || areaIndex === 0}
-                  onClick={() => void moveArea("up")}>{t("Move up")}</button>
-                <button className="secondary" type="button" aria-disabled={areaMoving || areaIndex === areas.length - 1}
-                  onClick={() => void moveArea("down")}>{t("Move down")}</button>
-                <button className="task-cancel" type="button" disabled={areaMoving || projectWorking || taskWriteBusy}
-                  onClick={(event) => void openContainerArchive({ kind: "area", id: area.id, name: area.name }, closeActionDisclosure(event.currentTarget))}>
-                  {t("Archive Area…")}
-                </button>
-              </ActionDisclosure>
-            </div>
-          )}
-          {areaError && <p className="error" role="alert">{areaError}</p>}
-          {areaEditor && <AreaNameDialog area={areaEditor === "new" ? null : areaEditor}
-            onClose={closeAreaEditor} onSaved={areaSaved} />}
           {projectError && <p className="error" role="alert">{projectError}</p>}
-          {projectEditor && <ProjectDialog project={projectEditor.project} defaultArea={projectEditor.defaultArea} areas={areas}
+          {projectEditor && <ProjectDialog project={projectEditor.project}
             onClose={closeProjectEditor} onSaved={projectSaved} />}
           {endingProject && <ProjectEndDialog target={endingProject} selection={selectionContext}
             onClose={closeProjectEnd} onFinished={projectEnded} />}
@@ -1757,20 +1645,6 @@ export default function Workspace() {
             onMove={(option) => moveTasks(movingTasks, option)} />}
           {archivingContainer && <ContainerArchiveDialog target={archivingContainer}
             onClose={closeContainerArchive} onArchived={containerArchived} />}
-          {area && <section className="area-projects" aria-labelledby="area-projects-title">
-            <div className="date-view-actions">
-              <h2 id="area-projects-title">{t("Projects")}</h2>
-              <a href="#area-direct-tasks" onClick={(event) => {
-                event.preventDefault();
-                focusSection("area-direct-tasks");
-              }}>{t("Direct tasks")}</a>
-            </div>
-            {projectStatus === "loading" && <p role="status">{t("Opening projects…")}</p>}
-            {projectStatus === "error" && <p role="alert">{t("Projects couldn’t open.")}</p>}
-            {projectStatus === "ready" && (projects.some((item) => item.areaId === area.id && matchesTags("project", item.id))
-              ? <div className="area-project-list">{projects.filter((item) => item.areaId === area.id && matchesTags("project", item.id)).map((item) => projectLink(item, "project-link"))}</div>
-              : <p>{t("No projects in this area.")}</p>)}
-          </section>}
           {captureVisible && <CaptureForm input={input} title={title} saving={saving} saveError={saveError}
             hasDraft={Boolean(captureDraft)} changingCaptureTarget={changingCaptureTarget} captureDayLabel={captureDayLabel}
             captureKey={captureKey} captureHeading={captureHeading} captureTarget={captureTarget} captureTargetMissing={captureTargetMissing}
@@ -1889,7 +1763,7 @@ export default function Workspace() {
                         </li>)}
                         {taggedProjects.map((item) => <li className="tag-result-row" key={`project:${item.id}`}>
                           {projectLink(item, "project-link")}
-                          <span>{areas.find(({ id }) => id === item.areaId)?.name ?? t("Project")}</span>
+                          <span>{t("Project")}</span>
                         </li>)}
                       </ul>;
                     })()}
@@ -1953,12 +1827,11 @@ export default function Workspace() {
                   focusSection={focusSection} openHeadingDialog={openHeadingDialog} moveHeading={moveHeading} taskList={taskList}
                   onRetry={() => { setHeadingStatus("loading"); setHeadingLoadAttempt((attempt) => attempt + 1); }} />
               ) : visibleTasks.length === 0 ? (
-                <p className="empty" id={area ? "area-direct-tasks" : undefined} tabIndex={area ? -1 : undefined}>
-                  {activeTagFilters.length ? t("No tasks match these tags.") : area ? t("No tasks in this area.") : t("Your inbox is clear.")}
+                <p className="empty">
+                  {activeTagFilters.length ? t("No tasks match these tags.") : t("Your inbox is clear.")}
                 </p>
               ) : (
                 <section className="capture-list" aria-label={t("Tasks")}>
-                  {area && <h2 id="area-direct-tasks" tabIndex={-1}>{t("Tasks")} <span className="task-count">{visibleTasks.length}</span></h2>}
                   {taskList(visibleTasks, { "aria-label": format("{name} tasks", { name: pageTitle }) })}
                 </section>
               )}
@@ -1987,12 +1860,9 @@ export default function Workspace() {
       <div className="workspace-tools" role="group" aria-label={t("Workspace tools")}>
         <button id="workspace-new-task" className="toolbar-new-task" type="button" aria-keyshortcuts={shortcut("N")}
           onClick={focusCaptureInput}><span aria-hidden="true">+</span>{t("New task")}</button>
-        <button id="workspace-new-area" className="secondary" type="button" aria-haspopup="dialog"
-          disabled={areaStatus !== "ready" || areaMoving || taskWriteBusy || restoringContainer !== null}
-          onClick={(event) => void openAreaEditor("new", event.currentTarget)}>{t("New Area…")}</button>
         <button id="workspace-new-project" className="secondary" type="button" aria-haspopup="dialog"
-          disabled={projectStatus !== "ready" || areaStatus !== "ready" || projectWorking || taskWriteBusy || restoringContainer !== null}
-          onClick={(event) => void openProjectEditor(null, area?.id ?? project?.areaId ?? null, event.currentTarget)}>{t("New Project…")}</button>
+          disabled={projectStatus !== "ready" || projectWorking || taskWriteBusy || restoringContainer !== null}
+          onClick={(event) => void openProjectEditor(null, event.currentTarget)}>{t("New Project…")}</button>
         <button id="workspace-settings-title" ref={settingsButton} className="secondary workspace-settings-button" type="button"
           aria-haspopup="dialog" onClick={() => setWorkspaceSettingsOpen(true)}>{t("Workspace settings")}</button>
       </div>
@@ -2013,7 +1883,7 @@ export default function Workspace() {
           onClick={(event) => openTags("assign", event.currentTarget)}>{t("Tag projects…")}</button>}
         {quickEntryAvailable && <button className="secondary" type="button" id="quick-entry-shortcut-settings"
           onClick={(event) => openShortcutSettings(event.currentTarget)}>{t("Quick Entry Shortcut…")}</button>}
-        <DataTools restoreBlocked={taskWriteBusy || areaMoving || projectWorking || headingWorking || restoringContainer !== null || Boolean(editDraft)}
+        <DataTools restoreBlocked={taskWriteBusy || projectWorking || headingWorking || restoringContainer !== null || Boolean(editDraft)}
           onRestored={refreshRestoredWorkspace} />
       </dialog>
       {selectionMenuOpen && showSelectionDock && <dialog className="selection-menu" ref={selectionMenu}

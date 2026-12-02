@@ -12,6 +12,7 @@ use serde::Deserialize;
 pub(crate) enum Destination {
     Inbox,
     Standalone,
+    #[serde(skip_deserializing)]
     Area {
         id: String,
     },

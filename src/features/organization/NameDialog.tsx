@@ -1,26 +1,6 @@
 import { localizeMessage, t } from "../../shared/i18n/locale";
 import { useEffect, useRef, useState } from "react";
 import type { FormEvent } from "react";
-import { invoke } from "@tauri-apps/api/core";
-import type { Area } from "./organization";
-
-type Props = {
-  area: Area | null;
-  onClose: () => void;
-  onSaved: (areas: Area[], id: string) => void;
-};
-
-export function AreaNameDialog({ area, onClose, onSaved }: Props) {
-  return <NameDialog controlId="area-name" name={area?.name ?? ""} existingId={area?.id}
-    title={area ? t("Rename Area") : t("New Area")} label="Name" submitLabel={area ? t("Save name") : t("Create Area")}
-    onClose={onClose} onSave={async (id, name) => {
-      const areas = area
-        ? await invoke<Area[]>("rename_area", { id, name })
-        : await invoke<Area[]>("create_area", { requestId: id, name });
-      onSaved(areas, id);
-    }} />;
-}
-
 type NameDialogProps = {
   controlId: string; name: string; existingId?: string; title: string; label: string; submitLabel: string;
   onClose: () => void; onSave: (id: string, value: string) => Promise<void>;
@@ -79,7 +59,7 @@ export function NameDialog({ controlId, name: initialName, existingId, title, la
       if (!composing()) dismiss();
     }}>
       <h2 id={`${controlId}-title`}>{title}</h2>
-      <form className="area-name-form" onSubmit={(event) => void save(event)}>
+      <form className="dialog-form" onSubmit={(event) => void save(event)}>
         <label htmlFor={controlId}>{label}</label>
         <input ref={input} id={controlId} value={name} readOnly={saving} autoComplete="off"
           onChange={(event) => setName(event.target.value)}

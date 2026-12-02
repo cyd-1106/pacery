@@ -1,6 +1,6 @@
 import { invoke } from "@tauri-apps/api/core";
 import { useEffect, useRef, useState } from "react";
-import type { Area, Heading, Project } from "../features/organization/organization";
+import type { Heading, Project } from "../features/organization/organization";
 import type { ArchivedContainers, ContainerWorkspace } from "../features/organization/ContainerArchive";
 import type { TagCatalog } from "../features/tags/catalog";
 import type { ProjectLog } from "./workspaceProjection";
@@ -23,9 +23,6 @@ export function useWorkspaceData(view: View, today: string) {
   const [todayOrder, setTodayOrder] = useState<{ day: string; entries: string[] } | null>(null);
   const [todayOrderError, setTodayOrderError] = useState(false);
   const [orderAttempt, setOrderAttempt] = useState(0);
-  const [areas, setAreas] = useState<Area[]>([]);
-  const [areaStatus, setAreaStatus] = useState<LoadStatus>("loading");
-  const [areaLoadAttempt, setAreaLoadAttempt] = useState(0);
   const [projects, setProjects] = useState<Project[]>([]);
   const [projectStatus, setProjectStatus] = useState<LoadStatus>("loading");
   const [projectLoadAttempt, setProjectLoadAttempt] = useState(0);
@@ -42,7 +39,6 @@ export function useWorkspaceData(view: View, today: string) {
   const [loadAttempt, setLoadAttempt] = useState(0);
   const historyRead = useRef(0);
   const activeRead = useRef(0);
-  const areaRead = useRef(0);
   const projectRead = useRef(0);
   const headingRead = useRef(0);
   const containerArchiveRead = useRef(0);
@@ -75,19 +71,6 @@ export function useWorkspaceData(view: View, today: string) {
       if (activeRead.current === read) activeRead.current++;
     };
   }, [loadAttempt]);
-
-  useEffect(() => {
-    const read = ++areaRead.current;
-    void invoke<Area[]>("list_areas").then((result) => {
-      if (areaRead.current === read) {
-        setAreas(result);
-        setAreaStatus("ready");
-      }
-    }).catch(() => {
-      if (areaRead.current === read) setAreaStatus("error");
-    });
-    return () => { if (areaRead.current === read) areaRead.current++; };
-  }, [areaLoadAttempt]);
 
   useEffect(() => {
     const read = ++projectRead.current;
@@ -170,14 +153,11 @@ export function useWorkspaceData(view: View, today: string) {
 
   function applyContainerWorkspace(workspace: ContainerWorkspace<Task>) {
     activeRead.current++;
-    areaRead.current++;
     projectRead.current++;
     headingRead.current++;
     containerArchiveRead.current++;
     setTasks(workspace.tasks);
     setStatus("ready");
-    setAreas(workspace.areas);
-    setAreaStatus("ready");
     setProjects(workspace.projects);
     setProjectStatus("ready");
     setHeadings(workspace.headings);
@@ -218,7 +198,7 @@ export function useWorkspaceData(view: View, today: string) {
   function applyTaskProjection(projection: TaskProjection) {
     activeRead.current++;
     headingRead.current++;
-    const activeTasks = [...projection.inbox, ...projection.standaloneTasks, ...projection.areaTasks, ...projection.projectTasks];
+    const activeTasks = [...projection.inbox, ...projection.standaloneTasks, ...projection.projectTasks];
     setTasks(activeTasks);
     setStatus("ready");
     applyProjects(projection.projects);
@@ -269,16 +249,12 @@ export function useWorkspaceData(view: View, today: string) {
   function reloadWorkspaceAfterRestore() {
     activeRead.current++;
     historyRead.current++;
-    areaRead.current++;
     projectRead.current++;
     headingRead.current++;
     containerArchiveRead.current++;
     setBusinessHistory((current) => ({ ...current, canUndo: false, canRedo: false }));
     setTasks([]);
     setTodayOrder(null);
-    setAreas([]);
-    setAreaStatus("loading");
-    setAreaLoadAttempt((attempt) => attempt + 1);
     setProjects([]);
     setProjectStatus("loading");
     setProjectLoadAttempt((attempt) => attempt + 1);
@@ -306,7 +282,6 @@ export function useWorkspaceData(view: View, today: string) {
 
   return {
     tasks, setTasks, status, setStatus, setLoadAttempt,
-    areas, setAreas, areaStatus, setAreaStatus, setAreaLoadAttempt,
     projects, setProjects, projectStatus, setProjectStatus, setProjectLoadAttempt,
     headings, setHeadings, headingStatus, setHeadingStatus, setHeadingLoadAttempt,
     history, setHistory, projectHistory, historyStatus, invalidateHistoryRead, trashOrigins,

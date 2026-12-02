@@ -84,6 +84,7 @@ pub(crate) struct Task {
     ended_at: Option<String>,
     pub(crate) trashed_at: Option<String>,
     checklist: Vec<ChecklistItem>,
+    #[serde(skip_serializing)]
     pub(crate) area_id: Option<String>,
     pub(crate) project_id: Option<String>,
     pub(crate) heading_id: Option<String>,
@@ -594,7 +595,6 @@ pub(crate) async fn capture_task(
     store: State<'_, InboxStore>,
     request_id: String,
     title: String,
-    area_id: Option<String>,
     project_id: Option<String>,
     heading_id: Option<String>,
     selection: Option<SelectionContext>,
@@ -604,15 +604,13 @@ pub(crate) async fn capture_task(
         .map_err(|_| "Invalid task capture request")?
         .to_string();
     let title = task_title(&title)?;
-    let destination = match (&area_id, &project_id) {
-        (Some(id), None) => Destination::Area { id: id.clone() },
-        (None, Some(id)) => Destination::Project {
+    let destination = match &project_id {
+        Some(id) => Destination::Project {
             id: id.clone(),
             heading_id: heading_id.clone(),
         },
-        (None, None) if plan.is_some() => Destination::Standalone,
-        (None, None) => Destination::Inbox,
-        _ => return Err("Invalid task capture request".into()),
+        None if plan.is_some() => Destination::Standalone,
+        None => Destination::Inbox,
     };
     let result = with_store(store, move |store| {
         store.history.record(
@@ -625,7 +623,7 @@ pub(crate) async fn capture_task(
                         connection,
                         &id,
                         &title,
-                        area_id.as_deref(),
+                        None,
                         project_id.as_deref(),
                         heading_id.as_deref(),
                         plan.as_ref(),
@@ -760,7 +758,6 @@ pub(crate) async fn save_quick_entry(
 #[cfg(target_os = "macos")]
 #[derive(Serialize)]
 pub(crate) struct QuickEntryOptions {
-    areas: Vec<crate::areas::Area>,
     projects: Vec<Project>,
     headings: Vec<Heading>,
     tags: Vec<tags::Tag>,
@@ -775,7 +772,6 @@ pub(crate) async fn quick_entry_options(
     crate::quick_entry::check_window(&window)?;
     with_connection(store, |connection| {
         Ok(QuickEntryOptions {
-            areas: crate::areas::read(connection, false)?,
             projects: projects::read(connection, false)?,
             headings: headings::read(connection, false)?,
             tags: tags::Catalog::read_names(connection)?,
@@ -1129,7 +1125,6 @@ pub(crate) enum Archive {
 pub(crate) struct TaskProjection {
     inbox: Vec<Task>,
     standalone_tasks: Vec<Task>,
-    area_tasks: Vec<Task>,
     project_tasks: Vec<Task>,
     archive: Option<Vec<Task>>,
     projects: Vec<Project>,
@@ -1151,7 +1146,6 @@ impl TaskProjection {
         let mut projection = Self {
             inbox: Vec::new(),
             standalone_tasks: Vec::new(),
-            area_tasks: Vec::new(),
             project_tasks: Vec::new(),
             archive: history,
             projects: projects::read(connection, false)?,
@@ -1159,11 +1153,10 @@ impl TaskProjection {
             headings: headings::read(connection, false)?,
         };
         for task in read_active_tasks(connection, false)? {
-            match (&task.area_id, &task.project_id) {
-                (_, Some(_)) => projection.project_tasks.push(task),
-                (Some(_), None) => projection.area_tasks.push(task),
-                (None, None) if task.standalone => projection.standalone_tasks.push(task),
-                (None, None) => projection.inbox.push(task),
+            match task.project_id {
+                Some(_) => projection.project_tasks.push(task),
+                None if task.standalone => projection.standalone_tasks.push(task),
+                None => projection.inbox.push(task),
             }
         }
         Ok(projection)

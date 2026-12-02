@@ -1,6 +1,7 @@
 use tauri::Manager;
 
 mod archive;
+mod adjacent_order;
 mod areas;
 mod backup;
 #[cfg(target_os = "macos")]
@@ -90,13 +91,8 @@ pub fn run() {
             headings::preview_heading_delete,
             inbox::delete_heading,
             archive::list_archived_containers,
-            archive::preview_area_archive,
             archive::archive_container,
             archive::restore_container,
-            areas::list_areas,
-            areas::create_area,
-            areas::rename_area,
-            areas::move_area,
             projects::list_projects,
             projects::create_project,
             projects::edit_project,

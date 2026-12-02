@@ -10,7 +10,6 @@ export type Task = Schedule & {
   endedAt: string | null;
   trashedAt: string | null;
   checklist: ChecklistItem[];
-  areaId: string | null;
   projectId: string | null;
   headingId: string | null;
   standalone: boolean;

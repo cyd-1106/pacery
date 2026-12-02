@@ -3,7 +3,7 @@ use serde::{Deserialize, Serialize};
 use tauri::State;
 use uuid::Uuid;
 
-use crate::areas::{MoveDirection, adjacent_swap};
+use crate::adjacent_order::{MoveDirection, adjacent_swap};
 use crate::inbox::{InboxStore, with_connection};
 use crate::persistence::{
     PROJECT_LIFECYCLE_SCHEMA_VERSION, PROJECT_PAUSE_SCHEMA_VERSION, SCHEMA_VERSION,
@@ -17,6 +17,7 @@ pub(crate) struct Project {
     pub(crate) id: String,
     pub(crate) title: String,
     pub(crate) notes: String,
+    #[serde(skip_serializing)]
     pub(crate) area_id: Option<String>,
     pub(crate) position: i64,
     pub(crate) archived_at: Option<String>,
@@ -107,6 +108,7 @@ fn read_records(
 pub(crate) struct ProjectDetails {
     title: String,
     notes: String,
+    #[serde(skip_deserializing)]
     area_id: Option<String>,
 }
 

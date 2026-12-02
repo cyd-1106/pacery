@@ -9,8 +9,6 @@ type BackupPreview = {
   fileName: string;
   inbox: number;
   standalone: number;
-  areaTasks: number;
-  areas: number;
   projects: number;
   headings: number;
   projectTasks: number;
@@ -148,19 +146,17 @@ export function DataTools({ restoreBlocked, onRestored }: Props) {
           <details>
             <summary>{t("Items in this backup")}</summary>
           <dl>
-            <dt>{t("Areas")}</dt><dd>{preview.areas}</dd>
             <dt>{t("Projects")}</dt><dd>{preview.projects}</dd>
             <dt>{t("Headings")}</dt><dd>{preview.headings}</dd>
             <dt>{t("Inbox")}</dt><dd>{preview.inbox}</dd>
             <dt>{t("Standalone tasks")}</dt><dd>{preview.standalone}</dd>
-            <dt>{t("Area tasks")}</dt><dd>{preview.areaTasks}</dd>
             <dt>{t("Project tasks")}</dt><dd>{preview.projectTasks}</dd>
             <dt>{t("Completed")}</dt><dd>{preview.completed}</dd>
             <dt>{t("Canceled")}</dt><dd>{preview.canceled}</dd>
             <dt>{t("Trash")}</dt><dd>{preview.trash}</dd>
           </dl>
           </details>
-          <p>{t("Restoring replaces your areas, projects and saved tasks, including Logbook and Trash, and clears undo history.")}</p>
+          <p>{t("Restoring replaces your projects and saved tasks, including Logbook and Trash, and clears undo history.")}</p>
           <p>{t("Pacery opens Inbox after the restore.")}</p>
           <button ref={safetyBackupTrigger} className="secondary" type="button" aria-disabled={safetyBackupBusy || restoring}
             onClick={() => void saveBeforeRestore()}>{safetyBackupBusy ? t("Creating backup…") : t("Back up current workspace first…")}</button>

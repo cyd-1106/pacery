@@ -15,7 +15,6 @@ export function replayedVisibleIds(
     projectId,
     hasProject: projection.projects.some(({ id }) => id === projectId),
     projectHeadings: projection.headings.filter(({ projectId: owner }) => owner === projectId),
-    areaId: view.startsWith("area:") ? view.slice(5) : null,
     tagId: view.startsWith("tag:") ? view.slice(4) : null,
     activeView: view !== "logbook" && view !== "trash" && view !== "archive",
     history: projection.archive ?? [],

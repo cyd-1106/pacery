@@ -20,10 +20,10 @@ export type TaskWriteWithProjects<T> = TaskWrite<T> & { projects: Project[] };
 
 export type SelectionContext = { view: View; ids: string[]; anchor: string | null; active: string | null };
 
-export type TrashOrigin = { id: string; area: string | null; project: string | null; heading: string | null; available: boolean };
+export type TrashOrigin = { id: string; project: string | null; heading: string | null; available: boolean };
 
 export type TaskProjection = {
-  inbox: Task[]; standaloneTasks: Task[]; areaTasks: Task[]; projectTasks: Task[]; archive: Task[] | null;
+  inbox: Task[]; standaloneTasks: Task[]; projectTasks: Task[]; archive: Task[] | null;
   projects: Project[]; projectHistory: ProjectLog[] | null;
   headings: Heading[];
 };
