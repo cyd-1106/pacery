@@ -50,16 +50,12 @@
 .sidebar :focus-visible { outline-color: var(--sidebar-marker); }
 
 .sidebar-shortcuts, .workspace-navigation, .projects-navigation, .history-navigation { display: grid; gap: 2px; }
-.sidebar-shortcuts { gap: 4px; }
 .projects-navigation h2 { margin: 0 10px 3px; color: var(--sidebar-muted); font-size: 12px; font-weight: 600; }
 .sidebar button.nav-item { width: 100%; background: transparent; text-align: start; }
 .sidebar button.nav-item:hover:not(:disabled) { background: var(--sidebar-active); }
 .sidebar button.nav-item:disabled { opacity: 0.55; color: inherit; }
-.sidebar .sidebar-action, .projects-navigation > button, .history-navigation { color: var(--sidebar-muted); }
-.shortcut-conflict { font-size: 13px; overflow-wrap: anywhere; }
-.shortcut-conflict p { margin-block: 0 6px; }
-.sidebar-conflict { padding-inline: 10px; color: var(--sidebar-ink); }
-.sidebar .sidebar-conflict button { padding-inline: 0; text-decoration: underline; }
+.projects-navigation > button, .history-navigation { color: var(--sidebar-muted); }
+.workspace-settings .shortcut-conflict { margin: 6px 10px; color: var(--secondary); font-size: 13px; overflow-wrap: anywhere; }
 .history-navigation { border-block-start: 1px solid var(--sidebar-rule); padding-block-start: 10px; }
 .workspace[data-native-titlebar] { grid-template-rows: 30px minmax(0, 1fr) auto; }
 .workspace-titlebar {
@@ -124,29 +120,18 @@
   font-variant-numeric: tabular-nums;
   text-align: center;
 }
-.search-mark, .add-mark, .projects-navigation .nav-item[href^="#project:"]::after {
-  position: relative;
+.nav-icon {
   flex: none;
-  width: 13px;
-  height: 13px;
+  width: 16px;
+  height: 16px;
   color: var(--sidebar-marker);
 }
-.search-mark::before, .search-mark::after, .add-mark::before, .add-mark::after {
-  position: absolute;
-  content: "";
-}
-.search-mark::before { inset: 0 3px 3px 0; border: 1px solid currentColor; border-radius: 50%; }
-.search-mark::after { width: 5px; height: 1px; background: currentColor; right: 0; bottom: 2px; transform: rotate(45deg); }
-.add-mark::before { inset: 6px 1px auto; border-block-start: 1px solid currentColor; }
-.add-mark::after { inset: 1px auto 1px 6px; border-inline-start: 1px solid currentColor; }
-.projects-navigation .nav-item[href^="#project:"]::after {
+.project-progress-icon {
   order: -1;
-  width: 9px;
-  height: 9px;
-  margin-inline: 2px;
   border: 1px solid currentColor;
-  border-radius: 2px;
-  content: "";
+  border-radius: 50%;
+  background: conic-gradient(currentColor var(--project-progress), transparent 0) content-box;
+  padding: 2px;
 }
 .projects-navigation .nav-item .project-pause-label { flex: 0 1 auto; }
 

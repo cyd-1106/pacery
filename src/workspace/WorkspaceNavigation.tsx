@@ -2,26 +2,25 @@ import type { Dispatch, MouseEvent, ReactNode, RefObject, SetStateAction } from 
 import type { Project } from "../features/organization/organization";
 import { destinationKey } from "../features/tasks/taskDestinations";
 import type { MoveOption } from "../features/tasks/taskDestinations";
-import type { ShortcutStatus } from "../features/quick-entry/QuickEntryShortcut";
-import { format, shortcut, t } from "../shared/i18n/locale";
+import { shortcut, t } from "../shared/i18n/locale";
 import type { View } from "./views";
+import { NavigationIcon, ProjectProgressIcon } from "./NavigationIcon";
 import type { LoadStatus } from "./workspaceTypes";
 
 export function WorkspaceNavigation({
   compactNav, compactNavToggle, compactNavOpen, setCompactNavOpen, draggingOverNavigation, draggingTask, pageTitle,
   view, inboxCount, projects, projectStatus, moveOptions,
-  findDisabled, quickEntryAvailable, quickEntryShortcut, navigate, openViewMenu, openQuickEntry, openShortcutSettings,
+  findDisabled, navigate, openViewMenu,
   projectLink, retryProjects,
 }: {
   compactNav: RefObject<HTMLDivElement | null>; compactNavToggle: RefObject<HTMLButtonElement | null>;
   compactNavOpen: boolean; setCompactNavOpen: Dispatch<SetStateAction<boolean>>;
   draggingOverNavigation: boolean; draggingTask: boolean; pageTitle: string;
   view: View; inboxCount: number; projects: Project[]; projectStatus: LoadStatus; moveOptions: MoveOption[];
-  findDisabled: boolean; quickEntryAvailable: boolean; quickEntryShortcut: ShortcutStatus | null;
+  findDisabled: boolean;
   navigate: (event: MouseEvent<HTMLAnchorElement>, view: View) => void;
-  openViewMenu: (trigger: HTMLButtonElement) => void; openQuickEntry: () => void;
-  openShortcutSettings: (trigger: HTMLButtonElement) => void;
-  projectLink: (project: Project, className: string) => ReactNode;
+  openViewMenu: (trigger: HTMLButtonElement) => void;
+  projectLink: (project: Project, className: string, icon: ReactNode) => ReactNode;
   retryProjects: () => void;
 }) {
   return (
@@ -44,37 +43,42 @@ export function WorkspaceNavigation({
         <div className="sidebar-shortcuts">
           <button type="button" className="nav-item view-menu-trigger" aria-keyshortcuts={shortcut("Shift+F")}
             disabled={findDisabled} onClick={(event) => openViewMenu(event.currentTarget)}>
-            <span className="search-mark" aria-hidden="true" />
+            <NavigationIcon name="find" />
             <span>{t("Quick Find…")}</span>
             <kbd aria-hidden="true">{shortcut("Shift+F").startsWith("Meta") ? "⇧⌘F" : "Ctrl+⇧+F"}</kbd>
           </button>
-          {quickEntryAvailable && <button type="button" className="nav-item sidebar-action"
-            onClick={openQuickEntry}><span className="add-mark" aria-hidden="true" />{t("Quick Entry…")}</button>}
-          {quickEntryShortcut && !quickEntryShortcut.registered && <div className="shortcut-conflict sidebar-conflict">
-            <p role="status">{format("“{keys}” is unavailable.", { keys: quickEntryShortcut.accelerator })}</p>
-            <button className="nav-item" type="button" onClick={(event) => openShortcutSettings(event.currentTarget)}>
-              {t("Change Quick Entry Shortcut…")}
-            </button>
-          </div>}
         </div>
         <nav className="workspace-navigation" aria-label={t("Workspace")}>
           <a className="nav-item" href="#inbox" data-move-target="inbox"
             aria-current={view === "inbox" ? "page" : undefined} onClick={(event) => void navigate(event, "inbox")}>
-            {t("Inbox")}
+            <NavigationIcon name="inbox" />
+            <span>{t("Inbox")}</span>
             {inboxCount > 0 && <span className="nav-count">{inboxCount}</span>}
           </a>
           <a className="nav-item" href="#today" aria-current={view === "today" ? "page" : undefined}
-            onClick={(event) => void navigate(event, "today")}>{t("Today")}</a>
+            onClick={(event) => void navigate(event, "today")}>
+            <NavigationIcon name="today" />
+            <span>{t("Today")}</span>
+          </a>
           <a className="nav-item" href="#upcoming" aria-current={view === "upcoming" ? "page" : undefined}
-            onClick={(event) => void navigate(event, "upcoming")}>{t("Upcoming")}</a>
+            onClick={(event) => void navigate(event, "upcoming")}>
+            <NavigationIcon name="upcoming" />
+            <span>{t("Upcoming")}</span>
+          </a>
           <a className="nav-item" href="#anytime" data-move-target="standalone" aria-current={view === "anytime" ? "page" : undefined}
-            onClick={(event) => void navigate(event, "anytime")}>{t("Anytime")}</a>
+            onClick={(event) => void navigate(event, "anytime")}>
+            <NavigationIcon name="anytime" />
+            <span>{t("Anytime")}</span>
+          </a>
           <a className="nav-item" href="#someday" aria-current={view === "someday" ? "page" : undefined}
-            onClick={(event) => void navigate(event, "someday")}>{t("Someday")}</a>
+            onClick={(event) => void navigate(event, "someday")}>
+            <NavigationIcon name="someday" />
+            <span>{t("Someday")}</span>
+          </a>
         </nav>
         <nav className="projects-navigation" aria-label={t("Projects")}>
           <h2>{t("Projects")}</h2>
-          {projects.map((item) => projectLink(item, "nav-item"))}
+          {projects.map((item) => projectLink(item, "nav-item", <ProjectProgressIcon progress={item.progress} />))}
           {projectStatus === "error" && (
             <button type="button" className="nav-item" onClick={retryProjects}>{t("Retry loading projects")}</button>
           )}
@@ -87,14 +91,17 @@ export function WorkspaceNavigation({
         </div>}
         <nav className="history-navigation" aria-label={t("History")}>
           <a className="nav-item" href="#logbook" aria-current={view === "logbook" ? "page" : undefined} onClick={(event) => void navigate(event, "logbook")}>
-            {t("Logbook")}
+            <NavigationIcon name="logbook" />
+            <span>{t("Logbook")}</span>
           </a>
           <a className="nav-item" href="#archive" aria-current={view === "archive" ? "page" : undefined}
             onClick={(event) => navigate(event, "archive")}>
-            {t("Archive")}
+            <NavigationIcon name="archive" />
+            <span>{t("Archive")}</span>
           </a>
           <a className="nav-item" href="#trash" aria-current={view === "trash" ? "page" : undefined} onClick={(event) => void navigate(event, "trash")}>
-            {t("Trash")}
+            <NavigationIcon name="trash" />
+            <span>{t("Trash")}</span>
           </a>
         </nav>
       </aside>

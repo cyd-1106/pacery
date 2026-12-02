@@ -684,12 +684,12 @@ export default function Workspace() {
       .catch(() => setLifecycleError(t("Search couldn’t finish.")));
   }
 
-  function projectLink(item: Project, className: string) {
+  function projectLink(item: Project, className: string, icon?: React.ReactNode) {
     return <a key={item.id} className={className} href={`#project:${item.id}`}
       data-move-target={destinationKey({ kind: "project", id: item.id, headingId: null })}
       aria-current={item.id === projectId ? "page" : undefined}
       onClick={(event) => navigate(event, `project:${item.id}`)}>
-      <span>{item.title}</span>{item.paused && <span className="project-pause-label">{t("Paused")}</span>}
+      <span>{item.title}</span>{icon}{item.paused && <span className="project-pause-label">{t("Paused")}</span>}
     </a>;
   }
 
@@ -1436,9 +1436,8 @@ export default function Workspace() {
         setCompactNavOpen={setCompactNavOpen} draggingOverNavigation={Boolean(draggingOverNavigation)} draggingTask={taskDrag.dragging}
         pageTitle={pageTitle} view={view} inboxCount={inboxCount}
         projects={projects} projectStatus={projectStatus} moveOptions={moveOptions}
-        findDisabled={taskWriteBusy || projectWorking} quickEntryAvailable={quickEntryAvailable} quickEntryShortcut={quickEntryShortcut}
-        navigate={navigate} openViewMenu={openViewMenu} openShortcutSettings={openShortcutSettings}
-        openQuickEntry={() => void invoke("open_quick_entry").catch(() => setLifecycleError(t("Quick Entry couldn’t open. Try again.")))}
+        findDisabled={taskWriteBusy || projectWorking}
+        navigate={navigate} openViewMenu={openViewMenu}
         projectLink={projectLink} retryProjects={() => { setProjectStatus("loading"); setProjectLoadAttempt((attempt) => attempt + 1); }} />
 
       <div className="workspace-body">
@@ -1797,6 +1796,9 @@ export default function Workspace() {
           onClick={(event) => openShortcutSettings(event.currentTarget)}>{t("Quick Entry Shortcut…")}</button>}
         <DataTools restoreBlocked={taskWriteBusy || projectWorking || headingWorking || restoringContainer !== null || Boolean(editDraft)}
           onRestored={refreshRestoredWorkspace} />
+        {quickEntryShortcut && !quickEntryShortcut.registered && <p className="shortcut-conflict" role="status">
+          {format("“{keys}” is unavailable.", { keys: quickEntryShortcut.accelerator })}
+        </p>}
       </dialog>
       {selectionMenuOpen && showSelectionDock && <dialog className="selection-menu" ref={selectionMenu}
         aria-labelledby="selection-menu-title" onCancel={(event) => { event.preventDefault(); closeSelectionMenu(); }}>
