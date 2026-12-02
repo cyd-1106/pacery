@@ -1,6 +1,8 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { createTagFilter } from "../src/features/tags/catalog.ts";
+import { selectionAfterReplay } from "../src/selection.ts";
+import { replayedVisibleIds } from "../src/workspace/replayedVisibleIds.ts";
 import { projectWorkspace } from "../src/workspace/workspaceProjection.ts";
 
 const today = "2028-02-28";
@@ -24,14 +26,18 @@ function project(id, overrides = {}) {
   };
 }
 
-function workspace(view, overrides = {}) {
-  return projectWorkspace({
+function workspaceContext(view, overrides = {}) {
+  return {
     view, today, tomorrow, areaId: null, projectId: null, tagId: null, projects: [],
     activeView: view !== "logbook" && view !== "trash", hasProject: false, projectHeadings: [],
     tasks: [], history: [], projectHistory: [], historyFilter: "all", timeZone: "Asia/Shanghai",
     orderForDay: null, groupToday: false, upcomingCaptureDay: tomorrow, matchesTags: () => true,
     ...overrides,
-  });
+  };
+}
+
+function workspace(view, overrides) {
+  return projectWorkspace(workspaceContext(view, overrides));
 }
 
 test("Today retains full saved order while selection follows grouped rows and active tags", () => {
@@ -106,4 +112,31 @@ test("Deadlines, Project and Logbook each return the order used by task selectio
   });
   assert.deepEqual([...result.historyDays], [[tomorrow, [finishedProject]], [today, [done]]]);
   assert.deepEqual(result.visibleIds, ["done"]);
+});
+
+
+test("Undo keeps the current selection when the restored task is hidden by Today tags", () => {
+  const tagged = task("tagged", { startDate: today });
+  const hidden = task("hidden", { startDate: today });
+  const catalog = {
+    tags: [{ id: "focused", name: "Focused" }],
+    memberships: [{ tagId: "focused", kind: "task", id: tagged.id }],
+  };
+  const { matchesTags } = createTagFilter(catalog, null, ["focused"], null);
+  const context = workspaceContext("today", { matchesTags });
+  const after = replayedVisibleIds("today", [tagged, hidden], {
+    projects: [], headings: [], archive: null, projectHistory: null,
+  }, context);
+
+  const selected = { ids: new Set(["tagged"]), anchor: "tagged", active: "tagged" };
+  assert.deepEqual(after, ["tagged"]);
+  assert.deepEqual(selectionAfterReplay(selected, ["tagged"], after, ["hidden"], null), selected);
+});
+
+test("Replay sees the saved Today order and Upcoming's first occurrence order", () => {
+  const snapshot = { projects: [], headings: [], archive: null, projectHistory: null };
+  const tasks = [task("first", { startDate: today, deadline: nextDay }), task("second", { deadline: tomorrow })];
+  assert.deepEqual(replayedVisibleIds("today", [tasks[0], task("second", { startDate: today })], snapshot,
+    workspaceContext("today", { orderForDay: ["task:second", "task:first"] })), ["second", "first"]);
+  assert.deepEqual(replayedVisibleIds("upcoming", tasks, snapshot, workspaceContext("upcoming")), ["second", "first"]);
 });

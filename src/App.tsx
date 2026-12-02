@@ -991,14 +991,15 @@ function App() {
   }
 
   const orderForDay = todayOrder?.day === today ? todayOrder.entries : null;
-  const {
-    historyDays, projectGroups, dayRows, dayGroups, todayGroupByTask,
-    upcomingGroups, upcomingTaskDays, upcomingDates, visibleTasks, visibleIds,
-  } = projectWorkspace({
+  const workspaceProjection = {
     ...activeViewContext,
     activeView, hasProject: Boolean(project), projectHeadings, tasks, history, projectHistory,
     historyFilter, timeZone, orderForDay, groupToday, upcomingCaptureDay, matchesTags,
-  });
+  };
+  const {
+    historyDays, projectGroups, dayRows, dayGroups, todayGroupByTask,
+    upcomingGroups, upcomingTaskDays, upcomingDates, visibleTasks, visibleIds,
+  } = projectWorkspace(workspaceProjection);
   function saveOpenEditor(): true | Promise<boolean> {
     return editDraft ? saveEdit(undefined, false) : true;
   }
@@ -1155,7 +1156,8 @@ function App() {
 
   function replayHistory(direction: HistoryDirection) {
     return replayWorkspaceHistory(direction, {
-      businessHistory, archiveView, activeView, activeViewContext, historyFilter, timeZone, selection, visibleIds,
+      businessHistory, archiveView, workspaceProjection, selection, visibleIds,
+      tagCatalog, tagFiltersByView, revealedTask,
       isBlocked: () => !historyAvailable || lifecycleNow.current || editingNow.current || checklistNow.current || savingNow.current
         || projectWritePending.current || areaMovePending.current || headingWritePending.current,
       setBusy: (busy) => { lifecycleNow.current = busy; setLifecycleBusy(busy); },

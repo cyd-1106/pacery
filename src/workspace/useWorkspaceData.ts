@@ -194,10 +194,12 @@ export function useWorkspaceData(view: View, today: string) {
       if (read === tagRead.current) {
         setTagCatalog(catalog);
         setTagError(false);
+        return catalog;
       }
     } catch {
       if (read === tagRead.current) setTagError(true);
     }
+    return null;
   }
 
   useEffect(() => { void refreshTags(); }, [loadAttempt]);
