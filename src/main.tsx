@@ -3,9 +3,9 @@ import ReactDOM from "react-dom/client";
 import { isTauri } from "@tauri-apps/api/core";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { initializeAppearance } from "./appearance";
-import { language } from "./locale";
+import { language } from "./shared/i18n/locale";
 import App from "./App";
-import QuickEntry from "./QuickEntry";
+import QuickEntry from "./features/quick-entry/QuickEntry";
 
 const Root = isTauri() && getCurrentWindow().label === "quick-entry" ? QuickEntry : App;
 

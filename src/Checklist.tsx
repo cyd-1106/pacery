@@ -1,4 +1,4 @@
-import { format, t } from "./locale";
+import { format, t } from "./shared/i18n/locale";
 import { useEffect, useEffectEvent, useRef, useState } from "react";
 import type { FormEvent, KeyboardEvent } from "react";
 import { ActionDisclosure, closeActionDisclosure } from "./ActionDisclosure";

@@ -7,11 +7,11 @@ Tauri 2 承载原生窗口与菜单，React、TypeScript 和 Vite 构成主窗�
 | 入口 | 职责 |
 |---|---|
 | [App.tsx](../src/App.tsx) | 工作区导航和任务操作，保留草稿、选择和焦点，按 IPC 确认结果更新界面。 |
-| [dateViews.ts](../src/dateViews.ts) | 从本地日、可用性和保存的日期推导 Today、Upcoming、Anytime、Someday 与日志分组。 |
+| [dateViews.ts](../src/features/scheduling/dateViews.ts) | 从本地日、可用性和保存的日期推导 Today、Upcoming、Anytime、Someday 与日志分组。 |
 | [selection.ts](../src/selection.ts)、[Checklist.tsx](../src/Checklist.tsx) | 列表锚点与选区、检查项编辑及独立撤销。 |
 | [lib.rs](../src-tauri/src/lib.rs)、[inbox.rs](../src-tauri/src/inbox.rs) | 注册 Tauri 命令。把储存操作交给阻塞线程池，串行访问连接。 |
 | [desktop.rs](../src-tauri/src/desktop.rs)、[macos_quick_entry.m](../src-tauri/src/macos_quick_entry.m) | 管理 macOS 菜单、当前窗口的内容缩放、主窗框架恢复和启动故障提示。 |
-| [appearance.tsx](../src/appearance.tsx)、[locale.ts](../src/locale.ts) | 同步窗口外观偏好，按系统首选语言加载简中或英文界面，日期仍使用系统地区格式。 |
+| [appearance.tsx](../src/appearance.tsx)、[locale.ts](../src/shared/i18n/locale.ts) | 同步窗口外观偏好，按系统首选语言加载简中或英文界面，日期仍使用系统地区格式。 |
 | [persistence.rs](../src-tauri/src/persistence.rs) | 随应用构建的 SQLite、WAL、外键、事务迁移及库标识与版本检查。 |
 | [areas.rs](../src-tauri/src/areas.rs) | Area 创建、改名、稳定顺序和侧栏读取。 |
 | [projects.rs](../src-tauri/src/projects.rs) | Project 创建、编辑、组内顺序和跨 Area 移动。 |
@@ -73,6 +73,8 @@ Tauri 2 承载原生窗口与菜单，React、TypeScript 和 Vite 构成主窗�
 Rust 侧的 `inbox.rs` 共 3,311 行，其中 `#[cfg(test)] mod tests` 从第 1,489 行起。生产部分负责串行存储、IPC 和多类事务编排。先将其作为前端重构的契约基线，后续按命令职责单独评估。
 
 ### 实施顺序
+
+第 1 批已完成。迁移后前端生产构建的 JS 和 CSS 产物与迁移前一致。6 项日期测试通过。macOS 调试构建用隔离 SQLite 资料库验证 Inbox 录入、Quick Find 查询及取消回焦、设置中的数据工具、行内排程取消回焦、Quick Entry 窗口打开及取消。
 
 | 批次 | 改动 | 验证 |
 |---|---|---|

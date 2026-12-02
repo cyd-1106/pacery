@@ -1,4 +1,4 @@
-import { format, t } from "./locale";
+import { format, t } from "../../shared/i18n/locale";
 import { useLayoutEffect, useRef, useState } from "react";
 import type { FormEvent } from "react";
 import { dayOffset, formatDay, nextMonday } from "./calendar";

@@ -1,4 +1,4 @@
-import { format, localizeMessage, t } from "./locale";
+import { format, localizeMessage, t } from "../../shared/i18n/locale";
 import { useEffect, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import "./DataTools.css";

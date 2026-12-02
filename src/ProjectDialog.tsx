@@ -1,10 +1,10 @@
-import { localizeMessage, t } from "./locale";
+import { localizeMessage, t } from "./shared/i18n/locale";
 import { useEffect, useRef, useState } from "react";
 import type { FormEvent } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import type { Area } from "./AreaNameDialog";
 
-import type { Schedule } from "./ScheduleDialog";
+import type { Schedule } from "./features/scheduling/ScheduleDialog";
 
 type ProjectDetails = { title: string; notes: string; areaId: string | null };
 export type Project = ProjectDetails & Schedule & {

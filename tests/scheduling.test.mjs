@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { dayOffset, localDay, nextMonday } from "../src/calendar.ts";
-import { applyDayOrder, historyByDay, isAnytime, startsTomorrow, stepSelection, todaySection, upcomingNodes } from "../src/dateViews.ts";
+import { dayOffset, localDay, nextMonday } from "../src/features/scheduling/calendar.ts";
+import { applyDayOrder, historyByDay, isAnytime, startsTomorrow, stepSelection, todaySection, upcomingNodes } from "../src/features/scheduling/dateViews.ts";
 
 test("calendar shortcuts preserve local days at month, leap and week boundaries", () => {
   assert.equal(dayOffset("2028-02-29", 1), "2028-03-01");

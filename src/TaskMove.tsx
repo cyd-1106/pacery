@@ -1,4 +1,4 @@
-import { format, localizeMessage, t } from "./locale";
+import { format, localizeMessage, t } from "./shared/i18n/locale";
 import { useEffect, useEffectEvent, useRef, useState } from "react";
 import type { FormEvent, PointerEvent as ReactPointerEvent, ReactNode } from "react";
 

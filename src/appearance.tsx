@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { t } from "./locale";
+import { t } from "./shared/i18n/locale";
 
 type Appearance = "system" | "light" | "dark";
 const preferenceKey = "pacery.appearance";
