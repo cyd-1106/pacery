@@ -81,7 +81,7 @@
 
 .settings-palette-list {
   display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 115px), 1fr));
   gap: 8px;
 }
 
@@ -111,20 +111,21 @@
 .settings-content .shortcut-conflict { margin: 4px 10px; font-size: 13px; overflow-wrap: anywhere; }
 
 @media (max-width: 400px) {
+  .workspace-settings { max-block-size: 92dvh; }
   .settings-header { padding: 7px 12px 2px; }
   .settings-field { grid-template-columns: minmax(0, 1fr); }
   .settings-field.appearance { grid-template-columns: repeat(2, minmax(0, 1fr)); }
-  .settings-toolbar { padding-inline: 8px; }
+  .settings-toolbar { padding: 4px 8px 6px; }
   .settings-toolbar [role="tab"] { min-block-size: 48px; }
-  .settings-content { padding: 10px; }
+  .settings-content { padding: 8px; }
   .settings-content > #settings-panel-appearance { min-block-size: 0; padding: 6px; }
   .settings-palettes { margin-block-start: 4px; padding-block-start: 4px; }
   .settings-palette-list { gap: 4px; }
-  .settings-palette { gap: 4px; padding: 5px; overflow-wrap: anywhere; }
+  .settings-palette { grid-template-columns: auto minmax(0, 1fr) 38px; gap: 4px; padding: 4px; overflow-wrap: anywhere; }
+  .settings-palette-swatch { grid-column: auto; }
 }
 
 @media (max-width: 330px) {
   .settings-palette-list { grid-template-columns: 1fr; }
   .settings-palette { grid-template-columns: auto minmax(0, 1fr) 64px; }
-  .settings-palette-swatch { grid-column: auto; }
 }

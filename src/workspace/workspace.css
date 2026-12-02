@@ -24,6 +24,8 @@
   overflow: auto;
 }
 
+:root[data-palette="pure-white"] .sidebar { box-shadow: inset -1px 0 var(--rule); }
+
 .sidebar > * { flex: none; min-width: 0; }
 
 .nav-item {

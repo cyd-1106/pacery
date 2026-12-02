@@ -78,6 +78,17 @@ dialog.capture-dialog::backdrop { background: transparent; }
   --capture-action-hover: #623875;
 }
 
+:root[data-palette="pure-white"] .capture-form {
+  --capture-control: #ffffff;
+  --capture-surface: #f2f2f2;
+  --capture-highlight: #e7e7e7;
+  --capture-border: #818181;
+  --capture-ink: #292929;
+  --capture-secondary: #555555;
+  --capture-action: #292929;
+  --capture-action-hover: #161616;
+}
+
 .quick-entry .capture-form { flex: none; margin-block: auto; }
 .capture-panel .capture-form { padding: 6px; }
 

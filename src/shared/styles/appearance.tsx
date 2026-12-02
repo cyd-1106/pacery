@@ -9,6 +9,7 @@ const palettes = [
   { id: "classic", label: "Classic" },
   { id: "harbor", label: "Harbor Blue" },
   { id: "heather", label: "Heather Purple" },
+  { id: "pure-white", label: "Pure White" },
 ] as const;
 
 function readAppearance(): Appearance {

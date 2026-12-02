@@ -69,6 +69,7 @@ export const chinese = {
   "Classic": "经典",
   "Harbor Blue": "海湾蓝",
   "Heather Purple": "石楠紫",
+  "Pure White": "纯净白",
   "Settings categories": "设置类别",
   "Settings": "设置",
   "Apply or remove tags": "添加或移除标签",
