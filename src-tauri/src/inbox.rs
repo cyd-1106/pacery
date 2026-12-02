@@ -306,6 +306,7 @@ pub(crate) fn read_active_tasks(
     statement.query_map([inbox_only], Task::read)?.collect()
 }
 
+#[cfg(test)]
 fn capture_at_heading(
     connection: &Connection,
     id: &str,
@@ -314,7 +315,16 @@ fn capture_at_heading(
     project_id: Option<&str>,
     heading_id: Option<&str>,
 ) -> rusqlite::Result<Task> {
-    insert_capture(connection, id, title, area_id, project_id, heading_id).map(|(task, _)| task)
+    insert_capture(
+        connection,
+        id,
+        title,
+        area_id,
+        project_id,
+        heading_id,
+        &Schedule::default(),
+    )
+    .map(|(task, _)| task)
 }
 
 fn insert_capture(
@@ -324,14 +334,15 @@ fn insert_capture(
     area_id: Option<&str>,
     project_id: Option<&str>,
     heading_id: Option<&str>,
+    dates: &Schedule,
 ) -> rusqlite::Result<(Task, bool)> {
     let changed = connection.execute(
-        "INSERT INTO tasks (id, title, area_id, project_id, heading_id)
-         SELECT ?1, ?2, ?3, ?4, ?5 WHERE NOT EXISTS (SELECT 1 FROM purged_task_ids WHERE id = ?1)
+        "INSERT INTO tasks (id, title, area_id, project_id, heading_id, start_date, deadline, tonight_date)
+         SELECT ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8 WHERE NOT EXISTS (SELECT 1 FROM purged_task_ids WHERE id = ?1)
          AND (?3 IS NULL OR EXISTS (SELECT 1 FROM areas WHERE id = ?3 AND archived_at IS NULL))
          AND (?4 IS NULL OR EXISTS (SELECT 1 FROM active_projects WHERE id = ?4))
          ON CONFLICT(id) DO NOTHING",
-        params![id, title, area_id, project_id, heading_id],
+        params![id, title, area_id, project_id, heading_id, dates.start_date, dates.deadline, dates.tonight_date],
     )?;
     let task = read_task_by_id(connection, id)?;
     Ok((task, changed != 0))
@@ -546,6 +557,29 @@ pub(crate) async fn edit_tags(
     })
 }
 
+fn capture_draft(
+    connection: &Connection,
+    id: &str,
+    title: &str,
+    project_id: Option<&str>,
+    dates: &Schedule,
+) -> rusqlite::Result<Result<(Task, bool), &'static str>> {
+    if let Some(task) = read_task_by_id(connection, id).optional()? {
+        return Ok(Ok((task, false)));
+    }
+    let destination = project_id.map_or(Destination::Inbox, |id| Destination::Project {
+        id: id.to_owned(),
+        heading_id: None,
+    });
+    if !destination.is_available(connection)? {
+        return Ok(Err("This capture destination is unavailable."));
+    }
+    if !dates.validate(connection)? {
+        return Ok(Err("Enter a valid calendar date."));
+    }
+    insert_capture(connection, id, title, None, project_id, None, dates).map(Ok)
+}
+
 #[tauri::command]
 pub(crate) async fn capture_task(
     store: State<'_, InboxStore>,
@@ -553,39 +587,32 @@ pub(crate) async fn capture_task(
     title: String,
     project_id: Option<String>,
     selection: Option<SelectionContext>,
+    dates: Option<Schedule>,
 ) -> Result<TaskWrite<Task>, String> {
     let id = Uuid::parse_str(&request_id)
         .map_err(|_| "Invalid task capture request")?
         .to_string();
     let title = task_title(&title)?;
-    let destination = match &project_id {
-        Some(id) => Destination::Project {
-            id: id.clone(),
-            heading_id: None,
-        },
-        None => Destination::Inbox,
-    };
+    let dates = dates.unwrap_or_default();
     let result = with_store(store, move |store| {
         store.history.record(
             &mut store.connection,
             std::slice::from_ref(&id),
             selection,
-            |connection| {
-                let task = if destination.is_available(connection)? {
-                    capture_at_heading(connection, &id, &title, None, project_id.as_deref(), None)?
-                } else if let Some(task) = read_task_by_id(connection, &id).optional()? {
-                    task
-                } else {
-                    return Ok(None);
-                };
-                Ok(Some((task, projects::read(connection, false)?)))
+            |connection| match capture_draft(
+                connection,
+                &id,
+                &title,
+                project_id.as_deref(),
+                &dates,
+            )? {
+                Ok((task, _)) => Ok(Ok((task, projects::read(connection, false)?))),
+                Err(reason) => Ok(Err(reason)),
             },
         )
     })
     .await?;
-    let (value, projects) = result
-        .value
-        .ok_or("This capture destination is unavailable.")?;
+    let (value, projects) = result.value?;
     Ok(TaskWrite {
         value,
         projects,
@@ -594,26 +621,28 @@ pub(crate) async fn capture_task(
 }
 
 #[cfg(target_os = "macos")]
-fn write_quick_capture(store: &mut Store, id: &str, title: &str) -> rusqlite::Result<u64> {
+fn write_quick_capture(
+    store: &mut Store,
+    id: &str,
+    title: &str,
+    project_id: Option<&str>,
+    dates: &Schedule,
+) -> rusqlite::Result<Result<u64, &'static str>> {
     let result = store.history.record(
         &mut store.connection,
         &[id.to_owned()],
         None,
         |connection| {
-            if connection
-                .prepare("SELECT 1 FROM tasks WHERE id = ?1")?
-                .exists([id])?
-            {
-                return Ok(false);
-            }
-            let (_, inserted) = insert_capture(connection, id, title, None, None, None)?;
-            Ok(inserted)
+            capture_draft(connection, id, title, project_id, dates)
+                .map(|outcome| outcome.map(|(_, inserted)| inserted))
         },
     )?;
-    if result.value {
-        store.quick_entry_revision += 1;
-    }
-    Ok(store.quick_entry_revision)
+    Ok(result.value.map(|inserted| {
+        if inserted {
+            store.quick_entry_revision += 1;
+        }
+        store.quick_entry_revision
+    }))
 }
 
 #[cfg(target_os = "macos")]
@@ -623,6 +652,8 @@ pub(crate) async fn save_quick_entry(
     store: State<'_, InboxStore>,
     request_id: String,
     title: String,
+    project_id: Option<String>,
+    dates: Option<Schedule>,
 ) -> Result<(), String> {
     use tauri::Emitter;
     crate::quick_entry::check_window(&window)?;
@@ -630,9 +661,17 @@ pub(crate) async fn save_quick_entry(
         .map_err(|_| "Invalid task capture request")?
         .to_string();
     let title = task_title(&title)?;
-    let revision = with_store(store, move |store| write_quick_capture(store, &id, &title))
-        .await
-        .map_err(|_| "The task couldn’t be saved. Try again.")?;
+    let revision = with_store(store, move |store| {
+        write_quick_capture(
+            store,
+            &id,
+            &title,
+            project_id.as_deref(),
+            &dates.unwrap_or_default(),
+        )
+    })
+    .await
+    .map_err(|_| "The task couldn’t be saved. Try again.")??;
     if let Err(error) = window.emit_to("main", "quick-entry-saved", revision) {
         eprintln!("Could not notify the main window about Quick Entry: {error}");
     }
@@ -1349,20 +1388,50 @@ mod tests {
         let directory = tempfile::tempdir().unwrap();
         let path = directory.path().join("capture.sqlite3");
         let mut store = Store::new(crate::persistence::open(&path).unwrap());
-        store.connection.execute_batch(
-            "CREATE TRIGGER reject_capture BEFORE INSERT ON tasks
-               BEGIN SELECT RAISE(ABORT, 'test failure'); END;"
-        ).unwrap();
-        assert!(write_quick_capture(&mut store, "capture", "新任务").is_err());
-        assert!(read_active_tasks(&store.connection, false).unwrap().is_empty());
+        store
+            .connection
+            .execute_batch(
+                "CREATE TRIGGER reject_capture BEFORE INSERT ON tasks
+               BEGIN SELECT RAISE(ABORT, 'test failure'); END;",
+            )
+            .unwrap();
+        assert!(
+            write_quick_capture(&mut store, "capture", "新任务", None, &Schedule::default())
+                .is_err()
+        );
+        assert!(
+            read_active_tasks(&store.connection, false)
+                .unwrap()
+                .is_empty()
+        );
         assert_eq!(store.quick_entry_revision, 0);
         assert!(!store.history.state().can_undo);
-        store.connection.execute_batch("DROP TRIGGER reject_capture").unwrap();
-        assert_eq!(write_quick_capture(&mut store, "capture", "新任务").unwrap(), 1);
+        store
+            .connection
+            .execute_batch("DROP TRIGGER reject_capture")
+            .unwrap();
+        assert_eq!(
+            write_quick_capture(&mut store, "capture", "新任务", None, &Schedule::default())
+                .unwrap(),
+            Ok(1)
+        );
         let revision = store.history.state().revision;
-        assert_eq!(write_quick_capture(&mut store, "capture", "Should not overwrite").unwrap(), 1);
+        assert_eq!(
+            write_quick_capture(
+                &mut store,
+                "capture",
+                "Should not overwrite",
+                None,
+                &Schedule::default()
+            )
+            .unwrap(),
+            Ok(1)
+        );
         assert_eq!(store.history.state().revision, revision);
-        assert_eq!(read_active_tasks(&store.connection, true).unwrap()[0].title, "新任务");
+        assert_eq!(
+            read_active_tasks(&store.connection, true).unwrap()[0].title,
+            "新任务"
+        );
         let undo = store
             .history
             .replay(&mut store.connection, Direction::Undo, revision, |_| Ok(()))
@@ -1387,8 +1456,68 @@ mod tests {
         assert_eq!(tasks[0].dates, Schedule::default());
         drop(store);
         let mut reopened = Store::new(crate::persistence::open(&path).unwrap());
-        assert_eq!(write_quick_capture(&mut reopened, "capture", "新任务").unwrap(), 0);
-        assert_eq!(read_active_tasks(&reopened.connection, true).unwrap().len(), 1);
+        assert_eq!(
+            write_quick_capture(
+                &mut reopened,
+                "capture",
+                "新任务",
+                None,
+                &Schedule::default()
+            )
+            .unwrap(),
+            Ok(0)
+        );
+        assert_eq!(
+            read_active_tasks(&reopened.connection, true).unwrap().len(),
+            1
+        );
+    }
+
+    #[test]
+    fn capture_validates_destination_and_stores_dates_on_first_write() {
+        let directory = tempfile::tempdir().unwrap();
+        let connection = persistence::open(&directory.path().join("capture.sqlite3")).unwrap();
+        connection
+            .execute_batch(
+                "INSERT INTO projects (id, title, position) VALUES ('project', 'Project', 0);",
+            )
+            .unwrap();
+        let dates = Schedule {
+            start_date: Some("2028-02-29".into()),
+            deadline: Some("2028-03-02".into()),
+            ..Schedule::default()
+        };
+        assert_eq!(
+            capture_draft(&connection, "draft", "Scheduled", Some("gone"), &dates)
+                .unwrap()
+                .err(),
+            Some("This capture destination is unavailable.")
+        );
+        let invalid = Schedule {
+            start_date: Some("2027-02-29".into()),
+            ..dates.clone()
+        };
+        assert_eq!(
+            capture_draft(&connection, "draft", "Scheduled", Some("project"), &invalid)
+                .unwrap()
+                .err(),
+            Some("Enter a valid calendar date.")
+        );
+        assert!(read_active_tasks(&connection, false).unwrap().is_empty());
+        let (task, inserted) =
+            capture_draft(&connection, "draft", "Scheduled", Some("project"), &dates)
+                .unwrap()
+                .unwrap();
+        assert!(inserted);
+        assert_eq!(task.project_id.as_deref(), Some("project"));
+        assert_eq!(task.dates, dates);
+        let (task, inserted) =
+            capture_draft(&connection, "draft", "Retry", None, &Schedule::default())
+                .unwrap()
+                .unwrap();
+        assert!(!inserted);
+        assert_eq!(task.title, "Scheduled");
+        assert_eq!(task.dates, dates);
     }
 
     #[test]
