@@ -12,7 +12,7 @@ Tauri 2 承载原生窗口与菜单，React、TypeScript 和 Vite 构成主窗�
 | [selection.ts](../src/features/tasks/selection.ts)、[Checklist.tsx](../src/features/tasks/Checklist.tsx) | 列表锚点与选区、检查项编辑及独立撤销。 |
 | [lib.rs](../src-tauri/src/lib.rs)、[inbox.rs](../src-tauri/src/inbox.rs) | 注册 Tauri 命令。把储存操作交给阻塞线程池，串行访问连接。 |
 | [desktop.rs](../src-tauri/src/desktop.rs)、[macos_quick_entry.m](../src-tauri/src/macos_quick_entry.m) | 管理 macOS 菜单、当前窗口的内容缩放、主窗框架恢复和启动故障提示。 |
-| [appearance.tsx](../src/shared/styles/appearance.tsx)、[locale.ts](../src/shared/i18n/locale.ts) | 从设置面板更新主题和界面语言。主窗口与 Quick Entry 通过 WebView 本地存储和跨窗口事件同步，日期沿用系统地区格式。 |
+| [appearance.tsx](../src/shared/styles/appearance.tsx)、[locale.ts](../src/shared/i18n/locale.ts) | 从设置面板更新外观模式、色彩主题和界面语言。主窗口与 Quick Entry 通过 WebView 本地存储和跨窗口事件同步，日期沿用系统地区格式。 |
 | [persistence.rs](../src-tauri/src/persistence.rs) | 随应用构建的 SQLite、WAL、外键、事务迁移及库标识与版本检查。 |
 | [areas.rs](../src-tauri/src/areas.rs) | 供旧备份恢复读取历史领域记录。 |
 | [projects.rs](../src-tauri/src/projects.rs) | Project 创建、编辑及侧栏排序。 |

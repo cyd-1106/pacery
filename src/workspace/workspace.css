@@ -193,7 +193,7 @@ h1 {
 .task-row .task-title { user-select: none; }
 .workspace[data-task-dragging] { cursor: grabbing; }
 [data-drop-active="destination"] { outline: 2px solid var(--focus); outline-offset: -2px; }
-.sidebar [data-drop-active="destination"] { outline-color: #b5dfbe; }
+.sidebar [data-drop-active="destination"] { outline-color: var(--sidebar-marker); }
 [data-move-row] { position: relative; }
 [data-drop-active="before"]::after,
 [data-drop-active="after"]::after {

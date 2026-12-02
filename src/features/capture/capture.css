@@ -55,6 +55,29 @@ dialog.capture-dialog::backdrop { background: transparent; }
   --capture-danger: #923d2c;
   padding: 15px 19px;
 }
+/* Capture controls stay light on the translucent window in either mode. */
+:root[data-palette="harbor"] .capture-form {
+  --capture-control: #f6fbff;
+  --capture-surface: #e3edf7;
+  --capture-highlight: #d3e3f2;
+  --capture-border: #6f8193;
+  --capture-ink: #233b53;
+  --capture-secondary: #3c5871;
+  --capture-action: #2b5d96;
+  --capture-action-hover: #244e7e;
+}
+
+:root[data-palette="heather"] .capture-form {
+  --capture-control: #fdf7fe;
+  --capture-surface: #f0e7f2;
+  --capture-highlight: #e6d7ea;
+  --capture-border: #89768f;
+  --capture-ink: #442f4b;
+  --capture-secondary: #604c68;
+  --capture-action: #75458b;
+  --capture-action-hover: #623875;
+}
+
 .quick-entry .capture-form { flex: none; margin-block: auto; }
 .capture-panel .capture-form { padding: 6px; }
 

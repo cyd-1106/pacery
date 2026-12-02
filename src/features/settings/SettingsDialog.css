@@ -71,11 +71,60 @@
 }
 
 .settings-field select { min-block-size: 34px; padding: 4px 8px; }
+.settings-palettes {
+  min-inline-size: 0;
+  margin: 10px 7px 5px;
+  padding: 8px 0 0;
+  border: 0;
+  font-size: 14px;
+}
+
+.settings-palette-list {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 8px;
+}
+
+.settings-palette {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  align-items: center;
+  gap: 6px;
+  padding: 8px;
+  border: 1px solid var(--rule);
+  border-radius: 6px;
+  cursor: pointer;
+  font-size: 13px;
+}
+
+.settings-palette:has(:checked) { border-color: var(--focus); background: var(--selection); }
+.settings-palette input { min-height: 0; margin: 0; padding: 0; accent-color: var(--focus); }
+.settings-palette-swatch {
+  grid-column: 1 / -1;
+  min-block-size: 12px;
+  border: 1px solid var(--rule);
+  border-radius: 3px;
+  background: linear-gradient(to right, var(--paper) 0 40%, var(--sidebar-surface) 40% 75%, var(--accent) 75% 100%);
+}
+
 .settings-actions, .settings-content .data-tools { display: grid; justify-items: start; gap: 4px; }
 .settings-content .shortcut-conflict { margin: 4px 10px; font-size: 13px; overflow-wrap: anywhere; }
 
 @media (max-width: 400px) {
+  .settings-header { padding: 7px 12px 2px; }
   .settings-field { grid-template-columns: minmax(0, 1fr); }
+  .settings-field.appearance { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .settings-toolbar { padding-inline: 8px; }
+  .settings-toolbar [role="tab"] { min-block-size: 48px; }
   .settings-content { padding: 10px; }
+  .settings-content > #settings-panel-appearance { min-block-size: 0; padding: 6px; }
+  .settings-palettes { margin-block-start: 4px; padding-block-start: 4px; }
+  .settings-palette-list { gap: 4px; }
+  .settings-palette { gap: 4px; padding: 5px; overflow-wrap: anywhere; }
+}
+
+@media (max-width: 330px) {
+  .settings-palette-list { grid-template-columns: 1fr; }
+  .settings-palette { grid-template-columns: auto minmax(0, 1fr) 64px; }
+  .settings-palette-swatch { grid-column: auto; }
 }
