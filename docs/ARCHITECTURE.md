@@ -81,6 +81,8 @@ Rust 侧的 `inbox.rs` 共 3,311 行，其中 `#[cfg(test)] mod tests` 从第 1,
 
 第 3 批已完成。任务行和行内编辑由任务组件渲染，Today、Upcoming、项目任务分组、Logbook 和 Trash 使用独立页面组件。主题、工作区、Quick Entry 和减少动态效果规则按原层叠顺序加载，生产 CSS 产物与拆分前一致。macOS WKWebView 用隔离库验证 760×540／200%、201 条虚拟列表和行高测量、Upcoming 第二节点、键盘编辑与回焦、独立日期写入以及完成失败、重试和撤销。
 
+第 4 批已完成。主窗口数据读取和回执应用由 [useWorkspaceData](../src/workspace/useWorkspaceData.ts) 协调。[Quick Entry 同步](../src/workspace/useQuickEntrySync.ts) 管理事件、回焦和轮询触发。编辑、Checklist、生命周期、移动和回放分别调用数据协调层。隔离库验证了批量移动的撤销重做、Quick Entry 保存时主窗保留编辑草稿、切换视图后丢弃人为延迟的录入回执，以及用注入的文件面板结果完成备份恢复后的刷新。9 项 Node 测试与 47 项 Rust 测试通过。
+
 | 批次 | 改动 | 验证 |
 |---|---|---|
 | 1 · 目录归位 | 将已有模块按职责放入 `features/`，首批整理 `quick-entry/`、`search/`、`data-tools/` 与 `scheduling/`。本地化放入 `shared/i18n/`。只更新导入、测试路径和架构链接，保持文件内容和样式顺序。App、主样式及跨多个流程的移动和选择模块暂留原处。 | `yarn build`、6 项 Node 日期测试。macOS 主窗口与 Quick Entry 启动，快速查找、设置中的数据工具、行内日期入口可打开并取消。 |

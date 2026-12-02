@@ -1,14 +1,13 @@
 import { format, localizeMessage, shortcut, t } from "./shared/i18n/locale";
-import { useCallback, useEffect, useEffectEvent, useLayoutEffect, useRef, useState } from "react";
+import { useEffect, useEffectEvent, useLayoutEffect, useRef, useState } from "react";
 import type { FormEvent, KeyboardEvent, MouseEvent, PointerEvent } from "react";
 import { invoke, isTauri } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { ActionDisclosure, closeActionDisclosure } from "./ActionDisclosure";
 import { AreaNameDialog, NameDialog } from "./AreaNameDialog";
 import type { Area } from "./AreaNameDialog";
-import type { ChecklistHistory, ChecklistItem } from "./Checklist";
 import { ContainerArchiveDialog, ContainerArchiveList } from "./ContainerArchive";
-import type { ArchivedContainers, ContainerTarget, ContainerWorkspace } from "./ContainerArchive";
+import type { ContainerTarget, ContainerWorkspace } from "./ContainerArchive";
 import { DataTools } from "./features/data-tools/DataTools";
 import { HeadingDeleteDialog } from "./HeadingDeleteDialog";
 import type { Heading } from "./HeadingDeleteDialog";
@@ -20,7 +19,7 @@ import { ProjectEndDialog } from "./ProjectEndDialog";
 import type { ProjectEndTarget } from "./ProjectEndDialog";
 import { destinationKey, moveChoices, PointerDropPreview, TaskDragPreview, TaskMoveDialog, todayOrderDestination, useTaskDrag } from "./TaskMove";
 import type { Destination, DragPreview, MoveOption, Placement } from "./TaskMove";
-import { emptySelection, selectRow, selectionAfterRemoval, selectionAfterReplay } from "./selection";
+import { emptySelection, selectRow, selectionAfterRemoval } from "./selection";
 import type { Selection } from "./selection";
 import { dayOffset, formatDay } from "./features/scheduling/calendar";
 import { TagDialog } from "./Tags";
@@ -32,14 +31,20 @@ import { QuickFind } from "./features/search/QuickFind";
 import type { SearchHit } from "./features/search/QuickFind";
 import { QuickEntryShortcutDialog, useQuickEntryShortcut } from "./features/quick-entry/QuickEntryShortcut";
 import type { ShortcutStatus } from "./features/quick-entry/QuickEntryShortcut";
-import { byDeadline, historyByDay, isAnytime, startsTomorrow, stepSelection, upcomingNodes } from "./features/scheduling/dateViews";
+import { byDeadline, isAnytime, startsTomorrow, stepSelection, upcomingNodes } from "./features/scheduling/dateViews";
 import type { UpcomingNode } from "./features/scheduling/dateViews";
 import { useLocalCalendar } from "./features/scheduling/useLocalCalendar";
 import { AppearanceControl } from "./appearance";
+import { isTextControl } from "./shared/ui/isTextControl";
+import { taskDestination } from "./features/tasks/taskDestination";
+import { useTaskMove } from "./features/tasks/useTaskMove";
+import { useTaskLifecycle } from "./features/tasks/useTaskLifecycle";
+import type { TaskAction } from "./features/tasks/useTaskLifecycle";
+import { useTaskEditor } from "./features/tasks/useTaskEditor";
 import { TaskEditor, TaskTitleEditor } from "./features/tasks/TaskEditor";
 import { Deadline, TaskRow } from "./features/tasks/TaskRow";
 import { VirtualTaskList } from "./VirtualTaskList";
-import { groupProjectTasks, matchesActiveView, projectWorkspace, taskPaused } from "./workspace/workspaceProjection";
+import { matchesActiveView, projectWorkspace, taskPaused } from "./workspace/workspaceProjection";
 import type { HistoryFilter, ProjectLog, Task, TodayRow, UpcomingRow } from "./workspace/workspaceProjection";
 import { LogbookPage, TrashPage } from "./workspace/pages/HistoryPages";
 import { TodayPage } from "./workspace/pages/TodayPage";
@@ -47,6 +52,13 @@ import { UpcomingPage } from "./workspace/pages/UpcomingPage";
 import { ProjectTaskPage } from "./workspace/pages/ProjectTaskPage";
 import { isBuiltIn, viewChoices, viewTitle } from "./workspace/views";
 import type { View } from "./workspace/views";
+import { replayWorkspaceHistory } from "./workspace/replayWorkspaceHistory";
+import { useWorkspaceData } from "./workspace/useWorkspaceData";
+import { useQuickEntrySync } from "./workspace/useQuickEntrySync";
+import type {
+  BusinessHistory, HistoryDirection, SelectionContext,
+  TaskProjection, TaskWrite, TaskWriteWithProjects,
+} from "./workspace/workspaceTypes";
 import "./App.css";
 
 type CaptureTarget = MoveOption & { day: string | null };
@@ -58,41 +70,18 @@ function standaloneCapture(day: string | null): CaptureTarget {
 }
 type ScheduleOptions = { initialStart?: string; moveStart?: boolean; switchField?: boolean; inline?: boolean };
 type UpcomingDragSource = { id: string; row: UpcomingRow; field: DateField; trigger: HTMLElement };
-type LoadStatus = "loading" | "ready" | "error";
-type ArchiveView = "logbook" | "trash";
 type SelectionCommand = {
   key: string; label: string; run: (trigger: HTMLButtonElement) => void; disabled: boolean; danger: boolean;
 };
-type TaskAction = "complete" | "cancel" | "restore" | "trash" | "restoreFromTrash";
 type SearchContext = {
   view: View; top: number; selection: Selection; tagIds: string[]; historyFilter: HistoryFilter; focus: HTMLElement | null;
 };
 type ResolvedSearchHit = SearchHit & { task?: Task };
 type FindFocus ={ view: View; id: string; detail?: { taskId: string; section: TaskContentSection } };
-type PurgeTarget = { id: string; trashedAt: string };
-type HistoryDirection = "undo" | "redo";
 type WorkspaceMenuAction = "workspace-new" | "workspace-find" | "workspace-go" | "workspace-help" |
   "workspace-complete" | "workspace-move" | "workspace-trash";
-type BusinessHistory = { revision: number; canUndo: boolean; canRedo: boolean };
-type TaskWrite<T> = { value: T; history: BusinessHistory };
-type TaskWriteWithProjects<T> = TaskWrite<T> & { projects: Project[] };
-type SelectionContext = { view: View; ids: string[]; anchor: string | null; active: string | null };
-type TrashOrigin = { id: string; area: string | null; project: string | null; heading: string | null; available: boolean };
 type Outcome = { message: string; visible: boolean };
-type TaskProjection = {
-  inbox: Task[]; standaloneTasks: Task[]; areaTasks: Task[]; projectTasks: Task[]; archive: Task[] | null;
-  projects: Project[]; projectHistory: ProjectLog[] | null;
-  headings: Heading[];
-};
-type Replay = {
-  ids: string[];
-  selection: SelectionContext | null;
-  projectId: string | null;
-  projection: TaskProjection;
-};
-type QuickEntryUpdate = { revision: number; projection: TaskProjection; history: BusinessHistory; tags: TagCatalog };
 const quickEntryAvailable = isTauri() && /Macintosh/.test(navigator.userAgent);
-const initialBusinessHistory: BusinessHistory = { revision: 0, canUndo: false, canRedo: false };
 const lastViewKey = "pacery.lastView";
 const denseTaskListSize = 160;
 
@@ -114,10 +103,6 @@ function initialView(): View {
   return "today";
 }
 
-function isTextControl(target: EventTarget | null) {
-  return target instanceof Element && Boolean(target.closest("input, textarea, select, [contenteditable]"));
-}
-
 const deadlineDragHint = t("Use the deadline action to change this date.");
 
 function UpcomingDragPreview({ preview }: { preview: DragPreview<UpcomingDragSource> }) {
@@ -134,12 +119,6 @@ function UpcomingDragPreview({ preview }: { preview: DragPreview<UpcomingDragSou
   </PointerDropPreview>;
 }
 
-function taskDestination(task: Task): Destination {
-  if (task.projectId) return { kind: "project", id: task.projectId, headingId: task.headingId };
-  if (task.areaId) return { kind: "area", id: task.areaId };
-  return { kind: task.standalone ? "standalone" : "inbox" };
-}
-
 function addOrderReplacements(replacements: Map<string, string>, before: TodayRow[], after: TodayRow[]) {
   after.forEach((row, index) => {
     if (row !== before[index]) replacements.set(before[index].key, row.key);
@@ -148,17 +127,24 @@ function addOrderReplacements(replacements: Map<string, string>, before: TodayRo
 
 function App() {
   const { day: today, timeZone } = useLocalCalendar();
-  const [businessHistory, setBusinessHistory] = useState(initialBusinessHistory);
-  const historyVersion = useRef(initialBusinessHistory.revision);
-  const quickEntryVersion = useRef(0);
-  const quickEntryReading = useRef(false);
   const [selection, setSelection] = useState(emptySelection);
   const [selectionMenuOpen, setSelectionMenuOpen] = useState(false);
   const selectionMenu = useRef<HTMLDialogElement>(null);
   const selectionMenuTrigger = useRef<HTMLButtonElement | null>(null);
-  const [tasks, setTasks] = useState<Task[]>([]);
-  const [status, setStatus] = useState<LoadStatus>("loading");
   const [view, setView] = useState(initialView);
+  const archiveView = view === "logbook" || view === "trash" ? view : null;
+  const {
+    tasks, setTasks, status, setStatus, setLoadAttempt,
+    areas, setAreas, areaStatus, setAreaStatus, setAreaLoadAttempt,
+    projects, setProjects, projectStatus, setProjectStatus, setProjectLoadAttempt,
+    headings, setHeadings, headingStatus, setHeadingStatus, setHeadingLoadAttempt,
+    history, setHistory, projectHistory, historyStatus, invalidateHistoryRead, trashOrigins,
+    todayOrder, setTodayOrder, todayOrderError, setOrderAttempt,
+    tagCatalog, tagError, refreshTags, applyTags,
+    businessHistory, updateBusinessHistory, applyProjects, applyProjectionReceipt, applyLifecycleReceipt,
+    archived, containerArchiveStatus, containerArchiveError, setContainerArchiveError, loadArchive, loadContainerArchive, applyContainerWorkspace,
+    reloadWorkspaceAfterRestore, readQuickEntryStamp, applyQuickEntrySnapshot,
+  } = useWorkspaceData(view, today);
   const [quickEntryShortcut, setQuickEntryShortcut] = useQuickEntryShortcut(quickEntryAvailable);
   const [workspaceSettingsOpen, setWorkspaceSettingsOpen] = useState(false);
   const workspaceSettings = useRef<HTMLDialogElement>(null);
@@ -168,14 +154,11 @@ function App() {
   const [compactNavOpen, setCompactNavOpen] = useState(false);
   const compactNav = useRef<HTMLDivElement>(null);
   const compactNavToggle = useRef<HTMLButtonElement>(null);
-  const [tagCatalog, setTagCatalog] = useState<TagCatalog>({ tags: [], memberships: [] });
-  const [tagError, setTagError] = useState(false);
   const [tagFiltersByView, setTagFiltersByView] = useState<Partial<Record<View, string[]>>>({});
   const [revealedTask, setRevealedTask] = useState<{ view: View; id: string } | null>(null);
   const tagBack = useRef<View>("inbox");
   const [tagDialog, setTagDialog] = useState<{ mode: "manage" | "assign"; tasks: TagTarget[]; projects: string[] } | null>(null);
   const tagTrigger = useRef<HTMLElement | null>(null);
-  const tagRead = useRef(0);
   const [viewMenuOpen, setViewMenuOpen] = useState(false);
   const [viewMenuOnly, setViewMenuOnly] = useState(false);
   const [keyboardHelpOpen, setKeyboardHelpOpen] = useState(false);
@@ -192,19 +175,10 @@ function App() {
   const [jumpDate, setJumpDate] = useState<string | null>(null);
   const [groupToday, setGroupToday] = useState(false);
   const [selectedTodayProject, setSelectedTodayProject] = useState<string | null>(null);
-  const [todayOrder, setTodayOrder] = useState<{ day: string; entries: string[] } | null>(null);
-  const [todayOrderError, setTodayOrderError] = useState(false);
-  const [orderAttempt, setOrderAttempt] = useState(0);
-  const [areas, setAreas] = useState<Area[]>([]);
   const [expandedAreas, setExpandedAreas] = useState(readExpandedAreas);
-  const [areaStatus, setAreaStatus] = useState<LoadStatus>("loading");
-  const [areaLoadAttempt, setAreaLoadAttempt] = useState(0);
   const [areaEditor, setAreaEditor] = useState<Area | "new" | null>(null);
   const [areaMoving, setAreaMoving] = useState(false);
   const [areaError, setAreaError] = useState("");
-  const [projects, setProjects] = useState<Project[]>([]);
-  const [projectStatus, setProjectStatus] = useState<LoadStatus>("loading");
-  const [projectLoadAttempt, setProjectLoadAttempt] = useState(0);
   const [projectEditor, setProjectEditor] = useState<{ project: Project | null; defaultArea: string | null } | null>(null);
   const [projectWorking, setProjectWorking] = useState(false);
   const [projectError, setProjectError] = useState("");
@@ -213,31 +187,17 @@ function App() {
   const [scheduleEditor, setScheduleEditor] = useState<({ target: ScheduleTarget; field: DateField; tasks?: Task[] } & ScheduleOptions) | null>(null);
   const scheduleTrigger = useRef<HTMLElement | null>(null);
   const scheduleReturn = useRef<{ trigger: HTMLElement | null; target?: ScheduleTarget } | null>(null);
-  const [headings, setHeadings] = useState<Heading[]>([]);
-  const [headingStatus, setHeadingStatus] = useState<LoadStatus>("loading");
-  const [headingLoadAttempt, setHeadingLoadAttempt] = useState(0);
   const [headingEditor, setHeadingEditor] = useState<Heading | "new" | null>(null);
   const [deletingHeading, setDeletingHeading] = useState<Heading | null>(null);
   const [headingWorking, setHeadingWorking] = useState(false);
   const [headingError, setHeadingError] = useState("");
   const [captureHeadingId, setCaptureHeadingId] = useState<string | null>(null);
-  const [movingTasks, setMovingTasks] = useState<Task[] | null>(null);
   const [endingProject, setEndingProject] = useState<ProjectEndTarget | null>(null);
-  const [projectHistory, setProjectHistory] = useState<ProjectLog[]>([]);
   const [archivingContainer, setArchivingContainer] = useState<ContainerTarget | null>(null);
-  const [archived, setArchived] = useState<ArchivedContainers | null>(null);
-  const [containerArchiveStatus, setContainerArchiveStatus] = useState<LoadStatus>("loading");
-  const [containerArchiveError, setContainerArchiveError] = useState("");
   const [restoringContainer, setRestoringContainer] = useState<string | null>(null);
-  const [history, setHistory] = useState<Task[]>([]);
-  const [trashOrigins, setTrashOrigins] = useState(new Map<string, TrashOrigin>());
-  const [historyStatus, setHistoryStatus] = useState<LoadStatus>("loading");
   const [historyFilter, setHistoryFilter] = useState<HistoryFilter>("completed");
   const [lifecycleBusy, setLifecycleBusy] = useState(false);
   const [lifecycleError, setLifecycleError] = useState("");
-  const [purgeTargets, setPurgeTargets] = useState<PurgeTarget[] | null>(null);
-  const [purgeError, setPurgeError] = useState("");
-  const [loadAttempt, setLoadAttempt] = useState(0);
   const [title, setTitle] = useState("");
   const [captureDraft, setCaptureDraft] = useState<CaptureDraft | null>(null);
   const [captureRequested, setCaptureRequested] = useState(false);
@@ -252,52 +212,46 @@ function App() {
   function showOutcome(message: string) {
     setOutcome({ message, visible: true });
   }
-  const [editDraft, setEditDraft] = useState<Task | null>(null);
-  const [editDay, setEditDay] = useState<string | null>(null);
-  const focusEditTitle = useCallback((control: HTMLTextAreaElement | null) => {
-    if (!control) return;
-    const viewport = control.closest(".page")?.getBoundingClientRect();
-    const bounds = control.getBoundingClientRect();
-    const visible = viewport && bounds.bottom > viewport.top && bounds.top < viewport.bottom;
-    control.focus({ preventScroll: Boolean(visible) });
-  }, []);
   const [readingTask, setReadingTask] = useState<{ task: Task; section?: TaskContentSection } | null>(null);
   const readingTrigger = useRef<HTMLElement | null>(null);
-  const [editError, setEditError] = useState("");
-  const [editingBusy, setEditingBusy] = useState(false);
-  const editorReturnFocus = useRef<string | null>(null);
-  const [checklistBusy, setChecklistBusy] = useState(false);
   const input = useRef<HTMLInputElement>(null);
   const navigationFocus = useRef<string | null>(null);
   const pauseTaskDialog = useRef<HTMLDialogElement>(null);
   const pauseTaskTrigger = useRef<HTMLElement | null>(null);
   const pauseProjectDialog = useRef<HTMLDialogElement>(null);
-  const purgeDialog = useRef<HTMLDialogElement>(null);
-  const purgeTrigger = useRef<HTMLElement>(null);
   const areaEditorTrigger = useRef<HTMLElement>(null);
   const areaMovePending = useRef(false);
   const projectEditorTrigger = useRef<HTMLElement>(null);
   const projectWritePending = useRef(false);
   const headingWritePending = useRef(false);
   const headingTrigger = useRef<HTMLElement>(null);
-  const taskMoveTrigger = useRef<HTMLElement | null>(null);
   const projectEndTrigger = useRef<HTMLElement>(null);
   const archiveTrigger = useRef<HTMLElement>(null);
   const containerRestorePending = useRef(false);
   const savingNow = useRef(false);
-  const editingNow = useRef(false);
-  const checklistNow = useRef(false);
-  const checklistHistory = useRef(new Map<string, ChecklistHistory>());
   const lifecycleNow = useRef(false);
-  const historyRead = useRef(0);
-  const activeRead = useRef(0);
-  const areaRead = useRef(0);
-  const projectRead = useRef(0);
-  const headingRead = useRef(0);
-  const containerArchiveRead = useRef(0);
   const composing = useRef(false);
   const compositionEndAt = useRef(-Infinity);
-  const archiveView = view === "logbook" || view === "trash" ? view : null;
+
+  const selectionContext: SelectionContext = {
+    view,
+    ids: Array.from(selection.ids),
+    anchor: selection.anchor,
+    active: selection.active,
+  };
+  const {
+    editDraft, setEditDraft, editDay, editError, setEditError, focusEditTitle,
+    editingBusy, editingNow, checklistBusy, checklistNow, checklistHistory,
+    openEditor, closeEditor, saveEdit, saveChecklist, editKeys,
+  } = useTaskEditor({
+    tasks, setTasks, view, upcomingFocusNode, lifecycleNow, selectionContext,
+    inlineSchedule: Boolean(scheduleEditor?.inline), clearInlineSchedule: () => setScheduleEditor(null),
+    clearProjectSelection: () => setSelectedTodayProject(null),
+    isComposing: () => composing.current || performance.now() - compositionEndAt.current < 35,
+    guardComposition, rowControl, fallbackFocus: () => input.current ?? document.getElementById(view),
+    setAnnouncement, updateBusinessHistory,
+  });
+
   const isContainerArchive = view === "archive";
   const activeView = archiveView === null && !isContainerArchive;
   const shortcutView = view === "tomorrow" || view === "deadlines" || view === "all-projects";
@@ -464,84 +418,6 @@ function App() {
     });
   }
 
-  useEffect(() => {
-    if (view !== "today") return;
-    let active = true;
-    setTodayOrderError(false);
-    void invoke<string[]>("get_today_order", { day: today }).then((entries) => {
-      if (active) setTodayOrder({ day: today, entries });
-    }).catch(() => {
-      if (active) setTodayOrderError(true);
-    });
-    return () => { active = false; };
-  }, [view, today, businessHistory.revision, orderAttempt]);
-
-  useEffect(() => {
-    const read = ++activeRead.current;
-    invoke<Task[]>("list_active_tasks")
-      .then((result) => {
-        if (activeRead.current === read) {
-          setTasks(result);
-          setStatus("ready");
-        }
-      })
-      .catch(() => {
-        if (activeRead.current === read) setStatus("error");
-      });
-    return () => {
-      if (activeRead.current === read) activeRead.current++;
-    };
-  }, [loadAttempt]);
-
-  useEffect(() => {
-    const read = ++areaRead.current;
-    void invoke<Area[]>("list_areas").then((result) => {
-      if (areaRead.current === read) {
-        setAreas(result);
-        setAreaStatus("ready");
-      }
-    }).catch(() => {
-      if (areaRead.current === read) setAreaStatus("error");
-    });
-    return () => { if (areaRead.current === read) areaRead.current++; };
-  }, [areaLoadAttempt]);
-
-  useEffect(() => {
-    const read = ++projectRead.current;
-    void invoke<Project[]>("list_projects").then((result) => {
-      if (projectRead.current === read) {
-        setProjects(result);
-        setProjectStatus("ready");
-      }
-    }).catch(() => {
-      if (projectRead.current === read) setProjectStatus("error");
-    });
-    return () => { if (projectRead.current === read) projectRead.current++; };
-  }, [projectLoadAttempt]);
-
-  useEffect(() => {
-    const read = ++headingRead.current;
-    void invoke<Heading[]>("list_headings").then((result) => {
-      if (headingRead.current === read) {
-        setHeadings(result);
-        setHeadingStatus("ready");
-      }
-    }).catch(() => {
-      if (headingRead.current === read) setHeadingStatus("error");
-    });
-    return () => { if (headingRead.current === read) headingRead.current++; };
-  }, [headingLoadAttempt]);
-
-  useEffect(() => {
-    let active = true;
-    void invoke<BusinessHistory>("task_history_state").then((history) => {
-      if (active) updateBusinessHistory(history);
-    }).catch(() => {
-      // Writes also return the current history state.
-    });
-    return () => { active = false; };
-  }, [loadAttempt]);
-
   const onHistoryMenu = useEffectEvent((direction: HistoryDirection) => {
     if (composing.current || performance.now() - compositionEndAt.current < 35) return;
     if (isTextControl(document.activeElement)) {
@@ -620,13 +496,6 @@ function App() {
   }, [status, activeView, view]);
 
   useLayoutEffect(() => {
-    if (editDraft || !editorReturnFocus.current) return;
-    const control = rowControl(editorReturnFocus.current);
-    editorReturnFocus.current = null;
-    (control ?? input.current ?? document.getElementById(view))?.focus();
-  }, [editDraft, view]);
-
-  useLayoutEffect(() => {
     if (selectionMenuOpen && !selectionMenu.current?.open) selectionMenu.current?.showModal();
   }, [selectionMenuOpen]);
 
@@ -634,11 +503,6 @@ function App() {
     const dialog = pauseTaskDialog.current;
     if (dialog && !dialog.open) dialog.showModal();
   }, [pauseTargets]);
-
-  useEffect(() => {
-    const dialog = purgeDialog.current;
-    if (dialog && !dialog.open) dialog.showModal();
-  }, [purgeTargets]);
 
   useLayoutEffect(() => {
     if (captureVisible && captureFocusRequested.current) {
@@ -691,102 +555,6 @@ function App() {
     compositionEndAt.current = performance.now();
   }
 
-  function closeEditor(id: string) {
-    if (scheduleEditor?.inline) setScheduleEditor(null);
-    editorReturnFocus.current = id;
-    setEditDraft(null);
-    setEditError("");
-  }
-
-  async function saveEdit(next?: Task, restoreFocus = true) {
-    if (!editDraft || editingNow.current || checklistNow.current || composing.current || performance.now() - compositionEndAt.current < 35) {
-      return false;
-    }
-    const title = editDraft.title.trim();
-    if (!title) {
-      setEditError(t("Enter a task title."));
-      document.getElementById("edit-title")?.focus();
-      return false;
-    }
-
-    const original = tasks.find(({ id }) => id === editDraft.id);
-    const occurrence = view === "upcoming" ? upcomingFocusNode.current : null;
-    editingNow.current = true;
-    setEditingBusy(true);
-    setEditError("");
-    try {
-      if (original?.title !== title || original?.notes !== editDraft.notes) {
-        const { value: updated, history } = await invoke<TaskWrite<Task>>("edit_task", {
-          id: editDraft.id,
-          title,
-          notes: editDraft.notes,
-          selection: selectionContext,
-        });
-        updateBusinessHistory(history);
-        setTasks((current) => current.map((task) => updated.id === task.id ? updated : task));
-        setAnnouncement(t("Task updated."));
-      }
-      if (scheduleEditor?.inline && next?.id !== editDraft.id) setScheduleEditor(null);
-      if (next) {
-        if (next.id !== editDraft.id) setEditDay(occurrence?.id === next.id ? occurrence.day : null);
-        setEditDraft(next);
-      } else if (restoreFocus) closeEditor(editDraft.id);
-      else setEditDraft(null);
-      return true;
-    } catch {
-      setEditError(t("Changes couldn’t be saved. Your draft is still here."));
-      if (!isTextControl(document.activeElement)) document.getElementById("edit-title")?.focus();
-      return false;
-    } finally {
-      editingNow.current = false;
-      setEditingBusy(false);
-    }
-  }
-
-  async function saveChecklist(id: string, expected: ChecklistItem[], items: ChecklistItem[]) {
-    if (editingNow.current || checklistNow.current || lifecycleNow.current) {
-      throw new Error("A task write is in progress");
-    }
-    checklistNow.current = true;
-    setChecklistBusy(true);
-    try {
-      const updated = await invoke<Task>("save_task_checklist", { id, expected, items });
-      setTasks((current) => current.map((task) => task.id === id ? updated : task));
-      setEditDraft((current) => current?.id === id ? { ...current, checklist: updated.checklist } : current);
-    } finally {
-      checklistNow.current = false;
-      setChecklistBusy(false);
-    }
-  }
-
-  async function loadArchive(target: ArchiveView) {
-    const read = ++historyRead.current;
-    setHistoryStatus("loading");
-    try {
-      if (target === "logbook") {
-        const result = await invoke<{ tasks: Task[]; projects: ProjectLog[] }>("list_logbook");
-        if (historyRead.current === read) {
-          setHistory(result.tasks);
-          setProjectHistory(result.projects);
-          setHistoryStatus("ready");
-        }
-      } else {
-        const [tasks, origins] = await Promise.all([
-          invoke<Task[]>("list_trash"),
-          invoke<TrashOrigin[]>("list_trash_origins").catch(() => []),
-        ]);
-        if (historyRead.current === read) {
-          setHistory(tasks);
-          setProjectHistory([]);
-          setTrashOrigins(new Map(origins.map((origin) => [origin.id, origin])));
-          setHistoryStatus("ready");
-        }
-      }
-    } catch {
-      if (historyRead.current === read) setHistoryStatus("error");
-    }
-  }
-
   async function navigateTo(next: View, focusArchiveHeading = true) {
     if (view === next) return true;
     if (lifecycleNow.current || editingNow.current || checklistNow.current
@@ -809,7 +577,7 @@ function App() {
       void loadArchive(next);
       if (focusArchiveHeading) requestAnimationFrame(() => document.getElementById(next)?.focus());
     } else {
-      historyRead.current++;
+      invalidateHistoryRead();
       if (next === "archive") {
         void loadContainerArchive();
         if (focusArchiveHeading) requestAnimationFrame(() => document.getElementById(next)?.focus());
@@ -1160,21 +928,6 @@ function App() {
     }
   }
 
-  async function loadContainerArchive() {
-    const read = ++containerArchiveRead.current;
-    setContainerArchiveStatus("loading");
-    setContainerArchiveError("");
-    try {
-      const result = await invoke<ArchivedContainers>("list_archived_containers");
-      if (containerArchiveRead.current === read) {
-        setArchived(result);
-        setContainerArchiveStatus("ready");
-      }
-    } catch {
-      if (containerArchiveRead.current === read) setContainerArchiveStatus("error");
-    }
-  }
-
   async function openContainerArchive(target: ContainerTarget, trigger: HTMLElement) {
     if (areaMovePending.current || projectWritePending.current || lifecycleNow.current
         || editingNow.current || checklistNow.current || savingNow.current) return;
@@ -1186,24 +939,6 @@ function App() {
   function closeContainerArchive() {
     setArchivingContainer(null);
     requestAnimationFrame(() => archiveTrigger.current?.focus());
-  }
-
-  function applyContainerWorkspace(workspace: ContainerWorkspace<Task>) {
-    activeRead.current++;
-    areaRead.current++;
-    projectRead.current++;
-    headingRead.current++;
-    containerArchiveRead.current++;
-    setTasks(workspace.tasks);
-    setStatus("ready");
-    setAreas(workspace.areas);
-    setAreaStatus("ready");
-    setProjects(workspace.projects);
-    setProjectStatus("ready");
-    setHeadings(workspace.headings);
-    setHeadingStatus("ready");
-    setArchived(workspace.archived);
-    setContainerArchiveStatus("ready");
   }
 
   function containerArchived(workspace: ContainerWorkspace<Task>) {
@@ -1264,6 +999,29 @@ function App() {
     activeView, hasProject: Boolean(project), projectHeadings, tasks, history, projectHistory,
     historyFilter, timeZone, orderForDay, groupToday, upcomingCaptureDay, matchesTags,
   });
+  function saveOpenEditor(): true | Promise<boolean> {
+    return editDraft ? saveEdit(undefined, false) : true;
+  }
+
+  const { changeLifecycle, confirmPurge, cancelPurge, purgeConfirmed, purgeTargets, purgeDialog, purgeError } = useTaskLifecycle({
+    page, lifecycleNow, setLifecycleBusy, setLifecycleError, activeView, hasSelection: selection.ids.size > 0, selectionContext,
+    isBlocked: () => lifecycleNow.current || editingNow.current || checklistNow.current || savingNow.current
+      || projectWritePending.current || areaMovePending.current || containerRestorePending.current,
+    saveOpenEditor, applyLifecycleReceipt, updateBusinessHistory, setHistory, checklistHistory, taskPath,
+    setAnnouncement, showOutcome, focusAfterRemoval,
+  });
+
+  function canMoveTasks() {
+    return activeView && status === "ready" && !lifecycleNow.current && !editingNow.current
+      && !checklistNow.current && !savingNow.current && !headingWritePending.current
+      && !projectWritePending.current && !areaMovePending.current;
+  }
+
+  const { movingTasks, openTaskMove, closeTaskMove, moveTasks } = useTaskMove({
+    lifecycleNow, editingTask: Boolean(editDraft), selectionContext, selection, visibleIds, activeViewContext,
+    captureInput: input, canMoveTasks, saveOpenEditor,
+    setLifecycleBusy, setLifecycleError, setAnnouncement, applyProjectionReceipt, setSelection, showOutcome,
+  });
   const selectedTasks = visibleTasks.filter(({ id }) => selection.ids.has(id));
   const selectedTask = selectedTasks.length === 1 ? selectedTasks[0] : null;
   const selectedTodayKeys = new Set(selectedTasks.map(({ id }) => `task:${id}`));
@@ -1292,28 +1050,6 @@ function App() {
       document.activeElement.scrollIntoView({ block: "nearest" });
     }
   }, [showSelectionDock]);
-  const selectionContext: SelectionContext = {
-    view,
-    ids: Array.from(selection.ids),
-    anchor: selection.anchor,
-    active: selection.active,
-  };
-
-  async function refreshTags() {
-    const read = ++tagRead.current;
-    try {
-      const catalog = await invoke<TagCatalog>("list_tags");
-      if (read === tagRead.current) {
-        setTagCatalog(catalog);
-        setTagError(false);
-      }
-    } catch {
-      if (read === tagRead.current) setTagError(true);
-    }
-  }
-
-  useEffect(() => { void refreshTags(); }, [loadAttempt]);
-
   function openTags(mode: "manage" | "assign", trigger: HTMLElement | null, records: Task[] = [], projectIds: string[] = []) {
     const parent = trigger?.closest("dialog");
     if (taskWriteBusy || [...document.querySelectorAll("dialog[open]")].some(
@@ -1330,20 +1066,12 @@ function App() {
 
   async function editTags(edit: TagEdit) {
     const { value, history } = await invoke<TaskWrite<TagCatalog>>("edit_tags", { edit, selection: selectionContext });
-    tagRead.current++;
-    setTagCatalog(value);
-    setTagError(false);
+    applyTags(value);
     if (edit.action === "delete") {
       setTagFiltersByView((current) => Object.fromEntries(Object.entries(current)
         .map(([key, ids]) => [key, (ids ?? []).filter((id) => id !== edit.id)])));
     }
     updateBusinessHistory(history);
-  }
-
-  function updateBusinessHistory(next: BusinessHistory) {
-    if (next.revision < historyVersion.current) return;
-    historyVersion.current = next.revision;
-    setBusinessHistory(next);
   }
 
   async function openProjectEnd(action: ProjectEndTarget["action"], trigger: HTMLButtonElement) {
@@ -1359,86 +1087,19 @@ function App() {
     requestAnimationFrame(() => projectEndTrigger.current?.focus());
   }
 
-  function applyProjects(result: Project[]) {
-    projectRead.current++;
-    setProjects(result);
-    setProjectStatus("ready");
-  }
-
-  function applyTaskProjection(projection: TaskProjection) {
-    activeRead.current++;
-    headingRead.current++;
-    const activeTasks = [...projection.inbox, ...projection.standaloneTasks, ...projection.areaTasks, ...projection.projectTasks];
-    setTasks(activeTasks);
-    setStatus("ready");
-    applyProjects(projection.projects);
-    setHeadings(projection.headings);
-    setHeadingStatus("ready");
-    if (projection.archive) {
-      historyRead.current++;
-      setHistory(projection.archive);
-      setHistoryStatus("ready");
-    }
-    if (projection.projectHistory) setProjectHistory(projection.projectHistory);
-    return activeTasks;
-  }
-
   function canSyncQuickEntry() {
     return !editDraft && !lifecycleNow.current && !editingNow.current && !checklistNow.current
       && !savingNow.current && !areaMovePending.current && !projectWritePending.current
       && !headingWritePending.current && !containerRestorePending.current && !document.querySelector("dialog[open]");
   }
 
-  const applyQuickEntryUpdate = useEffectEvent((update: QuickEntryUpdate, requestedView: View, epoch: number, projectsEpoch: number) => {
-    if (!canSyncQuickEntry() || requestedView !== view || activeRead.current !== epoch
-      || projectRead.current !== projectsEpoch || update.history.revision < historyVersion.current) return;
-    quickEntryVersion.current = update.revision;
-    applyTaskProjection(update.projection);
-    tagRead.current++;
-    setTagCatalog(update.tags);
-    setTagError(false);
-    updateBusinessHistory(update.history);
+  useQuickEntrySync({
+    enabled: quickEntryAvailable, view, archiveView, canSync: canSyncQuickEntry,
+    readStamp: readQuickEntryStamp, applySnapshot: applyQuickEntrySnapshot,
   });
-
-  const syncQuickEntry = useEffectEvent(async () => {
-    if (quickEntryReading.current || !canSyncQuickEntry()) return;
-    const epoch = activeRead.current;
-    const projectsEpoch = projectRead.current;
-    quickEntryReading.current = true;
-    try {
-      const update = await invoke<QuickEntryUpdate | null>("quick_entry_updates", {
-        since: quickEntryVersion.current,
-        archive: archiveView,
-      });
-      if (update) applyQuickEntryUpdate(update, view, epoch, projectsEpoch);
-    } catch (error) {
-      console.error(t("Couldn’t synchronize Quick Entry."), error);
-    } finally {
-      quickEntryReading.current = false;
-    }
-  });
-
-  useEffect(() => {
-    if (!quickEntryAvailable) return;
-    let active = true;
-    const refresh = () => { if (active) void syncQuickEntry(); };
-    const listening = listen<number>("quick-entry-saved", ({ payload }) => {
-      if (payload > quickEntryVersion.current) refresh();
-    }).catch((error) => console.error(t("Couldn’t listen for Quick Entry saves."), error));
-    window.addEventListener("focus", refresh);
-    const poll = window.setInterval(() => { if (document.hasFocus()) refresh(); }, 2500);
-    refresh();
-    return () => {
-      active = false;
-      window.clearInterval(poll);
-      window.removeEventListener("focus", refresh);
-      void listening.then((unlisten) => unlisten?.());
-    };
-  }, []);
 
   function headingDeleted(projection: TaskProjection, historyState: BusinessHistory) {
-    applyTaskProjection(projection);
-    updateBusinessHistory(historyState);
+    applyProjectionReceipt({ value: projection, history: historyState });
     if (captureHeadingId === deletingHeading?.id) setCaptureHeadingId(null);
     setDeletingHeading(null);
     setAnnouncement(t("Heading deleted. Its tasks are now ungrouped."));
@@ -1447,8 +1108,7 @@ function App() {
 
   function projectEnded(projection: TaskProjection, historyState: BusinessHistory) {
     if (!endingProject) return;
-    applyTaskProjection(projection);
-    updateBusinessHistory(historyState);
+    applyProjectionReceipt({ value: projection, history: historyState });
     setSelection(emptySelection);
     const status = endingProject.action === "complete" ? "completed" : "canceled";
     setHistoryFilter(status);
@@ -1466,8 +1126,7 @@ function App() {
     setLifecycleError("");
     try {
       const { value, history: historyState } = await invoke<TaskWrite<TaskProjection>>("reopen_project", { id: entry.id });
-      applyTaskProjection(value);
-      updateBusinessHistory(historyState);
+      applyProjectionReceipt({ value, history: historyState });
       setSelection(emptySelection);
       setView(`project:${entry.id}`);
       setAnnouncement(t("Project reopened."));
@@ -1482,103 +1141,36 @@ function App() {
 
   function refreshRestoredWorkspace() {
     closeWorkspaceSettings();
-    activeRead.current++;
-    historyRead.current++;
-    areaRead.current++;
-    projectRead.current++;
-    headingRead.current++;
-    containerArchiveRead.current++;
+    reloadWorkspaceAfterRestore();
     setTagFiltersByView({});
     setRevealedTask(null);
     checklistHistory.current.clear();
-    setBusinessHistory((current) => ({ ...current, canUndo: false, canRedo: false }));
     setSelection(emptySelection);
-    setTasks([]);
-    setTodayOrder(null);
-    setAreas([]);
-    setAreaStatus("loading");
-    setAreaLoadAttempt((attempt) => attempt + 1);
-    setProjects([]);
-    setProjectStatus("loading");
-    setProjectLoadAttempt((attempt) => attempt + 1);
-    setHeadings([]);
-    setHeadingStatus("loading");
-    setHeadingLoadAttempt((attempt) => attempt + 1);
     setCaptureHeadingId(null);
-    setHistory([]);
-    setProjectHistory([]);
-    setStatus("loading");
     setView("inbox");
     setLifecycleError("");
     setSaveError(null);
     setAnnouncement("");
-    setLoadAttempt((attempt) => attempt + 1);
   }
 
-  async function replayHistory(direction: HistoryDirection) {
-    const allowed = direction === "undo" ? businessHistory.canUndo : businessHistory.canRedo;
-    if (!allowed || !historyAvailable || lifecycleNow.current || editingNow.current || checklistNow.current || savingNow.current
-        || projectWritePending.current || areaMovePending.current || headingWritePending.current) return;
-    lifecycleNow.current = true;
-    setLifecycleBusy(true);
-    setLifecycleError("");
-    setAnnouncement("");
-    try {
-      const { value, history } = await invoke<TaskWrite<Replay>>("replay_task_history", {
-        direction,
-        revision: businessHistory.revision,
-        archive: archiveView,
-      });
-      const { projection } = value;
-      const activeTasks = applyTaskProjection(projection);
-      updateBusinessHistory(history);
-      await refreshTags();
-
-      const replayedProjectView = value.projectId ? `project:${value.projectId}` as const : null;
-      const projectIsActive = projection.projects.some(({ id }) => id === value.projectId);
-      if (replayedProjectView === view && !projectIsActive) {
+  function replayHistory(direction: HistoryDirection) {
+    return replayWorkspaceHistory(direction, {
+      businessHistory, archiveView, activeView, activeViewContext, historyFilter, timeZone, selection, visibleIds,
+      isBlocked: () => !historyAvailable || lifecycleNow.current || editingNow.current || checklistNow.current || savingNow.current
+        || projectWritePending.current || areaMovePending.current || headingWritePending.current,
+      setBusy: (busy) => { lifecycleNow.current = busy; setLifecycleBusy(busy); },
+      setLifecycleError, setAnnouncement, applyProjectionReceipt, refreshTags, setSelection, rowControl,
+      openProjectLogbook: () => {
         setView("logbook");
         setHistoryFilter("all");
         setSelection(emptySelection);
         void loadArchive("logbook");
-        setAnnouncement(direction === "undo" ? t("Project action undone.") : t("Project action redone."));
-        requestAnimationFrame(() => document.getElementById("logbook")?.focus());
-        return;
-      }
-      const returnToProject = Boolean(replayedProjectView && projectIsActive && direction === "undo"
-        && view === "logbook" && value.selection?.view === replayedProjectView);
-      const nextView = returnToProject && replayedProjectView ? replayedProjectView : view;
-      const replayViewContext = { ...activeViewContext, projects: projection.projects };
-      const visible = returnToProject ? activeTasks.filter((task) => task.projectId === value.projectId)
-        : activeView ? activeTasks.filter((task) => matchesActiveView(task, replayViewContext)) : projection.archive ?? [];
-      const nextProject = returnToProject ? value.projectId : projectId;
-      const ordered = nextView === "logbook" ? Array.from(historyByDay(visible, historyFilter, timeZone).values()).flat()
-        : nextProject ? groupProjectTasks(visible, projection.headings.filter((item) => item.projectId === nextProject)).flatMap((group) => group.tasks)
-          : visible;
-      const original = direction === "undo" && value.selection?.view === nextView
-        ? { ...value.selection, ids: new Set(value.selection.ids) } : null;
-      const next = selectionAfterReplay(selection, visibleIds, ordered.map(({ id }) => id), value.ids, original);
-      setSelection(next);
-      const subject = value.projectId ? t("Project") : t("Task");
-      setAnnouncement(direction === "undo" ? format("{subject} action undone.", { subject }) : format("{subject} action redone.", { subject }));
-      if (returnToProject) {
-        navigationFocus.current = next.active ? `edit-${next.active}` : nextView;
+      },
+      openProjectView: (nextView, activeId) => {
+        navigationFocus.current = activeId ? `edit-${activeId}` : nextView;
         setView(nextView);
-      } else {
-        requestAnimationFrame(() => {
-          const target = next.active && rowControl(next.active);
-          (target || document.getElementById(nextView))?.focus();
-        });
-      }
-    } catch {
-      setLifecycleError(direction === "undo"
-        ? t("Couldn’t undo the last action. Try again.")
-        : t("Couldn’t redo the last action. Try again."));
-      requestAnimationFrame(() => document.getElementById(`business-${direction}`)?.focus());
-    } finally {
-      lifecycleNow.current = false;
-      setLifecycleBusy(false);
-    }
+      },
+    });
   }
 
   function openViewMenu(trigger: HTMLElement | null, viewsOnly = false) {
@@ -1728,59 +1320,6 @@ function App() {
     });
   }
 
-  function canMoveTasks() {
-    return activeView && status === "ready" && !lifecycleNow.current && !editingNow.current
-      && !checklistNow.current && !savingNow.current && !headingWritePending.current
-      && !projectWritePending.current && !areaMovePending.current;
-  }
-
-  async function openTaskMove(sources: Task[], trigger: HTMLElement | null) {
-    if (!canMoveTasks() || !sources.length) return;
-    if (editDraft && !await saveEdit(undefined, false)) return;
-    taskMoveTrigger.current = trigger;
-    setMovingTasks(sources);
-  }
-
-  function closeTaskMove() {
-    setMovingTasks(null);
-    requestAnimationFrame(() => taskMoveTrigger.current?.focus());
-  }
-
-  async function moveTasks(sources: Task[], option: MoveOption, placement: Placement | null = null) {
-    if (!canMoveTasks() || editDraft || !sources.length) return;
-    lifecycleNow.current = true;
-    setLifecycleBusy(true);
-    setLifecycleError("");
-    setAnnouncement("");
-    try {
-      const { value, history } = await invoke<TaskWrite<{ moved: number; projection: TaskProjection }>>("move_tasks", {
-        sources: sources.map((task) => ({ id: task.id, from: taskDestination(task) })),
-        destination: option.destination,
-        placement,
-        selection: selectionContext,
-      });
-      const activeTasks = applyTaskProjection(value.projection);
-      updateBusinessHistory(history);
-      setMovingTasks(null);
-      const inView = activeTasks.filter((task) => matchesActiveView(task, activeViewContext));
-      const ordered = projectId
-        ? groupProjectTasks(inView, value.projection.headings.filter((heading) => heading.projectId === projectId)).flatMap((group) => group.tasks)
-        : inView;
-      const next = selectionAfterReplay(selection, visibleIds, ordered.map(({ id }) => id), sources.map(({ id }) => id), null);
-      setSelection(next);
-      const subject = value.moved === 1 ? t("Task") : format("{count} tasks", { count: value.moved });
-      showOutcome(value.moved ? format("{subject} moved to {name}.", { subject, name: option.label })
-        : placement ? t("Tasks are already in that position.") : t("Tasks are already at that destination."));
-      requestAnimationFrame(() => {
-        const control = next.active ? document.getElementById(`edit-${next.active}`) : null;
-        (control ?? input.current)?.focus();
-      });
-    } finally {
-      lifecycleNow.current = false;
-      setLifecycleBusy(false);
-    }
-  }
-
   function openSelectionMenu(trigger: HTMLButtonElement, task?: Task) {
     if (taskWriteBusy || editDraft || document.querySelector("dialog[open]")) return;
     if (task) {
@@ -1849,17 +1388,6 @@ function App() {
     else if (id) rowControl(id)?.focus();
   }
 
-  function openEditor(task: Task) {
-    if (lifecycleNow.current || checklistNow.current || editingNow.current || editDraft?.id === task.id) return;
-    setSelectedTodayProject(null);
-    const occurrence = view === "upcoming" ? upcomingFocusNode.current : null;
-    if (editDraft) void saveEdit(task);
-    else {
-      setEditDay(occurrence?.id === task.id ? occurrence.day : null);
-      setEditDraft(task);
-    }
-  }
-
   function selectionKeys(event: KeyboardEvent<HTMLButtonElement>, task: Task) {
     if (guardComposition(event) || event.nativeEvent.isComposing || event.nativeEvent.keyCode === 229 || event.altKey) return;
     const modifier = event.metaKey || event.ctrlKey;
@@ -1910,138 +1438,6 @@ function App() {
       onClick: (event: MouseEvent<HTMLButtonElement>) => { void selectTask(event, task); },
       onKeyDown: (event: KeyboardEvent<HTMLButtonElement>) => selectionKeys(event, task),
     };
-  }
-
-  async function animateCompletedRows(ids: ReadonlySet<string>) {
-    const viewport = page.current;
-    if (!viewport || document.hidden || matchMedia("(prefers-reduced-motion: reduce)").matches) return;
-    const { top, bottom } = viewport.getBoundingClientRect();
-    const animations: Animation[] = [];
-    for (const row of viewport.querySelectorAll<HTMLElement>("[data-move-row]")) {
-      if (!ids.has(row.dataset.moveRow ?? "")) continue;
-      const bounds = row.getBoundingClientRect();
-      if (bounds.bottom <= top || bounds.top >= bottom) continue;
-      row.dataset.completing = "true";
-      animations.push(row.animate([
-        { opacity: 1, offset: 0 },
-        { opacity: 1, offset: 0.38 },
-        { opacity: 0, translate: "0 -4px" },
-      ], { duration: 230, easing: "ease-in", fill: "forwards" }));
-    }
-    await Promise.allSettled(animations.map(({ finished }) => finished));
-  }
-
-  async function changeLifecycle(
-    targets: Task[],
-    action: TaskAction,
-    trigger?: HTMLButtonElement,
-  ) {
-    if (!targets.length || lifecycleNow.current || editingNow.current || checklistNow.current || savingNow.current
-        || projectWritePending.current || areaMovePending.current || containerRestorePending.current) return;
-    lifecycleNow.current = true;
-    setLifecycleBusy(true);
-    setLifecycleError("");
-    if (action !== "complete") setAnnouncement("");
-    const ids = targets.map(({ id }) => id);
-    try {
-      if (editDraft && !await saveEdit(undefined, false)) return;
-      const { value: updated, history, projects } = await invoke<TaskWriteWithProjects<Task[]>>("change_tasks", {
-        ids, action, selection: selectionContext,
-      });
-      const removed = new Set(updated.map(({ id }) => id));
-      if (action === "complete") await animateCompletedRows(removed);
-      updateBusinessHistory(history);
-      applyProjects(projects);
-      const clearTasks = (current: Task[]) => current.filter(({ id }) => !removed.has(id));
-      if (activeView) setTasks(clearTasks);
-      else setHistory(clearTasks);
-      const restoring = action === "restore" || action === "restoreFromTrash";
-      if (restoring && updated.some(({ status }) => status === "pending")) {
-        setStatus("loading");
-        setLoadAttempt((attempt) => attempt + 1);
-      }
-      const subject = updated.length === 1 ? t("Task") : format("{count} tasks", { count: updated.length });
-      const messages = {
-        complete: format("{subject} completed and moved to Logbook.", { subject }),
-        cancel: format("{subject} canceled and moved to Logbook.", { subject }),
-        trash: format("{subject} moved to Trash.", { subject }),
-      };
-      if (restoring) {
-        const counts = new Map<string, number>();
-        for (const task of updated) {
-          const destination = task.status === "pending" ? taskPath(task) : t("Logbook");
-          counts.set(destination, (counts.get(destination) ?? 0) + 1);
-        }
-        showOutcome(counts.size === 1 ? format("{subject} restored to {name}.", { subject, name: counts.keys().next().value ?? "" })
-          : format("Restored {items}.", { items: Array.from(counts, ([name, count]) => format("{count} to {name}", { count, name })).join(", ") }));
-      } else {
-        showOutcome(messages[action]);
-      }
-      focusAfterRemoval(removed, trigger !== undefined, action === "complete");
-    } catch {
-      setLifecycleError(targets.length === 1
-        ? t("The task status couldn’t be changed. Try again.")
-        : t("The selected tasks couldn’t be updated. Try again."));
-      requestAnimationFrame(() => {
-        const target = trigger?.isConnected ? trigger : document.getElementById(`lifecycle-${ids[0]}`);
-        target?.focus();
-      });
-    } finally {
-      lifecycleNow.current = false;
-      setLifecycleBusy(false);
-    }
-  }
-
-  function confirmPurge(tasks: Task[], trigger: HTMLElement) {
-    const targets = tasks.flatMap(({ id, trashedAt }) => trashedAt ? [{ id, trashedAt }] : []);
-    if (lifecycleNow.current || targets.length === 0) return;
-    purgeTrigger.current = trigger;
-    setPurgeError("");
-    setPurgeTargets(targets);
-  }
-
-  function cancelPurge() {
-    if (lifecycleNow.current) return;
-    purgeDialog.current?.close();
-    setPurgeTargets(null);
-    requestAnimationFrame(() => purgeTrigger.current?.focus());
-  }
-
-  async function purgeConfirmed() {
-    if (!purgeTargets || lifecycleNow.current) return;
-    lifecycleNow.current = true;
-    setLifecycleBusy(true);
-    setPurgeError("");
-    setAnnouncement("");
-    try {
-      updateBusinessHistory(await invoke<BusinessHistory>("purge_trashed_tasks", { targets: purgeTargets }));
-      const removed = new Set(purgeTargets.map(({ id }) => id));
-      for (const id of removed) checklistHistory.current.delete(id);
-      setHistory((current) => current.filter(({ id }) => !removed.has(id)));
-      purgeDialog.current?.close();
-      setPurgeTargets(null);
-      showOutcome(purgeTargets.length === 1 ? t("Task permanently deleted.") : format("{count} tasks permanently deleted.", { count: purgeTargets.length }));
-      if (selection.ids.size) focusAfterRemoval(removed);
-      else requestAnimationFrame(() => document.getElementById("trash")?.focus());
-    } catch {
-      setPurgeError(t("Couldn’t confirm deletion. Try again or reopen Trash to refresh the list."));
-    } finally {
-      lifecycleNow.current = false;
-      setLifecycleBusy(false);
-    }
-  }
-
-  function editKeys(event: KeyboardEvent<HTMLElement>) {
-    if (event.defaultPrevented || guardComposition(event) || lifecycleNow.current) return;
-    if (event.key === "Escape" && editDraft && !editingNow.current && !checklistNow.current) {
-      event.preventDefault();
-      closeEditor(editDraft.id);
-    } else if (event.key === "Enter" && event.target instanceof Element &&
-        (event.target.id === "edit-title" ||
-          ((event.metaKey || event.ctrlKey) && !event.target.closest(".checklist, .inline-schedule")))) {
-      event.preventDefault();
-      void saveEdit();
-    }
   }
 
   function updateCaptureTitle(value: string) {
