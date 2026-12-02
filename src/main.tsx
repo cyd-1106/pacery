@@ -10,6 +10,7 @@ import QuickEntry from "./features/quick-entry/QuickEntry";
 const Root = isTauri() && getCurrentWindow().label === "quick-entry" ? QuickEntry : Workspace;
 
 document.documentElement.lang = language;
+if (Root === QuickEntry) document.documentElement.dataset.captureWindow = "";
 initializeAppearance();
 
 ReactDOM.createRoot(document.getElementById("root") as HTMLElement).render(

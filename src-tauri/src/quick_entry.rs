@@ -9,6 +9,7 @@ use objc2_app_kit::{
 use serde::Serialize;
 use tauri::{
     AppHandle, Emitter, Manager, WebviewUrl, WebviewWindow, WebviewWindowBuilder, WindowEvent,
+    utils::{WindowEffect, WindowEffectState, config::WindowEffectsConfig},
 };
 use tempfile::NamedTempFile;
 
@@ -135,8 +136,16 @@ pub(crate) fn setup(app: &AppHandle, directory: &Path) -> tauri::Result<()> {
 
     let window = WebviewWindowBuilder::new(app, WINDOW, WebviewUrl::App("index.html".into()))
         .title(crate::desktop::localized("Quick Entry", "快速录入"))
-        .inner_size(500.0, 318.0)
-        .min_inner_size(420.0, 300.0)
+        .inner_size(640.0, 132.0)
+        .decorations(false)
+        .resizable(false)
+        .transparent(true)
+        .effects(WindowEffectsConfig {
+            effects: vec![WindowEffect::Popover],
+            state: Some(WindowEffectState::Active),
+            radius: Some(18.0),
+            ..Default::default()
+        })
         .maximizable(false)
         .minimizable(false)
         .always_on_top(true)
@@ -147,13 +156,19 @@ pub(crate) fn setup(app: &AppHandle, directory: &Path) -> tauri::Result<()> {
     // The window was just created on the AppKit thread.
     unsafe { pacery_configure_entry_window(window.ns_window()?) };
     let target = window.clone();
-    window.on_window_event(move |event| {
-        if let WindowEvent::CloseRequested { api, .. } = event {
+    window.on_window_event(move |event| match event {
+        WindowEvent::CloseRequested { api, .. } => {
             api.prevent_close();
-            if let Err(error) = target.emit_to(WINDOW, "quick-entry-cancel", ()) {
+            if let Err(error) = target.emit_to(WINDOW, "quick-entry-cancel", true) {
                 eprintln!("Could not cancel Quick Entry: {error}");
             }
         }
+        WindowEvent::Focused(false) if target.is_visible().unwrap_or(false) => {
+            if let Err(error) = target.emit_to(WINDOW, "quick-entry-cancel", false) {
+                eprintln!("Could not dismiss Quick Entry: {error}");
+            }
+        }
+        _ => {}
     });
     Ok(())
 }
@@ -191,14 +206,15 @@ fn show(app: &AppHandle) -> tauri::Result<()> {
     Ok(())
 }
 
-fn finish(app: &AppHandle) -> tauri::Result<()> {
+fn finish(app: &AppHandle, restore_focus: bool) -> tauri::Result<()> {
     let Some(window) = app.get_webview_window(WINDOW) else {
         return Ok(());
     };
     let store = app.state::<State>();
     let mut session = store.session.lock().expect("Quick Entry session");
+    let restore_focus = restore_focus && window.is_focused()?;
     window.hide()?;
-    if let Some(Session { previous }) = session.take() {
+    if let Some(Session { previous }) = session.take().filter(|_| restore_focus) {
         let current = NSRunningApplication::currentApplication();
         match previous {
             Some(previous) if !previous.isEqual(Some(&current)) && !previous.isTerminated() => {
@@ -245,32 +261,16 @@ pub(crate) fn open_quick_entry(app: AppHandle) -> Result<(), String> {
 }
 
 #[tauri::command]
-pub(crate) fn open_quick_entry_shortcut_settings(window: WebviewWindow) -> Result<(), String> {
-    check_window(&window)?;
-    let error = "Couldn’t open the shortcut settings.";
-    let app = window.app_handle();
-    window.hide().map_err(|_| error)?;
-    let result = crate::desktop::show_workspace(app).and_then(|()| {
-        app.emit_to(
-            tauri::EventTarget::webview_window("main"),
-            "quick-entry-shortcut-settings",
-            (),
-        )
-    });
-    if result.is_err() {
-        let _ = show(app);
-    }
-    result.map_err(|_| error.into())
-}
-
-#[tauri::command]
-pub(crate) async fn finish_quick_entry(window: WebviewWindow) -> Result<(), String> {
+pub(crate) async fn finish_quick_entry(
+    window: WebviewWindow,
+    restore_focus: bool,
+) -> Result<(), String> {
     check_window(&window)?;
     let app = window.app_handle().clone();
     let handle = app.clone();
     let (send, receive) = std::sync::mpsc::sync_channel(1);
     app.run_on_main_thread(move || {
-        let _ = send.send(finish(&handle));
+        let _ = send.send(finish(&handle, restore_focus));
     })
     .map_err(|_| "Quick Entry couldn’t close.")?;
     tauri::async_runtime::spawn_blocking(move || receive.recv())

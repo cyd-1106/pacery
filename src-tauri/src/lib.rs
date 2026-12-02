@@ -66,7 +66,6 @@ pub fn run() {
             #[cfg(target_os = "macos")]
             quick_entry::open_quick_entry,
             #[cfg(target_os = "macos")]
-            quick_entry::open_quick_entry_shortcut_settings,
             #[cfg(target_os = "macos")]
             quick_entry::finish_quick_entry,
             #[cfg(target_os = "macos")]
@@ -74,7 +73,6 @@ pub fn run() {
             #[cfg(target_os = "macos")]
             quick_entry::change_quick_entry_shortcut,
             #[cfg(target_os = "macos")]
-            inbox::quick_entry_options,
             #[cfg(target_os = "macos")]
             inbox::quick_entry_updates,
             #[cfg(target_os = "macos")]

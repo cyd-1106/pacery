@@ -31,7 +31,7 @@ function workspaceContext(view, overrides = {}) {
     view, today, tomorrow, projectId: null, tagId: null, projects: [],
     activeView: view !== "logbook" && view !== "trash", hasProject: false, projectHeadings: [],
     tasks: [], history: [], projectHistory: [], historyFilter: "all", timeZone: "Asia/Shanghai",
-    orderForDay: null, groupToday: false, upcomingCaptureDay: tomorrow, matchesTags: () => true,
+    orderForDay: null, groupToday: false, upcomingSelectedDay: tomorrow, matchesTags: () => true,
     ...overrides,
   };
 }
@@ -81,7 +81,7 @@ test("Upcoming keeps both date nodes and orders unique tasks by first visible oc
       task("merged", { startDate: tomorrow, deadline: tomorrow }),
     ],
     projects: [project("paused", { paused: true })],
-    upcomingCaptureDay: "2028-03-02",
+    upcomingSelectedDay: "2028-03-02",
   });
 
   assert.deepEqual(result.upcomingDates, [tomorrow, nextDay, "2028-03-02"]);

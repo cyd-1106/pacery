@@ -56,6 +56,10 @@
 .sidebar button.nav-item:hover:not(:disabled) { background: var(--sidebar-active); }
 .sidebar button.nav-item:disabled { opacity: 0.55; color: inherit; }
 .sidebar .sidebar-action, .projects-navigation > button, .history-navigation { color: var(--sidebar-muted); }
+.shortcut-conflict { font-size: 13px; overflow-wrap: anywhere; }
+.shortcut-conflict p { margin-block: 0 6px; }
+.sidebar-conflict { padding-inline: 10px; color: var(--sidebar-ink); }
+.sidebar .sidebar-conflict button { padding-inline: 0; text-decoration: underline; }
 .history-navigation { border-block-start: 1px solid var(--sidebar-rule); padding-block-start: 10px; }
 .workspace[data-native-titlebar] { grid-template-rows: 30px minmax(0, 1fr) auto; }
 .workspace-titlebar {
@@ -213,9 +217,6 @@ h1 {
 .archive-dialog h2 { overflow-wrap: anywhere; }
 .project-history-row strong { overflow-wrap: anywhere; }
 .project-history-row .task-status { display: block; }
-.capture-heading { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-block-start: 10px; }
-.capture-heading label { margin: 0; }
-.capture-heading select { max-width: 100%; }
 .project-heading { margin-block-start: 24px; }
 .project-heading-header { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; }
 .project-heading-header h2 { margin: 0; font: 21px/1.25 Georgia, "Songti SC", serif; overflow-wrap: anywhere; }
@@ -273,35 +274,6 @@ h1 {
 .dialog-form { display: grid; gap: 10px; margin-block-start: 16px; }
 .dialog-form .error { margin: 0; }
 
-.capture label {
-  display: block;
-  margin-bottom: 8px;
-  color: var(--secondary);
-  font-size: 13px;
-  font-weight: 600;
-}
-
-.capture-controls { display: flex; flex-wrap: wrap; gap: 8px; }
-.capture-destination, .capture-destination-error {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 4px 8px;
-  margin-block: 4px;
-  color: var(--secondary);
-  font-size: 13px;
-  overflow-wrap: anywhere;
-}
-.capture-destination button, .capture-destination-error button, .capture-destination-picker :is(select, input) {
-  min-height: 28px;
-  padding: 3px 7px;
-}
-.capture-destination-picker { min-width: 0; margin: 6px 0; padding: 4px 0; border: 0; }
-.capture-destination-picker :is(select, input) { display: block; max-width: 100%; }
-.capture-destination-error p.error { margin: 0; }
-.capture .capture-controls button { font-size: 14px; font-weight: 600; }
-.capture .error { margin-block: 10px 0; }
-
 input,
 textarea,
 select,
@@ -322,7 +294,6 @@ select {
   color: var(--ink);
 }
 
-.capture input { flex: 1 1 190px; font-size: 15px; }
 input::placeholder { color: var(--secondary); opacity: 1; }
 
 button { background: var(--accent); color: var(--accent-ink); cursor: pointer; }
@@ -694,8 +665,6 @@ dialog p.error { color: var(--danger); }
 
 .date-view-actions, .day-order-controls { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
 .date-view-actions { justify-content: space-between; flex-wrap: wrap; }
-.capture + .date-view-actions, .capture + .jump-date { margin-block-start: 16px; }
-.capture + .date-view-actions { justify-content: end; }
 .day-order-controls [aria-disabled="true"] { opacity: 0.45; cursor: default; }
 .today-project { padding-inline-start: 12px; }
 .today-project-selection { flex: none; min-height: 0; margin: 0; accent-color: var(--accent); }
@@ -730,7 +699,7 @@ button.date-role:hover { text-decoration: underline; }
 .date-view-actions > label { display: inline-flex; align-items: center; gap: 8px; }
 .date-view-actions input[type="checkbox"] { min-height: 0; margin: 0; accent-color: var(--accent); }
 @media (max-width: 570px) {
-  .capture + .date-view-actions, .capture + .jump-date, .date-section { margin-block-start: 10px; }
+  .date-section { margin-block-start: 10px; }
 }
 .view-menu-trigger kbd {
   flex: none;

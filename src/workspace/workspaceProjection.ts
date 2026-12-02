@@ -41,7 +41,7 @@ type WorkspaceProjectionInput = ActiveView & {
   timeZone: string;
   orderForDay: string[] | null;
   groupToday: boolean;
-  upcomingCaptureDay: string;
+  upcomingSelectedDay: string;
   matchesTags: (kind: TagTarget["kind"], id: string) => boolean;
 };
 
@@ -76,7 +76,7 @@ export function matchesActiveView(task: Task, { view, today, tomorrow, tagId, pr
 export function projectWorkspace(context: WorkspaceProjectionInput) {
   const {
     view, today, projects, activeView, hasProject, projectHeadings, tasks, history, projectHistory,
-    historyFilter, timeZone, orderForDay, groupToday, upcomingCaptureDay, matchesTags,
+    historyFilter, timeZone, orderForDay, groupToday, upcomingSelectedDay, matchesTags,
   } = context;
   const historyDays = view === "logbook"
     ? historyByDay([...history, ...projectHistory].sort((a, b) => (b.endedAt ?? "").localeCompare(a.endedAt ?? "")), historyFilter, timeZone)
@@ -115,7 +115,7 @@ export function projectWorkspace(context: WorkspaceProjectionInput) {
       ...projects.filter((item) => matchesTags("project", item.id)).map((item): TodayRow => ({ key: `project:${item.id}`, kind: "project", item })),
       ...activeTasksInView.map((item): TodayRow => ({ key: `task:${item.id}`, kind: "task", item })),
     ];
-    upcomingGroups.set(upcomingCaptureDay, []);
+    upcomingGroups.set(upcomingSelectedDay, []);
     for (const row of rows) {
       const paused = row.kind === "project" ? row.item.paused : taskPaused(row.item, projects);
       for (const node of upcomingNodes(row.item, today, paused)) {

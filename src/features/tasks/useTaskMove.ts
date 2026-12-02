@@ -12,7 +12,7 @@ import type { SelectionContext, TaskProjection, TaskWrite } from "../../workspac
 import { taskDestination } from "./taskDestinations";
 
 export function useTaskMove({
-  lifecycleNow, editingTask, selectionContext, selection, visibleIds, activeViewContext, captureInput, canMoveTasks,
+  lifecycleNow, editingTask, selectionContext, selection, visibleIds, activeViewContext, fallbackControl, canMoveTasks,
   saveOpenEditor, setLifecycleBusy, setLifecycleError, setAnnouncement, applyProjectionReceipt, setSelection, showOutcome,
 }: {
   lifecycleNow: RefObject<boolean>;
@@ -21,7 +21,7 @@ export function useTaskMove({
   selection: Selection;
   visibleIds: string[];
   activeViewContext: Parameters<typeof matchesActiveView>[1];
-  captureInput: RefObject<HTMLInputElement | null>;
+  fallbackControl: RefObject<HTMLButtonElement | null>;
   canMoveTasks: () => boolean;
   saveOpenEditor: () => true | Promise<boolean>;
   setLifecycleBusy: (busy: boolean) => void;
@@ -74,7 +74,7 @@ export function useTaskMove({
         : placement ? t("Tasks are already in that position.") : t("Tasks are already at that destination."));
       requestAnimationFrame(() => {
         const control = next.active ? document.getElementById(`edit-${next.active}`) : null;
-        (control ?? captureInput.current)?.focus();
+        (control ?? fallbackControl.current)?.focus();
       });
     } finally {
       lifecycleNow.current = false;

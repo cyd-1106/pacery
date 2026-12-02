@@ -1,6 +1,6 @@
 import { format, localizeMessage, shortcut, t } from "../shared/i18n/locale";
 import { useEffect, useEffectEvent, useLayoutEffect, useRef, useState } from "react";
-import type { FormEvent, KeyboardEvent, MouseEvent, PointerEvent } from "react";
+import type { KeyboardEvent, MouseEvent, PointerEvent } from "react";
 import { invoke, isTauri } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { ActionDisclosure, closeActionDisclosure } from "../shared/ui/ActionDisclosure";
@@ -8,9 +8,7 @@ import { NameDialog } from "../features/organization/NameDialog";
 import type { Heading, Project } from "../features/organization/organization";
 import { ContainerArchiveDialog, ContainerArchiveList } from "../features/organization/ContainerArchive";
 import type { ContainerTarget, ContainerWorkspace } from "../features/organization/ContainerArchive";
-import { CaptureForm } from "../features/capture/CaptureForm";
-import { inboxCapture, standaloneCapture } from "../features/capture/captureTarget";
-import type { CaptureDraft, CaptureTarget } from "../features/capture/captureTarget";
+import { CaptureDialog } from "../features/capture/CaptureDialog";
 import { DataTools } from "../features/data-tools/DataTools";
 import { HeadingDeleteDialog } from "../features/organization/HeadingDeleteDialog";
 import { ProjectDialog } from "../features/organization/ProjectDialog";
@@ -22,7 +20,6 @@ import type { ProjectEndTarget } from "../features/organization/ProjectEndDialog
 import { destinationKey, moveChoices } from "../features/tasks/taskDestinations";
 import { PointerDropPreview, TaskDragPreview, todayOrderDestination, useTaskDrag } from "../features/tasks/taskDrag";
 import { TaskMoveDialog } from "../features/tasks/TaskMoveDialog";
-import type { Destination } from "../features/tasks/taskDestinations";
 import type { DragPreview, Placement } from "../features/tasks/taskDrag";
 import { emptySelection, selectRow, selectionAfterRemoval } from "../features/tasks/selection";
 import type { Selection } from "../features/tasks/selection";
@@ -139,7 +136,7 @@ export default function Workspace() {
   const [workspaceSettingsOpen, setWorkspaceSettingsOpen] = useState(false);
   const workspaceSettings = useRef<HTMLDialogElement>(null);
   const settingsButton = useRef<HTMLButtonElement>(null);
-  const [shortcutSettings, setShortcutSettings] = useState<"workspace" | "capture" | null>(null);
+  const [shortcutSettings, setShortcutSettings] = useState(false);
   const shortcutSettingsTrigger = useRef<HTMLButtonElement | null>(null);
   const [compactNavOpen, setCompactNavOpen] = useState(false);
   const compactNav = useRef<HTMLDivElement>(null);
@@ -173,7 +170,6 @@ export default function Workspace() {
   const [deletingHeading, setDeletingHeading] = useState<Heading | null>(null);
   const [headingWorking, setHeadingWorking] = useState(false);
   const [headingError, setHeadingError] = useState("");
-  const [captureHeadingId, setCaptureHeadingId] = useState<string | null>(null);
   const [endingProject, setEndingProject] = useState<ProjectEndTarget | null>(null);
   const [archivingContainer, setArchivingContainer] = useState<ContainerTarget | null>(null);
   const [restoringContainer, setRestoringContainer] = useState<string | null>(null);
@@ -181,10 +177,8 @@ export default function Workspace() {
   const [lifecycleBusy, setLifecycleBusy] = useState(false);
   const [lifecycleError, setLifecycleError] = useState("");
   const [title, setTitle] = useState("");
-  const [captureDraft, setCaptureDraft] = useState<CaptureDraft | null>(null);
-  const [captureRequested, setCaptureRequested] = useState(false);
-  const [changingCaptureTarget, setChangingCaptureTarget] = useState(false);
-  const captureFocusRequested = useRef(false);
+  const [captureDraft, setCaptureDraft] = useState<{ id: string; projectId: string | null; label: string } | null>(null);
+  const captureTrigger = useRef<HTMLElement | null>(null);
   const [saving, setSaving] = useState(false);
   const [saveError, setSaveError] = useState<"write" | "destination" | null>(null);
   const [outcome, setOutcome] = useState<Outcome>({ message: "", visible: false });
@@ -196,7 +190,7 @@ export default function Workspace() {
   }
   const [readingTask, setReadingTask] = useState<{ task: Task; section?: TaskContentSection } | null>(null);
   const readingTrigger = useRef<HTMLElement | null>(null);
-  const input = useRef<HTMLInputElement>(null);
+  const newTaskButton = useRef<HTMLButtonElement>(null);
   const navigationFocus = useRef<string | null>(null);
   const pauseProjectDialog = useRef<HTMLDialogElement>(null);
   const projectEditorTrigger = useRef<HTMLElement>(null);
@@ -226,7 +220,7 @@ export default function Workspace() {
     inlineSchedule: Boolean(scheduleEditor?.inline), clearInlineSchedule: () => setScheduleEditor(null),
     clearProjectSelection: () => setSelectedTodayProject(null),
     isComposing: () => composing.current || performance.now() - compositionEndAt.current < 35,
-    guardComposition, rowControl, fallbackFocus: () => input.current ?? document.getElementById(view),
+    guardComposition, rowControl, fallbackFocus: () => document.getElementById(view) ?? newTaskButton.current,
     setAnnouncement, updateBusinessHistory,
   });
 
@@ -234,14 +228,13 @@ export default function Workspace() {
   const activeView = archiveView === null && !isContainerArchive;
   const shortcutView = view === "tomorrow" || view === "deadlines" || view === "all-projects";
   const tomorrow = dayOffset(today, 1);
-  const upcomingCaptureDay = upcomingDay && upcomingDay > today ? upcomingDay : tomorrow;
+  const upcomingSelectedDay = upcomingDay && upcomingDay > today ? upcomingDay : tomorrow;
   const tagId = view.startsWith("tag:") ? view.slice(4) : null;
   const displayedTag = tagCatalog.tags.find((tag) => tag.id === tagId);
   const projectId = view.startsWith("project:") ? view.slice(8) : null;
   const project = projects.find(({ id }) => id === projectId);
   const activeViewContext = { view, today, tomorrow, tagId, projectId, projects };
   const projectHeadings = headings.filter((heading) => heading.projectId === projectId);
-  const headingId = projectHeadings.some((heading) => heading.id === captureHeadingId) ? captureHeadingId : null;
   const projectSiblings = projects;
   const projectIndex = projectSiblings.findIndex(({ id }) => id === projectId);
   const pageTitle = (tagId ? displayedTag?.name ?? t("Tag results") : undefined) ?? project?.title ?? (isBuiltIn(view) ? viewTitle[view] : t("Project"));
@@ -257,25 +250,10 @@ export default function Workspace() {
   const inboxCount = tasks.filter((task) => !task.standalone && task.projectId === null).length;
   const moveOptions = moveChoices(projects, headings);
   const moveOptionByKey = new Map(moveOptions.map((option) => [destinationKey(option.destination), option]));
-  const projectDestination: Destination | null = projectId ? { kind: "project", id: projectId, headingId } : null;
-  const localCaptureTarget: CaptureTarget = projectDestination
-    ? { destination: projectDestination, day: null, label: pageTitle }
-    : view === "today" ? standaloneCapture(today)
-        : view === "upcoming" ? standaloneCapture(upcomingCaptureDay)
-          : view === "anytime" ? standaloneCapture(null) : inboxCapture;
-  const captureTarget = captureDraft?.target ?? localCaptureTarget;
-  const captureKey = destinationKey(captureTarget.destination);
-  const captureOption = moveOptionByKey.get(captureKey);
-  const captureTargetMissing = saveError === "destination" ||
-    (captureTarget.destination.kind === "project" && projectStatus === "ready" && headingStatus === "ready") && !captureOption;
-  const captureLabel = captureOption?.label ?? captureTarget.label;
-  const captureDayLabel = captureTarget.day
-    ? `${captureTarget.day === today ? `${t("Today")} · ` : ""}${captureLabel} · ${formatDay(captureTarget.day, "full")}`
-    : captureLabel;
-  const captureHeading = captureTarget.destination.kind === "project" && captureTarget.destination.id === projectId
-    ? captureTarget.destination.headingId : undefined;
-  const captureVisible = status === "ready" &&
-    ((activeView && !tagId && view !== "someday" && view !== "today" && !shortcutView) || captureRequested || !!captureDraft);
+  const captureReady = status === "ready" && (!projectId || !!project);
+  const captureTargetMissing = saveError === "destination" || Boolean(
+    captureDraft?.projectId && projectStatus === "ready" && !projects.some(({ id }) => id === captureDraft.projectId),
+  );
   const taskDrag = useTaskDrag<Task>((sources, key, placement) => {
     if (key === todayOrderDestination && placement) {
       void reorderDayByDrop(sources, placement);
@@ -327,23 +305,6 @@ export default function Workspace() {
     restoreArchiveView();
   }, []);
 
-  useEffect(() => {
-    if (!quickEntryAvailable) return;
-    let active = true;
-    const listening = listen("quick-entry-shortcut-settings", () => {
-      if (active) {
-        shortcutSettingsTrigger.current = null;
-        setShortcutSettings("capture");
-      }
-    }, { target: { kind: "WebviewWindow", label: "main" } }).catch((error) => {
-      console.error(t("Couldn’t open the shortcut settings."), error);
-    });
-    return () => {
-      active = false;
-      void listening.then((unlisten) => unlisten?.());
-    };
-  }, []);
-
   useLayoutEffect(() => {
     if (workspaceSettingsOpen && !workspaceSettings.current?.open) workspaceSettings.current?.showModal();
   }, [workspaceSettingsOpen]);
@@ -356,19 +317,15 @@ export default function Workspace() {
 
   function openShortcutSettings(trigger: HTMLButtonElement) {
     shortcutSettingsTrigger.current = trigger;
-    setShortcutSettings("workspace");
+    setShortcutSettings(true);
   }
 
   function closeShortcutSettings(status?: ShortcutStatus) {
     if (status) setQuickEntryShortcut(status);
-    const resumeCapture = shortcutSettings === "capture";
-    setShortcutSettings(null);
+    setShortcutSettings(false);
     requestAnimationFrame(() => {
       const trigger = shortcutSettingsTrigger.current;
       (trigger?.isConnected ? trigger : document.getElementById("workspace-settings-title"))?.focus();
-      if (resumeCapture) {
-        void invoke("open_quick_entry").catch(() => setLifecycleError(t("Quick Entry couldn’t open. Try again.")));
-      }
     });
   }
 
@@ -391,7 +348,7 @@ export default function Workspace() {
   const onWorkspaceMenu = useEffectEvent((action: WorkspaceMenuAction) => {
     if (composing.current || document.querySelector("dialog[open]")) return;
     const control = document.activeElement instanceof HTMLElement ? document.activeElement : null;
-    if (action === "workspace-new") focusCaptureInput();
+    if (action === "workspace-new") openCapture();
     if (action === "workspace-find" || action === "workspace-go") openViewMenu(control, action === "workspace-go");
     if (action === "workspace-help") {
       keyboardHelpTrigger.current = control;
@@ -445,7 +402,7 @@ export default function Workspace() {
       const pending = navigationFocus.current;
       navigationFocus.current = null;
       const control = pending ? document.getElementById(pending) : null;
-      (control ?? input.current ?? document.getElementById(view))?.focus();
+      (control ?? document.getElementById(view) ?? newTaskButton.current)?.focus();
     }
   }, [status, activeView, view]);
 
@@ -453,19 +410,20 @@ export default function Workspace() {
     if (selectionMenuOpen && !selectionMenu.current?.open) selectionMenu.current?.showModal();
   }, [selectionMenuOpen]);
 
-  useLayoutEffect(() => {
-    if (captureVisible && captureFocusRequested.current) {
-      captureFocusRequested.current = false;
-      input.current?.focus();
-    }
-  }, [captureVisible]);
+  function openCapture(trigger = document.activeElement) {
+    if (!captureReady || document.querySelector("dialog[open]")) return;
+    captureTrigger.current = trigger instanceof HTMLElement ? trigger : null;
+    setCaptureDraft({ id: crypto.randomUUID(), projectId, label: project?.title ?? t("Inbox") });
+  }
 
-  function focusCaptureInput() {
-    if (input.current) input.current.focus();
-    else {
-      captureFocusRequested.current = true;
-      setCaptureRequested(true);
-    }
+  function closeCapture() {
+    setCaptureDraft(null);
+    setTitle("");
+    setSaveError(null);
+    requestAnimationFrame(() => {
+      const trigger = captureTrigger.current;
+      (trigger?.isConnected && trigger !== document.body ? trigger : newTaskButton.current)?.focus();
+    });
   }
 
   const onCaptureShortcut = useEffectEvent((event: globalThis.KeyboardEvent) => {
@@ -473,7 +431,7 @@ export default function Workspace() {
         && event.key.toLowerCase() === "n" && !event.isComposing && !composing.current
         && !document.querySelector("dialog[open]")) {
       event.preventDefault();
-      if (!event.repeat) focusCaptureInput();
+      if (!event.repeat) openCapture();
       return;
     }
   });
@@ -513,9 +471,6 @@ export default function Workspace() {
     setLifecycleError("");
     setProjectError("");
     setHeadingError("");
-    setCaptureHeadingId(null);
-    setCaptureRequested(false);
-    setChangingCaptureTarget(false);
     setRevealedTask(null);
     setSelection(emptySelection);
     setSelectedTodayProject(null);
@@ -582,8 +537,7 @@ export default function Workspace() {
     updateBusinessHistory(history);
     if (creating) {
       setHeadingEditor(null);
-      setCaptureHeadingId(id);
-      requestAnimationFrame(() => input.current?.focus());
+      requestAnimationFrame(() => focusSection(`heading-${id}`));
     } else closeHeadingDialog();
   }
 
@@ -743,7 +697,7 @@ export default function Workspace() {
   const workspaceProjection = {
     ...activeViewContext,
     activeView, hasProject: Boolean(project), projectHeadings, tasks, history, projectHistory,
-    historyFilter, timeZone, orderForDay, groupToday, upcomingCaptureDay, matchesTags,
+    historyFilter, timeZone, orderForDay, groupToday, upcomingSelectedDay, matchesTags,
   };
   const {
     historyDays, projectGroups, dayRows, dayGroups, todayGroupByTask,
@@ -769,7 +723,7 @@ export default function Workspace() {
 
   const { movingTasks, openTaskMove, closeTaskMove, moveTasks } = useTaskMove({
     lifecycleNow, editingTask: Boolean(editDraft), selectionContext, selection, visibleIds, activeViewContext,
-    captureInput: input, canMoveTasks, saveOpenEditor,
+    fallbackControl: newTaskButton, canMoveTasks, saveOpenEditor,
     setLifecycleBusy, setLifecycleError, setAnnouncement, applyProjectionReceipt, setSelection, showOutcome,
   });
   const selectedTasks = visibleTasks.filter(({ id }) => selection.ids.has(id));
@@ -862,7 +816,6 @@ export default function Workspace() {
 
   function headingDeleted(projection: TaskProjection, historyState: BusinessHistory) {
     applyProjectionReceipt({ value: projection, history: historyState });
-    if (captureHeadingId === deletingHeading?.id) setCaptureHeadingId(null);
     setDeletingHeading(null);
     setAnnouncement(t("Heading deleted. Its tasks are now ungrouped."));
     requestAnimationFrame(() => document.getElementById("project-ungrouped-title")?.focus());
@@ -908,7 +861,6 @@ export default function Workspace() {
     setRevealedTask(null);
     checklistHistory.current.clear();
     setSelection(emptySelection);
-    setCaptureHeadingId(null);
     setView("inbox");
     setLifecycleError("");
     setSaveError(null);
@@ -1077,7 +1029,7 @@ export default function Workspace() {
     const next = selectionAfterRemoval(useSelection ? selection : emptySelection, visibleIds, removed);
     setSelection(useSelection ? next : emptySelection);
     requestAnimationFrame(() => {
-      const fallback = (!completing && (activeView ? input.current : document.getElementById("history-filter"))) || document.getElementById(view);
+      const fallback = (!completing && (activeView ? newTaskButton.current : document.getElementById("history-filter"))) || document.getElementById(view);
       const target = next.active && (useSelection || alwaysFocusRow ? rowControl(next.active) : document.getElementById(`lifecycle-${next.active}`));
       (target || fallback)?.focus({ preventScroll: completing && !target });
     });
@@ -1203,31 +1155,10 @@ export default function Workspace() {
     };
   }
 
-  function updateCaptureTitle(value: string) {
-    setTitle(value);
-    if (value.trim()) {
-      if (!captureDraft) setCaptureDraft({ id: crypto.randomUUID(), target: { ...localCaptureTarget, label: captureLabel } });
-      if (saveError === "write") setSaveError(null);
-    } else {
-      setCaptureDraft(null);
-      setChangingCaptureTarget(false);
-      setSaveError(null);
-    }
-  }
-
-  function retargetCapture(target: CaptureTarget) {
-    setCaptureDraft((current) => current && { ...current, target });
-    setSaveError(null);
-  }
-
-  async function addTask(event: FormEvent<HTMLFormElement>) {
-    event.preventDefault();
+  async function addTask() {
     const trimmed = title.trim();
     if (!trimmed || !captureDraft || captureTargetMissing || savingNow.current || lifecycleNow.current
-        || projectWritePending.current || containerRestorePending.current
-        || composing.current || performance.now() - compositionEndAt.current < 35) return;
-    const { destination, day } = captureDraft.target;
-    const savedDestination = captureDayLabel;
+        || projectWritePending.current || containerRestorePending.current) return;
     savingNow.current = true;
     setSaving(true);
     setSaveError(null);
@@ -1237,9 +1168,7 @@ export default function Workspace() {
       const { value: task, history, projects } = await invoke<TaskWriteWithProjects<Task>>("capture_task", {
         requestId: captureDraft.id,
         title: trimmed,
-        projectId: destination.kind === "project" ? destination.id : null,
-        headingId: destination.kind === "project" ? destination.headingId : null,
-        plan: destination.kind === "standalone" ? { startDate: day } : null,
+        projectId: captureDraft.projectId,
         selection: selectionContext,
       });
       updateBusinessHistory(history);
@@ -1249,19 +1178,15 @@ export default function Workspace() {
         if (current.some(({ id }) => id === task.id)) return current.map((row) => row.id === task.id ? task : row);
         return [task, ...current];
       });
-      setTitle("");
-      setCaptureDraft(null);
-      setChangingCaptureTarget(false);
-      const matchesTarget = destinationKey(taskDestination(task)) === destinationKey(destination) && task.startDate === day;
+      closeCapture();
       showOutcome(task.status === "pending" && !task.trashedAt
-        ? format("Task added to {name}.", { name: matchesTarget ? savedDestination : activeDestination(task) })
+        ? format("Task added to {name}.", { name: activeDestination(task) })
         : t("Task already saved."));
     } catch (reason) {
       setSaveError(reason === "This capture destination is unavailable." ? "destination" : "write");
     } finally {
       savingNow.current = false;
       setSaving(false);
-      input.current?.focus();
     }
   }
 
@@ -1397,15 +1322,11 @@ export default function Workspace() {
     </div>;
   }
 
-  function goToUpcomingDay(day: string, focusCapture: boolean) {
+  function goToUpcomingDay(day: string) {
     if (day <= today) return;
     setUpcomingDay(day);
     setJumpDate(day);
-    if (focusCapture) retargetCapture(standaloneCapture(day));
-    requestAnimationFrame(() => {
-      const target = focusCapture ? input.current : document.getElementById(`upcoming-${day}`);
-      target?.focus();
-    });
+    requestAnimationFrame(() => document.getElementById(`upcoming-${day}`)?.focus());
   }
 
   function renderActiveTask(task: Task, controls?: React.ReactNode, node?: UpcomingNode) {
@@ -1495,7 +1416,7 @@ export default function Workspace() {
 
 
   return (
-    <div className="workspace" data-native-titlebar={quickEntryAvailable || undefined} data-task-dragging={taskDrag.dragging || dateDrag.dragging || undefined} onKeyDown={workspaceKeys}
+    <div className="workspace" data-capture-open={!!captureDraft || undefined} data-native-titlebar={quickEntryAvailable || undefined} data-task-dragging={taskDrag.dragging || dateDrag.dragging || undefined} onKeyDown={workspaceKeys}
       onClickCapture={(event) => {
         if (taskDrag.suppressClick.current || dateDrag.suppressClick.current) {
           event.preventDefault();
@@ -1645,21 +1566,6 @@ export default function Workspace() {
             onMove={(option) => moveTasks(movingTasks, option)} />}
           {archivingContainer && <ContainerArchiveDialog target={archivingContainer}
             onClose={closeContainerArchive} onArchived={containerArchived} />}
-          {captureVisible && <CaptureForm input={input} title={title} saving={saving} saveError={saveError}
-            hasDraft={Boolean(captureDraft)} changingCaptureTarget={changingCaptureTarget} captureDayLabel={captureDayLabel}
-            captureKey={captureKey} captureHeading={captureHeading} captureTarget={captureTarget} captureTargetMissing={captureTargetMissing}
-            moveOptions={moveOptions} projectHeadings={projectHeadings} projectId={projectId} retargetCapture={retargetCapture}
-            onTitleKeyDown={(event) => {
-              if (guardComposition(event)) return;
-              if (event.key === "Escape" && view === "today" && !title.trim() && !savingNow.current) {
-                event.preventDefault();
-                setCaptureRequested(false);
-                document.getElementById("workspace-new-task")?.focus();
-              }
-            }}
-            onCompositionStart={() => { composing.current = true; }} onCompositionEnd={compositionEnded}
-            onTitleChange={updateCaptureTitle} onToggleTarget={() => setChangingCaptureTarget((open) => !open)}
-            onHeadingChange={setCaptureHeadingId} onSubmit={addTask} />}
           {isContainerArchive && <>
             {containerArchiveStatus === "loading" && <p role="status">{t("Opening Archive…")}</p>}
             {containerArchiveStatus === "error" && <div role="alert">
@@ -1777,9 +1683,9 @@ export default function Workspace() {
                   onSelectProject={(id) => { setSelection(emptySelection); setSelectedTodayProject(id); }}
                   navigate={navigate} renderTask={renderActiveTask} projectLink={projectLink} />
               ) : view === "upcoming" ? (
-                <UpcomingPage jumpDate={jumpDate} upcomingCaptureDay={upcomingCaptureDay} tomorrow={tomorrow}
+                <UpcomingPage jumpDate={jumpDate} upcomingSelectedDay={upcomingSelectedDay} tomorrow={tomorrow}
                   projectStatus={projectStatus} upcomingDates={upcomingDates} upcomingGroups={upcomingGroups}
-                  saving={saving} setJumpDate={setJumpDate} goToUpcomingDay={goToUpcomingDay}
+                  setJumpDate={setJumpDate} goToUpcomingDay={goToUpcomingDay}
                   renderTask={renderActiveTask} upcomingActions={upcomingActions} projectLink={projectLink} />
               ) : view === "anytime" || view === "someday" ? (
                 <>
@@ -1858,14 +1764,20 @@ export default function Workspace() {
       </div>
       </div>
       <div className="workspace-tools" role="group" aria-label={t("Workspace tools")}>
-        <button id="workspace-new-task" className="toolbar-new-task" type="button" aria-keyshortcuts={shortcut("N")}
-          onClick={focusCaptureInput}><span aria-hidden="true">+</span>{t("New task")}</button>
+        <button id="workspace-new-task" className="toolbar-new-task" type="button" ref={newTaskButton} aria-keyshortcuts={shortcut("N")}
+          aria-haspopup="dialog" disabled={!captureReady} onClick={(event) => openCapture(event.currentTarget)}><span aria-hidden="true">+</span>{t("New task")}</button>
         <button id="workspace-new-project" className="secondary" type="button" aria-haspopup="dialog"
           disabled={projectStatus !== "ready" || projectWorking || taskWriteBusy || restoringContainer !== null}
           onClick={(event) => void openProjectEditor(null, event.currentTarget)}>{t("New Project…")}</button>
         <button id="workspace-settings-title" ref={settingsButton} className="secondary workspace-settings-button" type="button"
           aria-haspopup="dialog" onClick={() => setWorkspaceSettingsOpen(true)}>{t("Workspace settings")}</button>
       </div>
+      {captureDraft && <CaptureDialog title={title} busy={saving} blocked={captureTargetMissing}
+        destination={captureDraft.label}
+        error={captureTargetMissing ? t("This capture destination is unavailable.")
+          : saveError === "write" ? t("Task couldn’t be saved. Your draft is still here.") : undefined}
+        onTitleChange={(value) => { setTitle(value); if (saveError === "write") setSaveError(null); }}
+        onSave={() => void addTask()} onCancel={closeCapture} />}
       <dialog className="workspace-settings" ref={workspaceSettings} aria-labelledby="workspace-settings-heading"
         onCancel={(event) => {
           if (event.target !== event.currentTarget) return;

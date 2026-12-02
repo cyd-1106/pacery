@@ -1,4 +1,4 @@
 @import "../shared/styles/theme.css";
 @import "./workspace.css";
-@import "../features/quick-entry/quick-entry.css";
+@import "../features/capture/capture.css";
 @import "../shared/styles/reduced-motion.css";
