@@ -235,6 +235,7 @@ body { margin: 0; }
 }
 
 .page-title { min-width: 0; }
+.view-scope { margin: 7px 0 0; color: var(--secondary); font-size: 13px; }
 .page-title .view-date { display: block; margin-block-start: 6px; font-size: 14px; }
 .page :is(h1, h2)[tabindex="-1"]:focus { outline: none; }
 
@@ -495,7 +496,22 @@ button:disabled {
   border-radius: 4px;
 }
 
-.complete-task:hover { color: var(--accent); }
+[data-completing] .complete-task { position: relative; color: var(--surface); }
+[data-completing] .complete-task::after { background: var(--focus); border-color: var(--focus); }
+[data-completing] .complete-task::before {
+  position: absolute;
+  z-index: 1;
+  width: 5px;
+  height: 9px;
+  margin-block-start: -2px;
+  border: solid currentColor;
+  border-width: 0 2px 2px 0;
+  transform: rotate(45deg);
+  content: "";
+}
+[data-completing] .task-title { color: var(--secondary); text-decoration: line-through; }
+
+.complete-task:not(:disabled):hover { color: var(--accent); }
 
 .task-title {
   display: block;
@@ -514,16 +530,42 @@ button:disabled {
 .task-list > li:focus-within .task-title:focus-visible { outline-offset: -2px; }
 
 .task-editor {
-  padding: 16px;
+  padding: clamp(12px, 2.3vw, 20px);
+  margin-block: 7px;
+  border: 1px solid var(--panel-border);
+  border-radius: 12px;
   background: var(--surface);
+  box-shadow: var(--panel-shadow);
 }
 
-.task-fields { display: grid; gap: 8px; }
-.task-editor label { color: var(--secondary); font-size: 14px; }
-.task-editor textarea { min-height: 84px; resize: vertical; }
+.task-fields { display: grid; gap: 6px; }
+.task-editor label, .task-editor-note { color: var(--secondary); font-size: 13px; }
+.task-fields > input, .task-fields > textarea, .inline-schedule input { background: var(--paper); }
+.task-fields > #edit-title { font-size: 17px; font-weight: 600; margin-block-end: 7px; }
+.task-fields > textarea { min-height: 72px; resize: vertical; line-height: 1.5; }
 .edit-actions { display: flex; flex-wrap: wrap; gap: 8px; margin-block-start: 4px; }
-.task-editor-details { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; margin-top: 12px; }
-.task-editor-note { display: block; color: var(--secondary); margin-top: 6px; }
+.task-editor-details { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; margin-block: 12px 6px; }
+.task-editor-details .secondary {
+  min-height: 31px;
+  padding: 4px 8px;
+  border-color: var(--rule);
+  font-size: 13px;
+}
+.task-editor-details .secondary[aria-expanded="true"] { background: var(--selection); }
+.task-editor-note { display: block; margin-block-start: 7px; }
+.inline-schedule {
+  margin-block-start: 8px;
+  padding: 12px;
+  border: 1px solid var(--rule);
+  border-radius: 8px;
+  background: var(--paper);
+}
+.inline-schedule h3 { margin: 0; font-size: 14px; }
+.inline-schedule form { margin-block-start: 8px; }
+.inline-schedule input { width: fit-content; max-width: 100%; }
+.inline-schedule p { margin-block: 4px; }
+.inline-schedule button { min-height: 31px; padding: 4px 8px; font-size: 13px; }
+.inline-schedule form > .edit-actions:last-child { justify-content: end; }
 .task-summary { min-height: 29px; padding: 3px 6px; color: var(--secondary); font-size: var(--task-meta-size); overflow-wrap: anywhere; }
 .task-read-dialog { max-height: min(80dvh, 600px); overflow: auto; overflow-wrap: anywhere; }
 .task-read-dialog h3 { margin-block-end: 5px; font-size: 16px; }
@@ -531,7 +573,13 @@ button:disabled {
 .task-read-dialog .note-link { display: block; max-width: 100%; }
 .task-read-dialog ul { padding-inline-start: 19px; }
 .task-read-dialog li { padding-block: 3px; }
-.task-editor-actions { margin-block-start: 16px; }
+.task-editor-actions {
+  align-items: center;
+  margin-block-start: 12px;
+  padding-block-start: 10px;
+  border-block-start: 1px solid var(--rule);
+}
+.task-editor-actions > button { min-height: 34px; padding: 5px 10px; font-size: 13px; }
 .secondary { background: transparent; border-color: transparent; color: var(--ink); }
 .secondary:disabled { background: transparent; border-color: transparent; color: var(--secondary); }
 .secondary:not(:disabled, [aria-disabled="true"]):hover,

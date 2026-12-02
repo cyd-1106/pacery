@@ -63,7 +63,7 @@ function standaloneCapture(day: string | null): CaptureTarget {
   return { destination: { kind: "standalone" }, day, label: t("Standalone tasks") };
 }
 type UpcomingRow = TodayRow & UpcomingNode;
-type ScheduleOptions = { initialStart?: string; moveStart?: boolean; switchField?: boolean };
+type ScheduleOptions = { initialStart?: string; moveStart?: boolean; switchField?: boolean; inline?: boolean };
 type UpcomingDragSource = { id: string; row: UpcomingRow; field: DateField; trigger: HTMLElement };
 type LoadStatus = "loading" | "ready" | "error";
 type ArchiveView = "logbook" | "trash";
@@ -738,6 +738,7 @@ function App() {
   }
 
   function closeEditor(id: string) {
+    if (scheduleEditor?.inline) setScheduleEditor(null);
     editorReturnFocus.current = id;
     setEditDraft(null);
     setEditError("");
@@ -770,6 +771,7 @@ function App() {
         setTasks((current) => current.map((task) => updated.id === task.id ? updated : task));
         setAnnouncement(t("Task updated."));
       }
+      if (scheduleEditor?.inline && next?.id !== editDraft.id) setScheduleEditor(null);
       if (next) setEditDraft(next);
       else if (restoreFocus) closeEditor(editDraft.id);
       else setEditDraft(null);
@@ -1037,6 +1039,28 @@ function App() {
     if (taskWriteBusy || projectWorking || headingWorking || restoringContainer) return;
     scheduleTrigger.current = trigger;
     setScheduleEditor({ target: { kind, id: record.id, title: record.title, dates: readSchedule(record) }, field, ...options });
+  }
+
+  async function saveInlineSchedule(task: Task, expected: Schedule, dates: Schedule): Promise<ScheduleResult | { status: "blocked" }> {
+    if (lifecycleNow.current || editingNow.current || checklistNow.current || savingNow.current) {
+      throw new Error("A task write is in progress");
+    }
+    const leavesView = !matchesActiveView({ ...task, ...dates });
+    lifecycleNow.current = true;
+    setLifecycleBusy(true);
+    try {
+      // Finish the text edit before removing its row from the current view.
+      if (leavesView && editDraft && !await saveEdit(editDraft, false)) return { status: "blocked" };
+      const result = await saveSchedule({ kind: "task", id: task.id, title: task.title, dates: readSchedule(task) }, expected, dates);
+      if (result.status === "saved" && leavesView) {
+        setEditDraft(null);
+        setSelection((current) => selectionAfterRemoval(current, visibleIds, new Set([task.id])));
+      }
+      return result;
+    } finally {
+      lifecycleNow.current = false;
+      setLifecycleBusy(false);
+    }
   }
 
   function closeSchedule() {
@@ -1808,14 +1832,14 @@ function App() {
     else if (activeView) setFindFocus({ view, id: `edit-${id}` });
   }
 
-  function focusAfterRemoval(removed: ReadonlySet<string>, alwaysFocusRow = false) {
-    const useSelection = alwaysFocusRow || selection.ids.size > 0;
+  function focusAfterRemoval(removed: ReadonlySet<string>, alwaysFocusRow = false, completing = false) {
+    const useSelection = selection.ids.size > 0 || (alwaysFocusRow && !completing);
     const next = selectionAfterRemoval(useSelection ? selection : emptySelection, visibleIds, removed);
     setSelection(useSelection ? next : emptySelection);
     requestAnimationFrame(() => {
-      const fallback = (activeView ? input.current : document.getElementById("history-filter")) ?? document.getElementById(view);
-      const target = next.active && (useSelection ? rowControl(next.active) : document.getElementById(`lifecycle-${next.active}`));
-      (target || fallback)?.focus();
+      const fallback = (!completing && (activeView ? input.current : document.getElementById("history-filter"))) || document.getElementById(view);
+      const target = next.active && (useSelection || alwaysFocusRow ? rowControl(next.active) : document.getElementById(`lifecycle-${next.active}`));
+      (target || fallback)?.focus({ preventScroll: completing && !target });
     });
   }
 
@@ -1902,6 +1926,21 @@ function App() {
     openSelectionMenu(trigger, task);
   }
 
+  async function deselectOnBackground(event: MouseEvent<HTMLElement>) {
+    if ((!selection.ids.size && !selection.active && !selectedTodayProject && !editDraft) || taskWriteBusy
+        || event.defaultPrevented || !(event.target instanceof Element)
+        || event.target.closest("button, a, input, textarea, select, label, summary, dialog, [contenteditable], .task-list > li")
+        || window.getSelection()?.isCollapsed === false) return;
+    if (scheduleEditor?.inline) {
+      closeSchedule();
+      return;
+    }
+    if (editDraft && !await saveEdit(undefined, false)) return;
+    setSelection(emptySelection);
+    setSelectedTodayProject(null);
+    document.getElementById(view)?.focus({ preventScroll: true });
+  }
+
   async function selectTask(event: MouseEvent<HTMLButtonElement>, task: Task) {
     if (lifecycleNow.current || checklistNow.current || editingNow.current) return;
     const { shiftKey, metaKey, ctrlKey } = event;
@@ -1984,6 +2023,25 @@ function App() {
     };
   }
 
+  async function animateCompletedRows(ids: ReadonlySet<string>) {
+    const viewport = page.current;
+    if (!viewport || document.hidden || matchMedia("(prefers-reduced-motion: reduce)").matches) return;
+    const { top, bottom } = viewport.getBoundingClientRect();
+    const animations: Animation[] = [];
+    for (const row of viewport.querySelectorAll<HTMLElement>("[data-move-row]")) {
+      if (!ids.has(row.dataset.moveRow ?? "")) continue;
+      const bounds = row.getBoundingClientRect();
+      if (bounds.bottom <= top || bounds.top >= bottom) continue;
+      row.dataset.completing = "true";
+      animations.push(row.animate([
+        { opacity: 1, offset: 0 },
+        { opacity: 1, offset: 0.38 },
+        { opacity: 0, translate: "0 -4px" },
+      ], { duration: 230, easing: "ease-in", fill: "forwards" }));
+    }
+    await Promise.allSettled(animations.map(({ finished }) => finished));
+  }
+
   async function changeLifecycle(
     targets: Task[],
     action: TaskAction,
@@ -1994,16 +2052,17 @@ function App() {
     lifecycleNow.current = true;
     setLifecycleBusy(true);
     setLifecycleError("");
-    setAnnouncement("");
+    if (action !== "complete") setAnnouncement("");
     const ids = targets.map(({ id }) => id);
     try {
       if (editDraft && !await saveEdit(undefined, false)) return;
       const { value: updated, history, projects } = await invoke<TaskWriteWithProjects<Task[]>>("change_tasks", {
         ids, action, selection: selectionContext,
       });
+      const removed = new Set(updated.map(({ id }) => id));
+      if (action === "complete") await animateCompletedRows(removed);
       updateBusinessHistory(history);
       applyProjects(projects);
-      const removed = new Set(updated.map(({ id }) => id));
       const clearTasks = (current: Task[]) => current.filter(({ id }) => !removed.has(id));
       if (activeView) setTasks(clearTasks);
       else setHistory(clearTasks);
@@ -2029,7 +2088,7 @@ function App() {
       } else {
         showOutcome(messages[action]);
       }
-      focusAfterRemoval(removed, trigger !== undefined);
+      focusAfterRemoval(removed, trigger !== undefined, action === "complete");
     } catch {
       setLifecycleError(targets.length === 1
         ? t("The task status couldn’t be changed. Try again.")
@@ -2084,12 +2143,12 @@ function App() {
   }
 
   function editKeys(event: KeyboardEvent<HTMLElement>) {
-    if (event.defaultPrevented || guardComposition(event)) return;
+    if (event.defaultPrevented || guardComposition(event) || lifecycleNow.current) return;
     if (event.key === "Escape" && editDraft && !editingNow.current && !checklistNow.current) {
       event.preventDefault();
       closeEditor(editDraft.id);
     } else if (event.key === "Enter" && (event.metaKey || event.ctrlKey) &&
-        !(event.target instanceof Element && event.target.closest(".checklist"))) {
+        !(event.target instanceof Element && event.target.closest(".checklist, .inline-schedule"))) {
       event.preventDefault();
       void saveEdit();
     }
@@ -2324,12 +2383,12 @@ function App() {
               onCompositionStart={() => { composing.current = true; }}
               onCompositionEnd={compositionEnded}
             >
-              <label htmlFor="edit-title">{t("Title")}</label>
+              <label htmlFor="edit-title" className="sr-only">{t("Title")}</label>
               <input
                 id="edit-title"
                 autoFocus
                 value={editDraft.title}
-                readOnly={editingBusy}
+                readOnly={editingBusy || lifecycleBusy}
                 onChange={(event) => {
                   const title = event.target.value;
                   setEditDraft((current) => current && { ...current, title });
@@ -2340,7 +2399,7 @@ function App() {
                 id="edit-notes"
                 rows={3}
                 value={editDraft.notes}
-                readOnly={editingBusy}
+                readOnly={editingBusy || lifecycleBusy}
                 onChange={(event) => {
                   const notes = event.target.value;
                   setEditDraft((current) => current && { ...current, notes });
@@ -2363,14 +2422,21 @@ function App() {
               save={(expected, next) => saveChecklist(task.id, expected, next)}
             />
             <div className="task-editor-details">
-              <DateActions dates={task} paused={task.paused} disabled={taskWriteBusy}
-                onOpen={(field, trigger) => openSchedule("task", task, field, trigger)} />
+              <DateActions dates={task} paused={task.paused} disabled={taskWriteBusy} inline
+                expanded={scheduleEditor?.inline ? scheduleEditor.field : undefined}
+                onOpen={(field, trigger) => {
+                  if (scheduleEditor?.inline && scheduleEditor.field === field) closeSchedule();
+                  else openSchedule("task", task, field, trigger, { inline: true });
+                }} />
               <button className="secondary" type="button" disabled={taskWriteBusy}
                 onClick={(event) => openTags("assign", event.currentTarget, [task])}>{t("Tags…")}</button>
               {tagCatalog.tags.filter(({ id }) => membershipByTarget.get(`task:${task.id}`)?.has(id))
                 .map(({ id, name }) => <span className="tag-label" key={id}>{name}</span>)}
             </div>
-            <small className="task-editor-note">{t("Checklist changes are saved separately.")}</small>
+            {scheduleEditor?.inline && scheduleEditor.target.id === task.id && <ScheduleDialog
+              key={scheduleEditor.field} {...scheduleEditor} today={today}
+              onSave={(expected, dates) => saveInlineSchedule(task, expected, dates)} onClose={closeSchedule} />}
+            <small className="task-editor-note">{t("Dates and checklist changes are saved separately.")}</small>
             <div className="edit-actions task-editor-actions">
               <button type="submit" form="task-edit-form" disabled={editingBusy || lifecycleBusy || checklistBusy}>{t("Save changes")}</button>
               <button className="secondary" type="button" disabled={editingBusy || lifecycleBusy || checklistBusy} onClick={() => closeEditor(task.id)}>
@@ -2389,7 +2455,7 @@ function App() {
           </div>
         ) : (
           <div className="task-row">
-            <button className="complete-task" id={`lifecycle-${task.id}${suffix}`} type="button" aria-label={format("Complete {name}", { name: task.title })} disabled={lifecycleBusy || checklistBusy} onClick={() => void changeLifecycle([task], "complete")} />
+            <button className="complete-task" id={`lifecycle-${task.id}${suffix}`} type="button" aria-label={format("Complete {name}", { name: task.title })} disabled={lifecycleBusy || checklistBusy} onClick={(event) => void changeLifecycle([task], "complete", event.currentTarget)} />
           <button className="task-title" type="button" {...selectionProps} id={`edit-${task.id}${suffix}`}
             tabIndex={secondaryNode ? 0 : selectionProps.tabIndex}
             onFocus={() => { if (node) upcomingFocusNode.current = { id: task.id, day: node.day }; }}
@@ -2561,7 +2627,7 @@ function App() {
       </div>
 
       <div className="workspace-body">
-      <main className="page" ref={page}>
+      <main className="page" ref={page} onClick={(event) => void deselectOnBackground(event)}>
         <div className="content">
           {shortcutSettings && <QuickEntryShortcutDialog onClose={closeShortcutSettings} />}
           <header className="page-heading">
@@ -2572,6 +2638,8 @@ function App() {
                   {formatDay(view === "today" ? today : tomorrow, "full")}
                 </time>
               )}
+              {view === "today" && <p className="view-scope">{t("Open work scheduled to start or due by today.")}</p>}
+              {view === "upcoming" && <p className="view-scope">{t("Start dates and deadlines from tomorrow onward.")}</p>}
             </div>
           </header>
           {searchReturn && <button className="secondary search-return" type="button" aria-keyshortcuts="Alt+ArrowLeft"
@@ -2897,7 +2965,7 @@ function App() {
             </dl>
             <button className="secondary" type="button" onClick={closeKeyboardHelp}>{t("Close")}</button>
           </dialog>}
-          {scheduleEditor && <ScheduleDialog {...scheduleEditor} today={today} batch={Boolean(scheduleEditor.tasks)}
+          {scheduleEditor && !scheduleEditor.inline && <ScheduleDialog {...scheduleEditor} today={today} batch={Boolean(scheduleEditor.tasks)}
             onSave={(expected, dates) => saveSchedule(scheduleEditor.target, expected, dates, scheduleEditor.tasks)} onClose={closeSchedule} />}
           {pauseTargets && <dialog ref={pauseTaskDialog} aria-labelledby="task-pause-title" aria-describedby="task-pause-description"
             onCancel={(event) => { event.preventDefault(); if (!lifecycleNow.current) closeTaskPause(); }}>
