@@ -1,10 +1,10 @@
 import { invoke } from "@tauri-apps/api/core";
 import { useCallback, useLayoutEffect, useRef, useState } from "react";
 import type { Dispatch, KeyboardEvent, RefObject, SetStateAction } from "react";
-import type { ChecklistHistory, ChecklistItem } from "../../Checklist";
+import type { ChecklistHistory } from "./Checklist";
+import type { ChecklistItem, Task } from "./task";
 import { t } from "../../shared/i18n/locale";
 import { isTextControl } from "../../shared/ui/isTextControl";
-import type { Task } from "../../workspace/workspaceProjection";
 import type { BusinessHistory, SelectionContext, TaskWrite } from "../../workspace/workspaceTypes";
 import type { View } from "../../workspace/views";
 

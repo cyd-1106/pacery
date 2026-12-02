@@ -1,74 +1,75 @@
-import { format, localizeMessage, shortcut, t } from "./shared/i18n/locale";
+import { format, localizeMessage, shortcut, t } from "../shared/i18n/locale";
 import { useEffect, useEffectEvent, useLayoutEffect, useRef, useState } from "react";
 import type { FormEvent, KeyboardEvent, MouseEvent, PointerEvent } from "react";
 import { invoke, isTauri } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
-import { ActionDisclosure, closeActionDisclosure } from "./ActionDisclosure";
-import { AreaNameDialog, NameDialog } from "./AreaNameDialog";
-import type { Area } from "./AreaNameDialog";
-import { ContainerArchiveDialog, ContainerArchiveList } from "./ContainerArchive";
-import type { ContainerTarget, ContainerWorkspace } from "./ContainerArchive";
-import { DataTools } from "./features/data-tools/DataTools";
-import { HeadingDeleteDialog } from "./HeadingDeleteDialog";
-import type { Heading } from "./HeadingDeleteDialog";
-import { ProjectDialog } from "./ProjectDialog";
-import type { Project } from "./ProjectDialog";
-import { dateConflict, DateActions, readSchedule, ScheduleDialog } from "./features/scheduling/ScheduleDialog";
-import type { DateField, Schedule, ScheduleResult, ScheduleTarget } from "./features/scheduling/ScheduleDialog";
-import { ProjectEndDialog } from "./ProjectEndDialog";
-import type { ProjectEndTarget } from "./ProjectEndDialog";
-import { destinationKey, moveChoices, PointerDropPreview, TaskDragPreview, TaskMoveDialog, todayOrderDestination, useTaskDrag } from "./TaskMove";
-import type { Destination, DragPreview, MoveOption, Placement } from "./TaskMove";
-import { emptySelection, selectRow, selectionAfterRemoval } from "./selection";
-import type { Selection } from "./selection";
-import { dayOffset, formatDay } from "./features/scheduling/calendar";
-import { TagDialog } from "./Tags";
-import { createTagFilter } from "./features/tags/catalog";
-import type { TagCatalog, TagEdit, TagTarget } from "./features/tags/catalog";
-import { TaskReadPreview } from "./TaskReadPreview";
-import type { TaskContentSection } from "./TaskReadPreview";
-import { QuickFind } from "./features/search/QuickFind";
-import type { SearchHit } from "./features/search/QuickFind";
-import { QuickEntryShortcutDialog, useQuickEntryShortcut } from "./features/quick-entry/QuickEntryShortcut";
-import type { ShortcutStatus } from "./features/quick-entry/QuickEntryShortcut";
-import { byDeadline, isAnytime, startsTomorrow, stepSelection, upcomingNodes } from "./features/scheduling/dateViews";
-import type { UpcomingNode } from "./features/scheduling/dateViews";
-import { useLocalCalendar } from "./features/scheduling/useLocalCalendar";
-import { AppearanceControl } from "./appearance";
-import { isTextControl } from "./shared/ui/isTextControl";
-import { taskDestination } from "./features/tasks/taskDestination";
-import { useTaskMove } from "./features/tasks/useTaskMove";
-import { useTaskLifecycle } from "./features/tasks/useTaskLifecycle";
-import type { TaskAction } from "./features/tasks/useTaskLifecycle";
-import { useTaskEditor } from "./features/tasks/useTaskEditor";
-import { TaskEditor, TaskTitleEditor } from "./features/tasks/TaskEditor";
-import { Deadline, TaskRow } from "./features/tasks/TaskRow";
-import { VirtualTaskList } from "./VirtualTaskList";
-import { matchesActiveView, projectWorkspace, taskPaused } from "./workspace/workspaceProjection";
-import type { HistoryFilter, ProjectLog, Task, TodayRow, UpcomingRow } from "./workspace/workspaceProjection";
-import { LogbookPage, TrashPage } from "./workspace/pages/HistoryPages";
-import { TodayPage } from "./workspace/pages/TodayPage";
-import { UpcomingPage } from "./workspace/pages/UpcomingPage";
-import { ProjectTaskPage } from "./workspace/pages/ProjectTaskPage";
-import { isBuiltIn, viewChoices, viewTitle } from "./workspace/views";
-import type { View } from "./workspace/views";
-import { replayWorkspaceHistory } from "./workspace/replayWorkspaceHistory";
-import { useWorkspaceData } from "./workspace/useWorkspaceData";
-import { useQuickEntrySync } from "./workspace/useQuickEntrySync";
+import { ActionDisclosure, closeActionDisclosure } from "../shared/ui/ActionDisclosure";
+import { AreaNameDialog, NameDialog } from "../features/organization/AreaNameDialog";
+import type { Area, Heading, Project } from "../features/organization/organization";
+import { ContainerArchiveDialog, ContainerArchiveList } from "../features/organization/ContainerArchive";
+import type { ContainerTarget, ContainerWorkspace } from "../features/organization/ContainerArchive";
+import { CaptureForm } from "../features/capture/CaptureForm";
+import { inboxCapture, standaloneCapture } from "../features/capture/captureTarget";
+import type { CaptureDraft, CaptureTarget } from "../features/capture/captureTarget";
+import { DataTools } from "../features/data-tools/DataTools";
+import { HeadingDeleteDialog } from "../features/organization/HeadingDeleteDialog";
+import { ProjectDialog } from "../features/organization/ProjectDialog";
+import { dateConflict } from "../features/scheduling/schedule";
+import { DateActions, ScheduleDialog } from "../features/scheduling/ScheduleDialog";
+import type { DateField } from "../features/scheduling/schedule";
+import { ProjectEndDialog } from "../features/organization/ProjectEndDialog";
+import type { ProjectEndTarget } from "../features/organization/ProjectEndDialog";
+import { destinationKey, moveChoices } from "../features/tasks/taskDestinations";
+import { PointerDropPreview, TaskDragPreview, todayOrderDestination, useTaskDrag } from "../features/tasks/taskDrag";
+import { TaskMoveDialog } from "../features/tasks/TaskMoveDialog";
+import type { Destination } from "../features/tasks/taskDestinations";
+import type { DragPreview, Placement } from "../features/tasks/taskDrag";
+import { emptySelection, selectRow, selectionAfterRemoval } from "../features/tasks/selection";
+import type { Selection } from "../features/tasks/selection";
+import { dayOffset, formatDay } from "../features/scheduling/calendar";
+import { TagDialog } from "../features/tags/TagDialog";
+import { createTagFilter } from "../features/tags/catalog";
+import type { TagCatalog, TagEdit, TagTarget } from "../features/tags/catalog";
+import { TaskReadPreview } from "../features/tasks/TaskReadPreview";
+import type { TaskContentSection } from "../features/tasks/TaskReadPreview";
+import { QuickFind } from "../features/search/QuickFind";
+import type { SearchHit } from "../features/search/QuickFind";
+import { QuickEntryShortcutDialog, useQuickEntryShortcut } from "../features/quick-entry/QuickEntryShortcut";
+import type { ShortcutStatus } from "../features/quick-entry/QuickEntryShortcut";
+import { byDeadline, isAnytime, startsTomorrow, stepSelection, upcomingNodes } from "../features/scheduling/dateViews";
+import type { UpcomingNode } from "../features/scheduling/dateViews";
+import { useWorkspaceSchedule } from "../features/scheduling/useWorkspaceSchedule";
+import type { ScheduleEditor } from "../features/scheduling/useWorkspaceSchedule";
+import { useLocalCalendar } from "../features/scheduling/useLocalCalendar";
+import { AppearanceControl } from "../shared/styles/appearance";
+import { isTextControl } from "../shared/ui/isTextControl";
+import { taskDestination } from "../features/tasks/taskDestinations";
+import { useTaskMove } from "../features/tasks/useTaskMove";
+import { useTaskLifecycle } from "../features/tasks/useTaskLifecycle";
+import type { TaskAction } from "../features/tasks/useTaskLifecycle";
+import { useTaskEditor } from "../features/tasks/useTaskEditor";
+import { TaskEditor, TaskTitleEditor } from "../features/tasks/TaskEditor";
+import { Deadline, TaskRow } from "../features/tasks/TaskRow";
+import { VirtualTaskList } from "../features/tasks/VirtualTaskList";
+import { matchesActiveView, projectWorkspace, taskPaused } from "./workspaceProjection";
+import type { HistoryFilter, ProjectLog, TodayRow, UpcomingRow } from "./workspaceProjection";
+import type { Task } from "../features/tasks/task";
+import { LogbookPage, TrashPage } from "./pages/HistoryPages";
+import { TodayPage } from "./pages/TodayPage";
+import { UpcomingPage } from "./pages/UpcomingPage";
+import { ProjectTaskPage } from "./pages/ProjectTaskPage";
+import { isBuiltIn, viewChoices, viewTitle } from "./views";
+import type { View } from "./views";
+import { WorkspaceNavigation } from "./WorkspaceNavigation";
+import { replayWorkspaceHistory } from "./replayWorkspaceHistory";
+import { useWorkspaceData } from "./useWorkspaceData";
+import { useQuickEntrySync } from "./useQuickEntrySync";
 import type {
   BusinessHistory, HistoryDirection, SelectionContext,
   TaskProjection, TaskWrite, TaskWriteWithProjects,
-} from "./workspace/workspaceTypes";
-import "./App.css";
+} from "./workspaceTypes";
+import "./styles.css";
 
-type CaptureTarget = MoveOption & { day: string | null };
-type CaptureDraft = { id: string; target: CaptureTarget };
-const inboxCapture: CaptureTarget = { destination: { kind: "inbox" }, day: null, label: t("Inbox") };
-
-function standaloneCapture(day: string | null): CaptureTarget {
-  return { destination: { kind: "standalone" }, day, label: t("Standalone tasks") };
-}
-type ScheduleOptions = { initialStart?: string; moveStart?: boolean; switchField?: boolean; inline?: boolean };
 type UpcomingDragSource = { id: string; row: UpcomingRow; field: DateField; trigger: HTMLElement };
 type SelectionCommand = {
   key: string; label: string; run: (trigger: HTMLButtonElement) => void; disabled: boolean; danger: boolean;
@@ -125,7 +126,7 @@ function addOrderReplacements(replacements: Map<string, string>, before: TodayRo
   });
 }
 
-function App() {
+export default function Workspace() {
   const { day: today, timeZone } = useLocalCalendar();
   const [selection, setSelection] = useState(emptySelection);
   const [selectionMenuOpen, setSelectionMenuOpen] = useState(false);
@@ -182,11 +183,7 @@ function App() {
   const [projectEditor, setProjectEditor] = useState<{ project: Project | null; defaultArea: string | null } | null>(null);
   const [projectWorking, setProjectWorking] = useState(false);
   const [projectError, setProjectError] = useState("");
-  const [pauseTargets, setPauseTargets] = useState<Task[] | null>(null);
-  const [pauseError, setPauseError] = useState("");
-  const [scheduleEditor, setScheduleEditor] = useState<({ target: ScheduleTarget; field: DateField; tasks?: Task[] } & ScheduleOptions) | null>(null);
-  const scheduleTrigger = useRef<HTMLElement | null>(null);
-  const scheduleReturn = useRef<{ trigger: HTMLElement | null; target?: ScheduleTarget } | null>(null);
+  const [scheduleEditor, setScheduleEditor] = useState<ScheduleEditor | null>(null);
   const [headingEditor, setHeadingEditor] = useState<Heading | "new" | null>(null);
   const [deletingHeading, setDeletingHeading] = useState<Heading | null>(null);
   const [headingWorking, setHeadingWorking] = useState(false);
@@ -216,8 +213,6 @@ function App() {
   const readingTrigger = useRef<HTMLElement | null>(null);
   const input = useRef<HTMLInputElement>(null);
   const navigationFocus = useRef<string | null>(null);
-  const pauseTaskDialog = useRef<HTMLDialogElement>(null);
-  const pauseTaskTrigger = useRef<HTMLElement | null>(null);
   const pauseProjectDialog = useRef<HTMLDialogElement>(null);
   const areaEditorTrigger = useRef<HTMLElement>(null);
   const areaMovePending = useRef(false);
@@ -499,11 +494,6 @@ function App() {
     if (selectionMenuOpen && !selectionMenu.current?.open) selectionMenu.current?.showModal();
   }, [selectionMenuOpen]);
 
-  useEffect(() => {
-    const dialog = pauseTaskDialog.current;
-    if (dialog && !dialog.open) dialog.showModal();
-  }, [pauseTargets]);
-
   useLayoutEffect(() => {
     if (captureVisible && captureFocusRequested.current) {
       captureFocusRequested.current = false;
@@ -742,164 +732,6 @@ function App() {
     }
   }
 
-  function openSchedule(kind: ScheduleTarget["kind"], record: Pick<ScheduleTarget, "id" | "title"> & Schedule,
-    field: DateField, trigger: HTMLElement | null, options?: ScheduleOptions) {
-    if (taskWriteBusy || projectWorking || headingWorking || restoringContainer) return;
-    scheduleTrigger.current = trigger;
-    setScheduleEditor({ target: { kind, id: record.id, title: record.title, dates: readSchedule(record) }, field, ...options });
-  }
-
-  async function saveInlineSchedule(task: Task, expected: Schedule, dates: Schedule): Promise<ScheduleResult | { status: "blocked" }> {
-    if (lifecycleNow.current || editingNow.current || checklistNow.current || savingNow.current) {
-      throw new Error("A task write is in progress");
-    }
-    const leavesView = !matchesActiveView({ ...task, ...dates }, activeViewContext);
-    lifecycleNow.current = true;
-    setLifecycleBusy(true);
-    try {
-      // Finish the text edit before removing its row from the current view.
-      if (leavesView && editDraft && !await saveEdit(editDraft, false)) return { status: "blocked" };
-      const result = await saveSchedule({ kind: "task", id: task.id, title: task.title, dates: readSchedule(task) }, expected, dates);
-      if (result.status === "saved" && leavesView) {
-        setEditDraft(null);
-        setSelection((current) => selectionAfterRemoval(current, visibleIds, new Set([task.id])));
-      }
-      return result;
-    } finally {
-      lifecycleNow.current = false;
-      setLifecycleBusy(false);
-    }
-  }
-
-  function closeSchedule() {
-    scheduleReturn.current = { target: scheduleEditor?.target, trigger: scheduleTrigger.current };
-    setScheduleEditor(null);
-  }
-
-  useLayoutEffect(() => {
-    const origin = scheduleReturn.current;
-    if (scheduleEditor || !origin) return;
-    scheduleReturn.current = null;
-    const target = origin.target?.kind === "task" ? rowControl(origin.target.id) : null;
-    const day = origin.trigger?.closest<HTMLElement>("[data-upcoming-day]")?.dataset.upcomingDay;
-    const dayHeading = day ? document.getElementById(`upcoming-${day}`) : null;
-    (origin.trigger?.isConnected ? origin.trigger : target ?? dayHeading ?? document.getElementById(view))?.focus();
-  }, [scheduleEditor, view]);
-
-  function updateTaskSchedules(writes: { id: string; dates: Schedule }[]) {
-    const updated = new Map(writes.map(({ id, dates }) => [id, dates]));
-    function withDates(item: Task) {
-      const dates = updated.get(item.id);
-      return dates ? { ...item, ...dates } : item;
-    }
-    setTasks((items) => items.map(withDates));
-    setEditDraft((item) => item && withDates(item));
-  }
-
-  function openBatchStart(records: Task[], trigger: HTMLButtonElement) {
-    if (taskWriteBusy || projectWorking || headingWorking || restoringContainer) return;
-    const deadline = records.flatMap((item) => item.deadline ? [item.deadline] : []).sort()[0] ?? null;
-    const dates = { startDate: null, deadline, tonightDate: null };
-    scheduleTrigger.current = trigger;
-    setScheduleEditor({
-      target: { kind: "task", id: records[0].id, title: format("{count} selected tasks", { count: records.length }), dates },
-      field: "startDate", moveStart: true, tasks: records,
-    });
-  }
-
-  async function saveSchedule(target: ScheduleTarget, expected: Schedule, dates: Schedule, batch?: Task[]): Promise<ScheduleResult> {
-    if (batch) {
-      const result = await invoke<TaskWrite<{ id: string; dates: Schedule }[]>>("set_task_start_dates", {
-        targets: batch.map((item) => ({ id: item.id, expected: readSchedule(item) })),
-        startDate: dates.startDate, selection: selectionContext,
-      });
-      updateBusinessHistory(result.history);
-      updateTaskSchedules(result.value);
-      showOutcome(dates.startDate
-        ? format("{count} tasks now start {date}.", { count: batch.length, date: formatDay(dates.startDate) })
-        : format("Start dates cleared for {count} tasks.", { count: batch.length }));
-      return { status: "saved" };
-    }
-    const result = await invoke<TaskWrite<ScheduleResult>>("set_schedule", {
-      target: { kind: target.kind, id: target.id }, expected, dates, selection: selectionContext,
-    });
-    updateBusinessHistory(result.history);
-    if (result.value.status === "invalidDate") return result.value;
-    const saved = result.value.status === "changed" ? result.value.dates : dates;
-    if (target.kind === "task") {
-      if (view === "upcoming" && result.value.status === "saved") {
-        const current = upcomingFocusNode.current;
-        const day = current?.id === target.id && current.day === expected.deadline && current.day !== expected.startDate
-          ? saved.deadline ?? saved.startDate : saved.startDate ?? saved.deadline;
-        upcomingFocusNode.current = day ? { id: target.id, day } : null;
-      }
-      updateTaskSchedules([{ id: target.id, dates: saved }]);
-    } else {
-      setProjects((items) => items.map((item) => item.id === target.id ? { ...item, ...saved } : item));
-    }
-    if (result.value.status === "saved") {
-      const parts = [];
-      if (expected.startDate !== saved.startDate || expected.tonightDate !== saved.tonightDate) {
-        parts.push(saved.tonightDate === today ? t("Tonight") : saved.startDate
-          ? format("Start {date}", { date: formatDay(saved.startDate) }) : t("Start date cleared"));
-      }
-      if (expected.deadline !== saved.deadline) parts.push(saved.deadline
-        ? format("Due {date}", { date: formatDay(saved.deadline) }) : t("Deadline cleared"));
-      if (parts.length) showOutcome(format("Schedule for {name} · {dates}", { name: target.title, dates: parts.join(" · ") }));
-    }
-    return result.value;
-  }
-
-  function closeTaskPause() {
-    pauseTaskDialog.current?.close();
-    setPauseTargets(null);
-    requestAnimationFrame(() => {
-      const trigger = pauseTaskTrigger.current;
-      (trigger?.isConnected ? trigger : document.getElementById(view))?.focus();
-    });
-  }
-
-  async function setTasksPaused(records: Task[], paused: boolean, trigger: HTMLButtonElement | null) {
-    if (lifecycleNow.current || taskWriteBusy || projectWorking || headingWorking || restoringContainer) return;
-    if (trigger) pauseTaskTrigger.current = trigger;
-    lifecycleNow.current = true;
-    setLifecycleBusy(true);
-    setPauseError("");
-    setLifecycleError("");
-    try {
-      if (editDraft && !await saveEdit(undefined, false)) return;
-      const result = await invoke<TaskWrite<Task[]>>("set_tasks_paused", {
-        targets: records.map((item) => ({ id: item.id, expected: readSchedule(item) })),
-        paused,
-        selection: selectionContext,
-      });
-      const updated = new Map(result.value.map((item) => [item.id, item]));
-      setTasks((items) => items.map((item) => updated.get(item.id) ?? item));
-      updateBusinessHistory(result.history);
-      const removed = new Set(result.value.filter((item) => !matchesActiveView(item, activeViewContext)).map(({ id }) => id));
-      if (removed.size > 0) setSelection((current) => selectionAfterRemoval(current, visibleIds, removed));
-      showOutcome(paused ? format("{count} paused · Available in Someday", { count: result.value.length })
-        : format("{count} resumed · {locations}", {
-          count: result.value.length, locations: [...new Set(result.value.map(taskPath))].join(" · "),
-        }));
-      closeTaskPause();
-    } catch (reason) {
-      const message = typeof reason === "string" ? localizeMessage(reason) : t("Couldn’t update availability. Try again.");
-      if (paused) setPauseError(message);
-      else setLifecycleError(message);
-    } finally {
-      lifecycleNow.current = false;
-      setLifecycleBusy(false);
-    }
-  }
-
-  function openTaskPause(records: Task[], trigger: HTMLButtonElement) {
-    if (taskWriteBusy || projectWorking || headingWorking || restoringContainer) return;
-    pauseTaskTrigger.current = trigger;
-    setPauseError("");
-    setPauseTargets(records);
-  }
-
   async function toggleProjectPause(confirmed = false) {
     if (!project || projectWritePending.current || lifecycleNow.current || editingNow.current
         || checklistNow.current || savingNow.current) return;
@@ -1034,6 +866,18 @@ function App() {
   const activeRow = visibleIds.find((id) => id !== editDraft?.id && id === selection.active)
     ?? visibleIds.find((id) => id !== editDraft?.id);
   const taskWriteBusy = lifecycleBusy || editingBusy || checklistBusy || saving;
+  const {
+    openSchedule, closeSchedule, saveInlineSchedule, openBatchStart, saveSchedule, pauseTargets, pauseError,
+    pauseTaskDialog, closeTaskPause, setTasksPaused, openTaskPause,
+  } = useWorkspaceSchedule({
+    scheduleEditor, setScheduleEditor, today, view, upcomingFocusNode, selectionContext,
+    controlsDisabled: Boolean(taskWriteBusy || projectWorking || headingWorking || restoringContainer),
+    hasPendingTaskWrite: () => lifecycleNow.current || editingNow.current || checklistNow.current || savingNow.current,
+    lifecycleNow, setTaskWriteBusy: (busy) => { lifecycleNow.current = busy; setLifecycleBusy(busy); },
+    setLifecycleError, editDraft, setEditDraft, saveEdit, matchesView: (task) => matchesActiveView(task, activeViewContext),
+    removeFromSelection: (ids) => setSelection((current) => selectionAfterRemoval(current, visibleIds, ids)),
+    setTasks, setProjects, updateBusinessHistory, showOutcome, rowControl, taskPath,
+  });
   const menuHasSelection = Boolean(selectedTasks.length && !taskWriteBusy && !editDraft);
   const menuCanMove = menuHasSelection && activeView && !projectWorking && !areaMoving && !headingWorking;
   const menuCanTrash = menuHasSelection && view !== "trash";
@@ -1751,109 +1595,16 @@ function App() {
         document.getElementById(view)?.focus();
       }}>{t("Skip to content")}</a>
       {quickEntryAvailable && <div className="workspace-titlebar" data-tauri-drag-region aria-hidden="true" />}
-      <div ref={compactNav} className="workspace-nav" data-open={compactNavOpen || draggingOverNavigation || undefined}
-        onKeyDown={(event) => {
-          if (event.key === "Escape" && compactNavOpen && compactNavToggle.current?.offsetWidth) {
-            event.preventDefault();
-            setCompactNavOpen(false);
-            compactNavToggle.current.focus();
-          }
-        }}>
-        <div className="compact-navigation">
-          <span className="compact-view-title">{pageTitle}</span>
-          <button type="button" id="compact-nav-toggle" ref={compactNavToggle}
-            aria-expanded={Boolean(compactNavOpen || draggingOverNavigation)} aria-controls="workspace-sidebar" onClick={() => setCompactNavOpen((open) => !open)}>
-            {compactNavOpen ? t("Close views") : t("Switch view")}
-          </button>
-        </div>
-        <aside className="sidebar" id="workspace-sidebar">
-          <div className="sidebar-shortcuts">
-            <button type="button" className="nav-item view-menu-trigger" aria-keyshortcuts={shortcut("Shift+F")}
-              disabled={taskWriteBusy || projectWorking} onClick={(event) => openViewMenu(event.currentTarget)}>
-              <span className="search-mark" aria-hidden="true" />
-              <span>{t("Quick Find…")}</span>
-              <kbd aria-hidden="true">{shortcut("Shift+F").startsWith("Meta") ? "⇧⌘F" : "Ctrl+⇧+F"}</kbd>
-            </button>
-            {quickEntryAvailable && <button type="button" className="nav-item sidebar-action"
-              onClick={() => {
-                void invoke("open_quick_entry").catch(() => setLifecycleError(t("Quick Entry couldn’t open. Try again.")));
-              }}><span className="add-mark" aria-hidden="true" />{t("Quick Entry…")}</button>}
-            {quickEntryShortcut && !quickEntryShortcut.registered && <div className="shortcut-conflict sidebar-conflict">
-              <p role="status">{format("“{keys}” is unavailable.", { keys: quickEntryShortcut.accelerator })}</p>
-              <button className="nav-item" type="button" onClick={(event) => openShortcutSettings(event.currentTarget)}>
-                {t("Change Quick Entry Shortcut…")}
-              </button>
-            </div>}
-          </div>
-          <nav className="workspace-navigation" aria-label={t("Workspace")}>
-            <a className="nav-item" href="#inbox" data-move-target="inbox"
-              aria-current={view === "inbox" ? "page" : undefined} onClick={(event) => void navigate(event, "inbox")}>
-              {t("Inbox")}
-              {inboxCount > 0 && <span className="nav-count">{inboxCount}</span>}
-            </a>
-            <a className="nav-item" href="#today" aria-current={view === "today" ? "page" : undefined}
-              onClick={(event) => void navigate(event, "today")}>{t("Today")}</a>
-            <a className="nav-item" href="#upcoming" aria-current={view === "upcoming" ? "page" : undefined}
-              onClick={(event) => void navigate(event, "upcoming")}>{t("Upcoming")}</a>
-            <a className="nav-item" href="#anytime" data-move-target="standalone" aria-current={view === "anytime" ? "page" : undefined}
-              onClick={(event) => void navigate(event, "anytime")}>{t("Anytime")}</a>
-            <a className="nav-item" href="#someday" aria-current={view === "someday" ? "page" : undefined}
-              onClick={(event) => void navigate(event, "someday")}>{t("Someday")}</a>
-          </nav>
-          <nav className="areas-navigation" aria-label={t("Areas")}>
-            <h2>{t("Areas")}</h2>
-            {areas.map((item) => {
-              const children = projects.filter((project) => project.areaId === item.id);
-              const expanded = expandedAreas.has(item.id);
-              return <div className="sidebar-area" key={item.id}>
-                <a className="nav-item" href={`#area:${item.id}`} data-move-target={destinationKey({ kind: "area", id: item.id })}
-                  aria-current={item.id === areaId ? "page" : undefined}
-                  onClick={(event) => navigate(event, `area:${item.id}`)}><span className="area-mark" aria-hidden="true" />{item.name}</a>
-                {children.length > 0 && <button className="nav-item area-expander" type="button" aria-expanded={expanded}
-                  aria-controls={`area-project-nav-${item.id}`} aria-label={format("Projects in {name}", { name: item.name })}
-                  onClick={() => toggleAreaProjects(item.id)} />}
-                {children.length > 0 && <div className="sidebar-area-projects" id={`area-project-nav-${item.id}`} hidden={!expanded}>
-                  {children.map((project) => projectLink(project, "nav-item"))}
-                </div>}
-              </div>;
-            })}
-            {areaStatus === "error" && (
-              <button type="button" className="nav-item" onClick={() => {
-                setAreaStatus("loading");
-                setAreaLoadAttempt((attempt) => attempt + 1);
-              }}>{t("Retry loading areas")}</button>
-            )}
-          </nav>
-          <nav className="areas-navigation" aria-label={t("Unassigned projects")}>
-            <h2>{t("Projects")}</h2>
-            {projects.filter((item) => item.areaId === null).map((item) => projectLink(item, "nav-item"))}
-            {projectStatus === "error" && (
-              <button type="button" className="nav-item" onClick={() => {
-                setProjectStatus("loading");
-                setProjectLoadAttempt((attempt) => attempt + 1);
-              }}>{t("Retry loading projects")}</button>
-            )}
-          </nav>
-          {taskDrag.dragging && projects.length > 0 && <div className="drag-destinations" aria-label={t("Project drop destinations")}>
-            <h2>{t("Drop on a project or heading")}</h2>
-            {moveOptions.filter(({ destination }) => destination.kind === "project").map(({ destination, label }) => (
-              <div className="nav-item" key={destinationKey(destination)} data-move-target={destinationKey(destination)}>{label}</div>
-            ))}
-          </div>}
-          <nav className="history-navigation" aria-label={t("History")}>
-            <a className="nav-item" href="#logbook" aria-current={view === "logbook" ? "page" : undefined} onClick={(event) => void navigate(event, "logbook")}>
-              {t("Logbook")}
-            </a>
-            <a className="nav-item" href="#archive" aria-current={isContainerArchive ? "page" : undefined}
-              onClick={(event) => navigate(event, "archive")}>
-              {t("Archive")}
-            </a>
-            <a className="nav-item" href="#trash" aria-current={view === "trash" ? "page" : undefined} onClick={(event) => void navigate(event, "trash")}>
-              {t("Trash")}
-            </a>
-          </nav>
-        </aside>
-      </div>
+      <WorkspaceNavigation compactNav={compactNav} compactNavToggle={compactNavToggle} compactNavOpen={compactNavOpen}
+        setCompactNavOpen={setCompactNavOpen} draggingOverNavigation={Boolean(draggingOverNavigation)} draggingTask={taskDrag.dragging}
+        pageTitle={pageTitle} view={view} inboxCount={inboxCount} areas={areas} areaStatus={areaStatus} areaId={areaId}
+        expandedAreas={expandedAreas} projects={projects} projectStatus={projectStatus} moveOptions={moveOptions}
+        findDisabled={taskWriteBusy || projectWorking} quickEntryAvailable={quickEntryAvailable} quickEntryShortcut={quickEntryShortcut}
+        navigate={navigate} openViewMenu={openViewMenu} openShortcutSettings={openShortcutSettings}
+        openQuickEntry={() => void invoke("open_quick_entry").catch(() => setLifecycleError(t("Quick Entry couldn’t open. Try again.")))}
+        toggleAreaProjects={toggleAreaProjects} projectLink={projectLink}
+        retryAreas={() => { setAreaStatus("loading"); setAreaLoadAttempt((attempt) => attempt + 1); }}
+        retryProjects={() => { setProjectStatus("loading"); setProjectLoadAttempt((attempt) => attempt + 1); }} />
 
       <div className="workspace-body">
       <main className="page" ref={page} onClick={(event) => void deselectOnBackground(event)}>
@@ -2020,74 +1771,21 @@ function App() {
               ? <div className="area-project-list">{projects.filter((item) => item.areaId === area.id && matchesTags("project", item.id)).map((item) => projectLink(item, "project-link"))}</div>
               : <p>{t("No projects in this area.")}</p>)}
           </section>}
-          {captureVisible && <form className="capture" onSubmit={addTask}>
-            <label className="sr-only" htmlFor="task-title">{t("New task")}</label>
-            <div className="capture-controls">
-              <input id="task-title" ref={input} value={title} readOnly={saving}
-                aria-describedby={captureTargetMissing ? "capture-destination capture-destination-error" : "capture-destination"}
-                onKeyDown={(event) => {
-                  if (guardComposition(event)) return;
-                  if (event.key === "Escape" && view === "today" && !title.trim() && !savingNow.current) {
-                    event.preventDefault();
-                    setCaptureRequested(false);
-                    document.getElementById("workspace-new-task")?.focus();
-                  }
-                }}
-                onCompositionStart={() => { composing.current = true; }}
-                onCompositionEnd={compositionEnded}
-                onChange={(event) => updateCaptureTitle(event.target.value)}
-                placeholder={t("What needs doing?")} autoComplete="off" />
-              <button type="submit" disabled={saving || !title.trim() || captureTargetMissing}>
-                {saving ? t("Adding…") : saveError === "write" ? t("Try again") : t("Add task")}
-              </button>
-            </div>
-            <div className="capture-destination">
-              <span id="capture-destination">{format("Save to {name}", { name: captureDayLabel })}</span>
-              {captureDraft && <button className="secondary" type="button" disabled={saving}
-                aria-expanded={changingCaptureTarget} aria-controls="capture-destination-picker"
-                onClick={() => setChangingCaptureTarget((open) => !open)}>{t("Change destination…")}</button>}
-            </div>
-            {captureDraft && <fieldset id="capture-destination-picker" className="capture-destination-picker"
-              disabled={saving} hidden={!changingCaptureTarget}>
-              <legend className="sr-only">{t("Change destination…")}</legend>
-              <label>{t("Destination")}
-                <select value={captureTargetMissing ? "" : captureKey} onChange={(event) => {
-                  const option = moveOptions.find(({ destination }) => destinationKey(destination) === event.target.value);
-                  if (option) retargetCapture({ ...option, day: option.destination.kind === "standalone" ? captureTarget.day : null });
-                }}>
-                  {captureTargetMissing && <option value="" disabled>{t("Choose a destination")}</option>}
-                  {moveOptions.map((option) => <option key={destinationKey(option.destination)}
-                    value={destinationKey(option.destination)}>{option.label}</option>)}
-                </select>
-              </label>
-              {captureTarget.destination.kind === "standalone" && <label>{t("Start date")}
-                <input type="date" min="0001-01-01" max="9999-12-31" value={captureTarget.day ?? ""}
-                  onChange={(event) => retargetCapture(standaloneCapture(event.target.value || null))} />
-              </label>}
-            </fieldset>}
-            {captureHeading !== undefined && projectHeadings.length > 0 && <div className="capture-heading">
-              <label htmlFor="capture-heading">{t("Heading")}</label>
-              <select id="capture-heading" value={captureTargetMissing ? "__unavailable" : captureHeading ?? ""} disabled={saving} onChange={(event) => {
-                const next = event.target.value || null;
-                setCaptureHeadingId(next);
-                const option = moveOptions.find(({ destination }) =>
-                  destination.kind === "project" && destination.id === projectId && destination.headingId === next);
-                if (option) retargetCapture({ ...option, day: null });
-              }}>
-                {captureTargetMissing && <option value="__unavailable" disabled>{t("Choose a destination")}</option>}
-                <option value="">{t("Ungrouped")}</option>
-                {projectHeadings.map((heading) => <option key={heading.id} value={heading.id}>{heading.title}</option>)}
-              </select>
-            </div>}
-            {captureTargetMissing && <div className="capture-destination-error">
-              <p id="capture-destination-error" className="error" role="alert">{t("This capture destination is unavailable.")}</p>
-              {captureDraft && <button className="secondary" type="button" onClick={() => {
-                retargetCapture(inboxCapture);
-                input.current?.focus();
-              }}>{t("Use Inbox")}</button>}
-            </div>}
-            {saveError === "write" && <p className="error" role="alert">{t("Task couldn’t be saved. Your draft is still here.")}</p>}
-          </form>}
+          {captureVisible && <CaptureForm input={input} title={title} saving={saving} saveError={saveError}
+            hasDraft={Boolean(captureDraft)} changingCaptureTarget={changingCaptureTarget} captureDayLabel={captureDayLabel}
+            captureKey={captureKey} captureHeading={captureHeading} captureTarget={captureTarget} captureTargetMissing={captureTargetMissing}
+            moveOptions={moveOptions} projectHeadings={projectHeadings} projectId={projectId} retargetCapture={retargetCapture}
+            onTitleKeyDown={(event) => {
+              if (guardComposition(event)) return;
+              if (event.key === "Escape" && view === "today" && !title.trim() && !savingNow.current) {
+                event.preventDefault();
+                setCaptureRequested(false);
+                document.getElementById("workspace-new-task")?.focus();
+              }
+            }}
+            onCompositionStart={() => { composing.current = true; }} onCompositionEnd={compositionEnded}
+            onTitleChange={updateCaptureTitle} onToggleTarget={() => setChangingCaptureTarget((open) => !open)}
+            onHeadingChange={setCaptureHeadingId} onSubmit={addTask} />}
           {isContainerArchive && <>
             {containerArchiveStatus === "loading" && <p role="status">{t("Opening Archive…")}</p>}
             {containerArchiveStatus === "error" && <div role="alert">
@@ -2330,5 +2028,3 @@ function App() {
     </div>
   );
 }
-
-export default App;

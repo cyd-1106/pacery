@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { createTagFilter } from "../src/features/tags/catalog.ts";
-import { selectionAfterReplay } from "../src/selection.ts";
+import { selectionAfterReplay } from "../src/features/tasks/selection.ts";
 import { replayedVisibleIds } from "../src/workspace/replayedVisibleIds.ts";
 import { projectWorkspace } from "../src/workspace/workspaceProjection.ts";
 

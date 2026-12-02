@@ -2,19 +2,8 @@ import { format, t } from "../../shared/i18n/locale";
 import { useLayoutEffect, useRef, useState } from "react";
 import type { FormEvent } from "react";
 import { dayOffset, formatDay, nextMonday } from "./calendar";
-
-export type Schedule = { startDate: string | null; deadline: string | null; tonightDate: string | null };
-export type DateField = "startDate" | "deadline";
-export type ScheduleTarget = { kind: "task" | "project"; id: string; title: string; dates: Schedule };
-export type ScheduleResult = { status: "saved" | "invalidDate" } | { status: "changed"; dates: Schedule };
-
-export function readSchedule({ startDate, deadline, tonightDate }: Schedule): Schedule {
-  return { startDate, deadline, tonightDate };
-}
-
-export function dateConflict({ startDate, deadline }: Schedule) {
-  return Boolean(startDate && deadline && startDate > deadline);
-}
+import { dateConflict } from "./schedule";
+import type { DateField, Schedule, ScheduleResult, ScheduleTarget } from "./schedule";
 
 export function DateActions({ dates, paused, disabled, inline, expanded, onOpen }: {
   dates: Schedule; paused?: boolean; disabled: boolean; inline?: boolean; expanded?: DateField;

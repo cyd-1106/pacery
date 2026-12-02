@@ -1,5 +1,5 @@
 import { projectWorkspace } from "./workspaceProjection.ts";
-import type { Task } from "./workspaceProjection";
+import type { Task } from "../features/tasks/task";
 import type { View } from "./views";
 import type { TaskProjection } from "./workspaceTypes";
 

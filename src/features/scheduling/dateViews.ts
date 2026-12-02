@@ -1,4 +1,4 @@
-import type { Schedule } from "./ScheduleDialog";
+import type { Schedule } from "./schedule";
 import { calendarFormatter, dayFromFormatter } from "./calendar.ts";
 
 export type TodaySection = "daytime" | "tonight" | "pausedDue";

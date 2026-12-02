@@ -2,17 +2,17 @@
 
 ## 当前实现
 
-Tauri 2 承载原生窗口与菜单，React、TypeScript 和 Vite 构成主窗口，Rust 负责 SQLite 业务写入。本地数据与视图无需网络。依赖解析版本以 `yarn.lock` 和 `src-tauri/Cargo.lock` 为准。
+Tauri 2 承载原生窗口与菜单，React、TypeScript 和 Vite 构成主窗口，Rust 负责 SQLite 业务写入。本地数据与视图无需网络。依赖解析版本以 `yarn.lock` 和 `src-tauri/Cargo.lock` 为准。前端由 `main.tsx` 按窗口标签加载主窗口或 Quick Entry。`workspace/` 放主窗口装配、页面、数据协调与视图投影，业务组件和模型按职责放入 `features/`，本地化、主题和通用控件在 `shared/`。
 
 | 入口 | 职责 |
 |---|---|
-| [App.tsx](../src/App.tsx) | 工作区导航和任务操作，保留草稿、选择和焦点，按 IPC 确认结果更新界面。 |
+| [Workspace.tsx](../src/workspace/Workspace.tsx) | 装配主窗口，管理跨视图草稿、选区、焦点、导航和对话框路由。 |
 | [dateViews.ts](../src/features/scheduling/dateViews.ts) | 从本地日、可用性和保存的日期推导 Today、Upcoming、Anytime、Someday 与日志分组。 |
 | [workspaceProjection.ts](../src/workspace/workspaceProjection.ts)、[catalog.ts](../src/features/tags/catalog.ts) | 按当前视图、日期和标签条件形成任务分组与可见 ID 顺序，供渲染和列表选择使用。 |
-| [selection.ts](../src/selection.ts)、[Checklist.tsx](../src/Checklist.tsx) | 列表锚点与选区、检查项编辑及独立撤销。 |
+| [selection.ts](../src/features/tasks/selection.ts)、[Checklist.tsx](../src/features/tasks/Checklist.tsx) | 列表锚点与选区、检查项编辑及独立撤销。 |
 | [lib.rs](../src-tauri/src/lib.rs)、[inbox.rs](../src-tauri/src/inbox.rs) | 注册 Tauri 命令。把储存操作交给阻塞线程池，串行访问连接。 |
 | [desktop.rs](../src-tauri/src/desktop.rs)、[macos_quick_entry.m](../src-tauri/src/macos_quick_entry.m) | 管理 macOS 菜单、当前窗口的内容缩放、主窗框架恢复和启动故障提示。 |
-| [appearance.tsx](../src/appearance.tsx)、[locale.ts](../src/shared/i18n/locale.ts) | 同步窗口外观偏好，按系统首选语言加载简中或英文界面，日期仍使用系统地区格式。 |
+| [appearance.tsx](../src/shared/styles/appearance.tsx)、[locale.ts](../src/shared/i18n/locale.ts) | 同步窗口外观偏好，按系统首选语言加载简中或英文界面，日期仍使用系统地区格式。 |
 | [persistence.rs](../src-tauri/src/persistence.rs) | 随应用构建的 SQLite、WAL、外键、事务迁移及库标识与版本检查。 |
 | [areas.rs](../src-tauri/src/areas.rs) | Area 创建、改名、稳定顺序和侧栏读取。 |
 | [projects.rs](../src-tauri/src/projects.rs) | Project 创建、编辑、组内顺序和跨 Area 移动。 |
@@ -58,9 +58,9 @@ Tauri 2 承载原生窗口与菜单，React、TypeScript 和 Vite 构成主窗�
 - **搜索**。名称范围包括活跃任务、项目、领域、Heading、标签与内置视图。全量范围加入 Notes、Checklist 与 Logbook。已删除及不能导航的归档内容不进入搜索。库中候选按 Unicode 规范化后的名称匹配，匹配优先级依次为完全、开头、连续片段和内容。搜索每次读取当前数据，无独立索引需要迁移或同步。首批最多显示 40 条。打开结果前按稳定 ID 重新解析位置，可显示对应 Notes 或 Checklist 并保存返回视图的上下文。
 - **性能与诊断**。以真实发行配置测量后再选大列表和搜索方案。虚拟化需要保留活动行、编辑行及拖拽源。诊断测量使用临时资料目录，与发布的用户路径隔离。迁移、备份及性能门槛见[产品需求](PRODUCT_REQUIREMENTS.md#5-技术与发布验收)。
 
-## 前端重构准备
+## 前端重构
 
-### 2026-12-02 代码评审
+### 2026-12-02 重构前评审
 
 `src/` 有 27 个平级源码和样式文件。主窗口 `App.tsx` 共 3,310 行，负责视图投影、选择和回焦、任务写入、历史回放、Quick Entry 同步，以及工作区和各页面的渲染。`main.tsx` 已按 Tauri 窗口标签选择主窗口或 Quick Entry，适合作为两个窗口现有的入口边界。
 
@@ -82,6 +82,8 @@ Rust 侧的 `inbox.rs` 共 3,311 行，其中 `#[cfg(test)] mod tests` 从第 1,
 第 3 批已完成。任务行和行内编辑由任务组件渲染，Today、Upcoming、项目任务分组、Logbook 和 Trash 使用独立页面组件。主题、工作区、Quick Entry 和减少动态效果规则按原层叠顺序加载，生产 CSS 产物与拆分前一致。macOS WKWebView 用隔离库验证 760×540／200%、201 条虚拟列表和行高测量、Upcoming 第二节点、键盘编辑与回焦、独立日期写入以及完成失败、重试和撤销。
 
 第 4 批已完成。主窗口数据读取和回执应用由 [useWorkspaceData](../src/workspace/useWorkspaceData.ts) 协调。[Quick Entry 同步](../src/workspace/useQuickEntrySync.ts) 管理事件、回焦和轮询触发。编辑、Checklist、生命周期、移动和回放分别调用数据协调层。隔离库验证了批量移动的撤销重做、Quick Entry 保存时主窗保留编辑草稿、切换视图后丢弃人为延迟的录入回执，以及用注入的文件面板结果完成备份恢复后的刷新。9 项 Node 测试与 47 项 Rust 测试通过。
+
+收尾归位后，原 3,310 行的主窗口缩为 2,030 行，录入、任务、项目组织和排程模块通过各自入口接入。`src/` 顶层保留窗口入口和 Vite 类型声明。目的地规则、选择器和拖放已分开，任务、容器和排程类型可脱离弹窗使用。最终生产 CSS 产物仍与重构前一致。最终的 macOS WKWebView 复验覆盖紧凑导航回焦、Today 空录入取消、跨视图保留录入草稿及其目的地、虚拟任务行、选区回放、跨窗同步和备份恢复。11 项 Node 测试通过。
 
 | 批次 | 改动 | 验证 |
 |---|---|---|

@@ -1,7 +1,8 @@
 import type { MouseEvent, ReactNode } from "react";
-import type { Project } from "../../ProjectDialog";
+import type { Project } from "../../features/organization/organization";
 import { format, t } from "../../shared/i18n/locale";
-import type { Task, projectWorkspace } from "../workspaceProjection";
+import type { Task } from "../../features/tasks/task";
+import type { projectWorkspace } from "../workspaceProjection";
 import { Deadline } from "../../features/tasks/TaskRow";
 import type { TodaySection } from "../../features/scheduling/dateViews";
 import type { View } from "../views";

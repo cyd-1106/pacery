@@ -1,8 +1,8 @@
-import { format, localizeMessage, t } from "./shared/i18n/locale";
+import { format, localizeMessage, t } from "../../shared/i18n/locale";
 import { useEffect, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
+import type { Heading } from "./organization";
 
-export type Heading = { id: string; title: string; projectId: string };
 type Impact = { title: string; taskIds: string[] };
 type Result<T> = { status: "applied"; projection: T } | { status: "changed"; impact: Impact };
 

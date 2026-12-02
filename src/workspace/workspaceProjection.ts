@@ -1,26 +1,9 @@
-import type { ChecklistItem } from "../Checklist";
-import type { Heading } from "../HeadingDeleteDialog";
-import type { Project } from "../ProjectDialog";
+import type { Heading, Project } from "../features/organization/organization";
 import type { TagTarget } from "../features/tags/catalog";
 import { applyDayOrder, byDeadline, historyByDay, isAnytime, startsTomorrow, todaySection, upcomingNodes } from "../features/scheduling/dateViews.ts";
 import type { TodaySection, UpcomingNode } from "../features/scheduling/dateViews.ts";
-import type { Schedule } from "../features/scheduling/ScheduleDialog";
 import type { View } from "./views";
-
-export type Task = Schedule & {
-  id: string;
-  title: string;
-  notes: string;
-  status: "pending" | "completed" | "canceled";
-  endedAt: string | null;
-  trashedAt: string | null;
-  checklist: ChecklistItem[];
-  areaId: string | null;
-  projectId: string | null;
-  headingId: string | null;
-  standalone: boolean;
-  paused: boolean;
-};
+import type { Task } from "../features/tasks/task";
 
 export type TodayRow = { key: string; kind: "task"; item: Task } | { key: string; kind: "project"; item: Project };
 

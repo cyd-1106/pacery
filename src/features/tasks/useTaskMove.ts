@@ -2,13 +2,14 @@ import { invoke } from "@tauri-apps/api/core";
 import { useRef, useState } from "react";
 import type { RefObject } from "react";
 import { format, t } from "../../shared/i18n/locale";
-import { selectionAfterReplay } from "../../selection";
-import type { Selection } from "../../selection";
-import type { MoveOption, Placement } from "../../TaskMove";
+import { selectionAfterReplay } from "./selection";
+import type { Selection } from "./selection";
+import type { MoveOption } from "./taskDestinations";
+import type { Placement } from "./taskDrag";
 import { groupProjectTasks, matchesActiveView } from "../../workspace/workspaceProjection";
-import type { Task } from "../../workspace/workspaceProjection";
+import type { Task } from "./task";
 import type { SelectionContext, TaskProjection, TaskWrite } from "../../workspace/workspaceTypes";
-import { taskDestination } from "./taskDestination";
+import { taskDestination } from "./taskDestinations";
 
 export function useTaskMove({
   lifecycleNow, editingTask, selectionContext, selection, visibleIds, activeViewContext, captureInput, canMoveTasks,

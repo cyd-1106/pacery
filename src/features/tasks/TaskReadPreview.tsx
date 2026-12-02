@@ -1,7 +1,7 @@
-import { format, t } from "./shared/i18n/locale";
+import { format, t } from "../../shared/i18n/locale";
 import { useLayoutEffect, useRef, useState } from "react";
 import { openUrl } from "@tauri-apps/plugin-opener";
-import type { ChecklistItem } from "./Checklist";
+import type { ChecklistItem } from "./task";
 
 export type TaskContentSection = "notes" | "checklist";
 

@@ -1,7 +1,7 @@
-import type { Heading } from "../HeadingDeleteDialog";
-import type { Project } from "../ProjectDialog";
+import type { Heading, Project } from "../features/organization/organization";
 import type { TagCatalog } from "../features/tags/catalog";
-import type { ProjectLog, Task } from "./workspaceProjection";
+import type { ProjectLog } from "./workspaceProjection";
+import type { Task } from "../features/tasks/task";
 import type { View } from "./views";
 
 export type LoadStatus = "loading" | "ready" | "error";

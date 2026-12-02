@@ -1,9 +1,10 @@
 import type { MouseEvent } from "react";
-import { ActionDisclosure, closeActionDisclosure } from "../../ActionDisclosure";
+import { ActionDisclosure, closeActionDisclosure } from "../../shared/ui/ActionDisclosure";
 import { formatDay } from "../../features/scheduling/calendar";
 import type { TaskSelectionControl } from "../../features/tasks/TaskRow";
 import { format, t } from "../../shared/i18n/locale";
-import type { HistoryFilter, ProjectLog, Task } from "../workspaceProjection";
+import type { HistoryFilter, ProjectLog } from "../workspaceProjection";
+import type { Task } from "../../features/tasks/task";
 
 type HistoryTaskActions = {
   lifecycleBusy: boolean;

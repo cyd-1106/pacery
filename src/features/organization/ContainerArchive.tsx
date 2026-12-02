@@ -1,9 +1,7 @@
-import { format, localizeMessage, t } from "./shared/i18n/locale";
+import { format, localizeMessage, t } from "../../shared/i18n/locale";
 import { useEffect, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
-import type { Area } from "./AreaNameDialog";
-import type { Project } from "./ProjectDialog";
-import type { Heading } from "./HeadingDeleteDialog";
+import type { Area, Project, Heading } from "./organization";
 
 export type ContainerTarget = { kind: "area" | "project"; id: string; name: string };
 type ArchivedItem = { id: string; name: string; areaName: string | null; parentArchived: boolean };

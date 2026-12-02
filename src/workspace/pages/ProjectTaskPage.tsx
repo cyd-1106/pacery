@@ -1,9 +1,10 @@
 import type { ReactNode } from "react";
-import type { Heading } from "../../HeadingDeleteDialog";
-import { ActionDisclosure } from "../../ActionDisclosure";
-import { destinationKey } from "../../TaskMove";
+import type { Heading } from "../../features/organization/organization";
+import { ActionDisclosure } from "../../shared/ui/ActionDisclosure";
+import { destinationKey } from "../../features/tasks/taskDestinations";
 import { format, t } from "../../shared/i18n/locale";
-import type { Task, projectWorkspace } from "../workspaceProjection";
+import type { Task } from "../../features/tasks/task";
+import type { projectWorkspace } from "../workspaceProjection";
 
 export function ProjectTaskPage({
   projectId, headingStatus, projectHeadings, projectGroups, blocked, focusSection, openHeadingDialog, moveHeading, taskList, onRetry,

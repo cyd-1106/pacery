@@ -1,9 +1,9 @@
-import { format, localizeMessage, t } from "./shared/i18n/locale";
+import { format, localizeMessage, t } from "../../shared/i18n/locale";
 import { useEffect, useRef, useState } from "react";
 import type { FormEvent } from "react";
 
-import { tagTargetKey } from "./features/tags/catalog";
-import type { TagCatalog, TagEdit, TagTarget } from "./features/tags/catalog";
+import { tagTargetKey } from "./catalog";
+import type { TagCatalog, TagEdit, TagTarget } from "./catalog";
 
 export function TagDialog({ mode, catalog, tasks, projects, selectedProjects, onEdit, onClose }: {
   mode: "manage" | "assign";

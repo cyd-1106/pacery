@@ -1,8 +1,8 @@
 import type { ComponentProps, KeyboardEventHandler, MouseEventHandler, PointerEventHandler, ReactNode } from "react";
-import { checklistProgress } from "../../TaskReadPreview";
+import { checklistProgress } from "./TaskReadPreview";
 import { format, t } from "../../shared/i18n/locale";
 import { formatDay } from "../scheduling/calendar";
-import type { Task } from "../../workspace/workspaceProjection";
+import type { Task } from "./task";
 
 export function Deadline({ day, today }: { day: string; today: string }) {
   return <time className="task-deadline" dateTime={day} data-overdue={day < today || undefined}>

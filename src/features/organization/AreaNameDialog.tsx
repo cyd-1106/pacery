@@ -1,9 +1,8 @@
-import { localizeMessage, t } from "./shared/i18n/locale";
+import { localizeMessage, t } from "../../shared/i18n/locale";
 import { useEffect, useRef, useState } from "react";
 import type { FormEvent } from "react";
 import { invoke } from "@tauri-apps/api/core";
-
-export type Area = { id: string; name: string };
+import type { Area } from "./organization";
 
 type Props = {
   area: Area | null;

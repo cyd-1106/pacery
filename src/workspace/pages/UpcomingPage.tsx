@@ -1,7 +1,8 @@
 import type { ReactNode } from "react";
-import type { Project } from "../../ProjectDialog";
+import type { Project } from "../../features/organization/organization";
 import { format, t } from "../../shared/i18n/locale";
-import type { Task, UpcomingRow } from "../workspaceProjection";
+import type { Task } from "../../features/tasks/task";
+import type { UpcomingRow } from "../workspaceProjection";
 import type { UpcomingNode } from "../../features/scheduling/dateViews";
 import { formatDay } from "../../features/scheduling/calendar";
 

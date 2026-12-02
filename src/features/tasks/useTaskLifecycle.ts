@@ -1,9 +1,9 @@
 import { invoke } from "@tauri-apps/api/core";
 import { useEffect, useRef, useState } from "react";
 import type { Dispatch, RefObject, SetStateAction } from "react";
-import type { ChecklistHistory } from "../../Checklist";
+import type { ChecklistHistory } from "./Checklist";
 import { format, t } from "../../shared/i18n/locale";
-import type { Task } from "../../workspace/workspaceProjection";
+import type { Task } from "./task";
 import type { BusinessHistory, PurgeTarget, SelectionContext, TaskWriteWithProjects } from "../../workspace/workspaceTypes";
 
 export type TaskAction = "complete" | "cancel" | "restore" | "trash" | "restoreFromTrash";

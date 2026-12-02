@@ -1,8 +1,8 @@
 import type { ComponentProps, MouseEventHandler, ReactNode, Ref } from "react";
 import { openUrl } from "@tauri-apps/plugin-opener";
-import { ActionDisclosure } from "../../ActionDisclosure";
-import { Checklist } from "../../Checklist";
-import { noteLinks } from "../../TaskReadPreview";
+import { ActionDisclosure } from "../../shared/ui/ActionDisclosure";
+import { Checklist } from "./Checklist";
+import { noteLinks } from "./TaskReadPreview";
 import { format, t } from "../../shared/i18n/locale";
 
 type CompositionHandlers = Pick<ComponentProps<"textarea">, "onCompositionStart" | "onCompositionEnd">;

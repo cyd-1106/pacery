@@ -1,11 +1,10 @@
 import { invoke } from "@tauri-apps/api/core";
 import { useEffect, useRef, useState } from "react";
-import type { Area } from "../AreaNameDialog";
-import type { ArchivedContainers, ContainerWorkspace } from "../ContainerArchive";
-import type { Heading } from "../HeadingDeleteDialog";
-import type { Project } from "../ProjectDialog";
+import type { Area, Heading, Project } from "../features/organization/organization";
+import type { ArchivedContainers, ContainerWorkspace } from "../features/organization/ContainerArchive";
 import type { TagCatalog } from "../features/tags/catalog";
-import type { ProjectLog, Task } from "./workspaceProjection";
+import type { ProjectLog } from "./workspaceProjection";
+import type { Task } from "../features/tasks/task";
 import type { ArchiveView, BusinessHistory, LoadStatus, QuickEntryUpdate, TaskProjection, TaskWrite, TaskWriteWithProjects, TrashOrigin } from "./workspaceTypes";
 import type { View } from "./views";
 

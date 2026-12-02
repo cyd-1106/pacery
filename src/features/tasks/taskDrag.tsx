@@ -1,0 +1,214 @@
+import { format, t } from "../../shared/i18n/locale";
+import { useEffect, useEffectEvent, useRef, useState } from "react";
+import type { PointerEvent as ReactPointerEvent, ReactNode } from "react";
+import { destinationKey } from "./taskDestinations";
+import type { MoveOption } from "./taskDestinations";
+
+export type Placement = { taskId: string; side: "before" | "after" };
+export const todayOrderDestination = "today-order";
+
+type DropTarget = {
+  element: HTMLElement;
+  key: string;
+  placement: Placement | null;
+  title: string | undefined;
+  reason: string | null;
+};
+
+export type DragPreview<T> = { x: number; y: number; count: number; source: T; target: DropTarget | null };
+type DragTask = { id: string };
+
+type Gesture<T> = {
+  id: number;
+  x: number;
+  y: number;
+  sources: T[];
+  ids: Set<string>;
+  destinations: Set<string>;
+  blockedReason: string | null;
+  active: boolean;
+};
+
+function hitTest(under: Element | null, y: number, current: Gesture<DragTask>, targetKind: "move" | "date"): DropTarget | null {
+  if (targetKind === "date") {
+    const element = under?.closest<HTMLElement>("[data-upcoming-day]");
+    const key = element?.dataset.upcomingDay;
+    if (!element || !key) return null;
+    return {
+      element, key, placement: null, title: undefined,
+      reason: current.blockedReason ?? (current.destinations.has(key) ? t("Already on this date") : null),
+    };
+  }
+  const element = under?.closest<HTMLElement>("[data-move-target]");
+  const key = element?.dataset.moveTarget;
+  if (!element || !key) return null;
+  const taskId = element.dataset.moveRow;
+  if (!taskId) return {
+    element, key, placement: null, title: undefined,
+    reason: current.destinations.size === 1 && current.destinations.has(key) ? t("Already in this destination") : null,
+  };
+  const bounds = element.getBoundingClientRect();
+  const side = y < bounds.top + bounds.height / 2 ? "before" : "after";
+  return {
+    element, key, placement: { taskId, side }, title: element.dataset.moveTitle,
+    reason: current.ids.has(taskId) ? t("This task is part of the drag") : null,
+  };
+}
+
+function scrollAtEdge(under: Element | null, y: number) {
+  const pane = under?.closest<HTMLElement>(".page, .sidebar");
+  if (!pane) return;
+  const { top, bottom } = pane.getBoundingClientRect();
+  const edge = Math.min(48, (bottom - top) / 2);
+  const distance = y < top + edge ? y - top - edge : Math.max(0, y - bottom + edge);
+  if (distance) pane.scrollTop += Math.sign(distance) * Math.ceil(Math.abs(distance) / 4);
+}
+
+export function PointerDropPreview<T>({ preview, reason, children }: {
+  preview: DragPreview<T>; reason: string | null; children: ReactNode;
+}) {
+  const { x, y, target } = preview;
+  useEffect(() => {
+    if (!target || reason) return;
+    target.element.dataset.dropActive = target.placement?.side ?? "destination";
+    return () => { delete target.element.dataset.dropActive; };
+  }, [target, reason]);
+
+  return <div className="task-drag-preview" data-invalid={Boolean(reason)} aria-hidden="true"
+    style={{ left: Math.max(8, Math.min(x + 14, window.innerWidth - 272)),
+      top: y > window.innerHeight - 140 ? Math.max(8, y - 12) : Math.max(8, y + 14),
+      transform: y > window.innerHeight - 140 ? "translateY(-100%)" : undefined }}>
+    {children}
+    {reason && <span>{reason}</span>}
+  </div>;
+}
+
+export function TaskDragPreview({ preview, options }: { preview: DragPreview<DragTask>; options: MoveOption[] }) {
+  const { count, target } = preview;
+  const option = target && options.find(({ destination }) => destinationKey(destination) === target.key);
+  const label = target?.key === todayOrderDestination ? t("Today") : option?.label;
+  const reason = target?.reason ?? (label ? null : t("Drop on a task or destination"));
+
+  return <PointerDropPreview preview={preview} reason={reason}>
+    <strong>{count === 1 ? t("1 task") : format("{count} tasks", { count })}</strong>
+    {label && <span>{label}</span>}
+    {!reason && target?.placement && <span>
+      {target.placement.side === "before" ? t("Before") : t("After")} {target.title}
+    </span>}
+  </PointerDropPreview>;
+}
+
+export function useTaskDrag<T extends DragTask>(
+  onDrop: (sources: T[], target: string, placement: Placement | null) => void, targetKind: "move" | "date" = "move",
+  validate?: (sources: T[], key: string, placement: Placement | null) => string | null,
+) {
+  const gesture = useRef<Gesture<T> | null>(null);
+  const canceledPointer = useRef<number | null>(null);
+  const suppressClick = useRef(false);
+  const [preview, setPreview] = useState<DragPreview<T> | null>(null);
+  const drop = useEffectEvent(onDrop);
+  const validateDrop = useEffectEvent((current: Gesture<T>, target: DropTarget) => {
+    if (!target.reason) target.reason = validate?.(current.sources, target.key, target.placement) ?? null;
+  });
+
+  useEffect(() => {
+    let frame = 0;
+    function clear() {
+      cancelAnimationFrame(frame);
+      gesture.current = null;
+      setPreview(null);
+    }
+
+    function updatePreview() {
+      const current = gesture.current;
+      if (!current?.active) return;
+      const { x, y } = current;
+      const under = document.elementFromPoint(x, y);
+      scrollAtEdge(under, y);
+      const target = hitTest(document.elementFromPoint(x, y), y, current, targetKind);
+      if (target) validateDrop(current, target);
+      setPreview((previous) => {
+        if (previous?.x === x && previous.y === y && previous.target?.element === target?.element
+            && previous.target?.key === target?.key && previous.target?.title === target?.title
+            && previous.target?.placement?.side === target?.placement?.side
+            && previous.target?.reason === target?.reason) return previous;
+        return { x, y, target, count: current.sources.length, source: current.sources[0] };
+      });
+      frame = requestAnimationFrame(updatePreview);
+    }
+
+    function move(event: PointerEvent) {
+      const current = gesture.current;
+      if (!current || event.pointerId !== current.id) return;
+      if (event.buttons === 0) {
+        clear();
+        return;
+      }
+      if (!current.active && Math.hypot(event.clientX - current.x, event.clientY - current.y) < 7) return;
+      current.x = event.clientX;
+      current.y = event.clientY;
+      if (!current.active) {
+        current.active = true;
+        updatePreview();
+      }
+      event.preventDefault();
+    }
+
+    function release(event: PointerEvent) {
+      const current = gesture.current;
+      if (canceledPointer.current === event.pointerId) {
+        canceledPointer.current = null;
+      } else {
+        if (!current || event.pointerId !== current.id) return;
+        clear();
+        if (!current.active) return;
+      }
+      suppressClick.current = true;
+      window.setTimeout(() => { suppressClick.current = false; }, 0);
+      if (!current?.active) return;
+      const target = hitTest(document.elementFromPoint(event.clientX, event.clientY), event.clientY, current, targetKind);
+      if (target) validateDrop(current, target);
+      if (target && !target.reason) drop(current.sources, target.key, target.placement);
+    }
+
+    function cancel(event: PointerEvent) {
+      if (event.pointerId === gesture.current?.id) clear();
+    }
+
+    function escape(event: KeyboardEvent) {
+      if (event.key === "Escape" && gesture.current?.active) {
+        event.preventDefault();
+        event.stopPropagation();
+        canceledPointer.current = gesture.current.id;
+        clear();
+      }
+    }
+
+    window.addEventListener("pointermove", move);
+    window.addEventListener("pointerup", release);
+    window.addEventListener("pointercancel", cancel);
+    window.addEventListener("blur", clear);
+    window.addEventListener("keydown", escape, true);
+    return () => {
+      window.removeEventListener("pointermove", move);
+      window.removeEventListener("pointerup", release);
+      window.removeEventListener("pointercancel", cancel);
+      window.removeEventListener("blur", clear);
+      window.removeEventListener("keydown", escape, true);
+      cancelAnimationFrame(frame);
+      gesture.current = null;
+    };
+  }, [targetKind]);
+
+  function start(event: ReactPointerEvent, sources: T[], destinations: Set<string>, blockedReason: string | null = null) {
+    if (!sources.length || gesture.current || event.button !== 0 || !event.isPrimary || event.pointerType === "touch"
+        || event.shiftKey || event.metaKey || event.ctrlKey || event.altKey) return;
+    canceledPointer.current = null;
+    gesture.current = {
+      id: event.pointerId, x: event.clientX, y: event.clientY, sources, destinations,
+      ids: new Set(sources.map(({ id }) => id)), active: false, blockedReason,
+    };
+  }
+
+  return { dragging: preview !== null, preview, start, suppressClick };
+}

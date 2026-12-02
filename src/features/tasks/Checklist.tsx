@@ -1,9 +1,9 @@
-import { format, t } from "./shared/i18n/locale";
+import { format, t } from "../../shared/i18n/locale";
 import { useEffect, useEffectEvent, useRef, useState } from "react";
 import type { FormEvent, KeyboardEvent } from "react";
-import { ActionDisclosure, closeActionDisclosure } from "./ActionDisclosure";
+import { ActionDisclosure, closeActionDisclosure } from "../../shared/ui/ActionDisclosure";
+import type { ChecklistItem } from "./task";
 
-export type ChecklistItem = { id: string; text: string; done: boolean };
 export type ChecklistHistory = { undo: ChecklistItem[][]; redo: ChecklistItem[][] };
 
 type Props = {
