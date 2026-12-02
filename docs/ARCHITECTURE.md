@@ -101,8 +101,10 @@ macOS Release 从项目根目录运行以下命令。对外发行使用 Develope
 
 ```sh
 ./node_modules/.bin/tauri build --bundles app,dmg --ci -- --locked
-shasum -a 256 /path/to/Pacery_0.1.0_aarch64.dmg
+shasum -a 256 /path/to/Pacery_1.0.0_aarch64.dmg
 ```
+
+[发布工作流](../.github/workflows/release.yml)在推送匹配 `v*.*.*` 的分支时构建 Release 安装包。Windows 产物为 x64 NSIS 安装程序，macOS 产物为包含 Apple Silicon 和 Intel 架构的 Universal DMG。安装包可在该次 GitHub Actions 运行的 Artifacts 区域下载。macOS CI 产物使用临时签名，Windows CI 产物未签名。正式发行另行签名并验收。
 
 升级演练使用隔离资料目录。回滚前退出所有 Pacery 窗口，整体保留当前资料目录（包括 SQLite 的 WAL 和 SHM），在另一个空目录中用升级前副本作为 `pacery.sqlite3` 启动原版本。核对稳定 ID、内容和版本号后再切换使用。用户可通过应用内「预览备份」恢复独立的 `.pacery-backup` 快照。升级快照和应用内备份有各自的文件标识和恢复入口。
 
