@@ -18,7 +18,7 @@
   flex-direction: column;
   align-items: stretch;
   gap: 12px;
-  background: var(--forest);
+  background: var(--sidebar-surface);
   color: var(--sidebar-ink);
   padding: 24px clamp(12px, 1.65vw, 20px) 12px;
   overflow: auto;
@@ -62,7 +62,7 @@
 .workspace[data-native-titlebar] > .workspace-frame { grid-template-rows: 30px minmax(0, 1fr) auto; }
 .workspace-titlebar {
   grid-column: 1 / -1;
-  background: linear-gradient(to right, var(--forest) var(--sidebar-width), var(--paper) var(--sidebar-width));
+  background: linear-gradient(to right, var(--sidebar-surface) var(--sidebar-width), var(--paper) var(--sidebar-width));
   user-select: none;
 }
 .workspace-tools {
@@ -579,7 +579,7 @@ dialog p.error { color: var(--danger); }
 @media (max-width: 570px) {
   .workspace-frame { grid-template-columns: 1fr; grid-template-rows: auto minmax(0, 1fr) auto; }
   .workspace[data-native-titlebar] > .workspace-frame { grid-template-rows: 30px auto minmax(0, 1fr) auto; }
-  .workspace-titlebar { background: var(--forest); }
+  .workspace-titlebar { background: var(--sidebar-surface); }
   .workspace-settings-button { margin-inline-start: 0; }
   .workspace-nav { position: relative; z-index: 3; display: block; min-width: 0; }
   .compact-navigation {
@@ -588,7 +588,7 @@ dialog p.error { color: var(--danger); }
     justify-content: space-between;
     gap: 10px;
     padding: 5px 12px;
-    background: var(--forest);
+    background: var(--sidebar-surface);
     color: var(--sidebar-ink);
   }
   .compact-view-title {

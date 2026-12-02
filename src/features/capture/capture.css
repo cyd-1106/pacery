@@ -22,15 +22,6 @@ dialog.capture-dialog[open] {
   width: min(660px, calc(100% - 36px));
   max-height: calc(100% - 32px);
   overflow: auto;
-  color-scheme: dark;
-  --capture-control: color-mix(in srgb, var(--forest) 96%, transparent);
-  --capture-control-border: var(--sidebar-muted);
-  --capture-ink: var(--sidebar-ink);
-  --capture-secondary: var(--sidebar-muted);
-  --capture-surface: color-mix(in srgb, var(--forest) 98%, transparent);
-  --capture-focus: var(--sidebar-marker);
-  --capture-warning: #ffd6a1;
-  --capture-danger: #ffc0ad;
 }
 
 dialog.capture-dialog::backdrop { background: transparent; }
@@ -50,7 +41,20 @@ dialog.capture-dialog::backdrop { background: transparent; }
   border-radius: 28px;
 }
 
-.capture-form { padding: 15px 19px; }
+.capture-form {
+  color-scheme: light;
+  --capture-control: #fbfcf7;
+  --capture-surface: #e7efe3;
+  --capture-highlight: #d4e3d4;
+  --capture-border: #748779;
+  --capture-ink: #23382c;
+  --capture-secondary: #46584b;
+  --capture-action: #315d46;
+  --capture-action-hover: #284e3a;
+  --capture-warning: #774818;
+  --capture-danger: #923d2c;
+  padding: 15px 19px;
+}
 .quick-entry .capture-form { flex: none; margin-block: auto; }
 .capture-panel .capture-form { padding: 6px; }
 
@@ -62,13 +66,14 @@ dialog.capture-dialog::backdrop { background: transparent; }
 }
 
 .capture-form :is(input, select, .capture-more) {
-  color: var(--capture-ink, var(--ink));
-  background: var(--capture-control, var(--surface));
-  border-color: var(--capture-control-border, var(--input-border));
+  color: var(--capture-ink);
+  background: var(--capture-control);
+  border-color: var(--capture-border);
 }
 .capture-form :is(input, select, button):focus-visible {
-  outline-color: var(--capture-focus, var(--focus));
+  outline-color: var(--capture-action);
   outline-offset: 2px;
+  box-shadow: 0 0 0 2px var(--capture-control);
 }
 
 .capture-line input {
@@ -78,7 +83,7 @@ dialog.capture-dialog::backdrop { background: transparent; }
   border-radius: 999px;
   font-size: clamp(16px, 3.5vw, 23px);
 }
-.capture-line input::placeholder { color: var(--capture-secondary, var(--secondary)); }
+.capture-line input::placeholder { color: var(--capture-secondary); }
 
 .capture-line button {
   height: 44px;
@@ -97,37 +102,35 @@ dialog.capture-dialog::backdrop { background: transparent; }
 }
 .capture-line .capture-more:not(:disabled):hover,
 .capture-line .capture-more[aria-expanded="true"] {
-  color: var(--forest);
-  background: var(--sidebar-marker);
-  border-color: var(--sidebar-marker);
+  color: var(--capture-ink);
+  background: var(--capture-highlight);
+  border-color: var(--capture-border);
 }
-.capture-panel .capture-submit:not(:disabled) {
-  color: var(--forest);
-  background: var(--sidebar-marker);
+.capture-line .capture-submit:not(:disabled) {
+  color: var(--capture-control);
+  background: var(--capture-action);
 }
-.capture-panel .capture-submit:disabled {
-  color: var(--sidebar-muted);
-  background: var(--capture-control);
-  border-color: var(--capture-control-border);
+.capture-line .capture-submit:not(:disabled):hover { background: var(--capture-action-hover); }
+.capture-line .capture-submit:disabled {
+  color: var(--capture-secondary);
+  background: var(--capture-surface);
+  border-color: var(--capture-border);
 }
 
 .capture-location, .capture-error, .capture-warning {
   width: fit-content;
   max-width: 100%;
   margin: 6px 0 0;
-  padding-inline: 12px;
-  color: var(--capture-secondary, var(--secondary));
+  padding: 4px 12px;
+  color: var(--capture-secondary);
+  background: var(--capture-surface);
+  border-radius: 12px;
   font-size: 12px;
   line-height: 1.4;
   overflow-wrap: anywhere;
 }
-.capture-panel :is(.capture-location, .capture-error, .capture-warning) {
-  padding: 4px 12px;
-  background: var(--capture-surface);
-  border-radius: 12px;
-}
-.capture-form .capture-error { color: var(--capture-danger, var(--danger)); }
-.capture-warning { color: var(--capture-warning, var(--accent)); }
+.capture-form .capture-error { color: var(--capture-danger); }
+.capture-warning { color: var(--capture-warning); }
 
 .capture-options[hidden] { display: none; }
 .capture-options {
@@ -137,16 +140,16 @@ dialog.capture-dialog::backdrop { background: transparent; }
   min-width: 0;
   margin: 12px 0 0;
   padding: 12px;
-  border: 1px solid var(--capture-control-border, var(--rule));
+  border: 1px solid var(--capture-border);
   border-radius: 20px;
-  color: var(--capture-ink, var(--ink));
-  background: var(--capture-surface, var(--surface));
+  color: var(--capture-ink);
+  background: var(--capture-surface);
 }
 .capture-project { grid-column: 1 / -1; }
 .capture-options :is(label, small) {
   display: block;
   margin: 0 0 4px 5px;
-  color: var(--capture-secondary, var(--secondary));
+  color: var(--capture-secondary);
   font-size: 12px;
 }
 .capture-options small { margin-block: 4px 0; }
@@ -163,7 +166,7 @@ dialog.capture-dialog::backdrop { background: transparent; }
   inset: 0 10px;
   display: flex;
   align-items: center;
-  color: var(--capture-secondary, var(--secondary));
+  color: var(--capture-secondary);
   font-size: 13px;
   pointer-events: none;
 }
@@ -177,23 +180,22 @@ dialog.capture-dialog::backdrop { background: transparent; }
   border-radius: 999px;
   font-size: 12px;
 }
-.capture-panel .capture-reset {
+.capture-form .capture-reset {
   background: var(--capture-control);
   color: var(--capture-ink);
-  border-color: var(--capture-control-border);
+  border-color: var(--capture-border);
 }
 
 @media (max-width: 400px) {
-  .capture-form { padding: 7px 10px; }
+  .capture-form { padding: 5px 10px 3px; }
   .capture-line { gap: 6px; }
-  .capture-line input { min-height: 38px; padding-inline: 12px; }
+  .capture-line input { height: 38px; min-height: 38px; padding: 5px 12px; }
   .capture-line button { height: 34px; padding-inline: 9px; }
   .capture-line .capture-more { width: 34px; }
-  .capture-location { margin-block-start: 4px; }
+  .capture-location { margin-block-start: 4px; padding-block: 2px; }
 }
 
 @media (prefers-reduced-transparency: reduce) {
-  .capture-panel { --capture-control: var(--forest); --capture-surface: var(--forest); }
   .quick-entry { background: var(--surface); }
   .workspace[data-capture-open] > .workspace-frame { filter: none; }
 }
