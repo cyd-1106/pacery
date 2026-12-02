@@ -31,7 +31,7 @@ dialog.capture-dialog {
 
 dialog.capture-dialog::backdrop { background: transparent; }
 
-.workspace[data-capture-open] > :is(.workspace-nav, .workspace-body, .workspace-tools) {
+.workspace[data-capture-open] > .workspace-frame {
   filter: blur(4px);
 }
 
@@ -39,30 +39,10 @@ dialog.capture-dialog::backdrop { background: transparent; }
 
 .capture-line {
   display: grid;
-  grid-template-columns: auto minmax(0, 1fr) auto;
+  grid-template-columns: minmax(0, 1fr) auto;
   align-items: center;
   gap: 10px;
 }
-
-.capture-glyph {
-  position: relative;
-  width: 23px;
-  height: 23px;
-  margin-inline: 3px;
-  color: var(--secondary);
-  border: 1.5px solid currentColor;
-  border-radius: 50%;
-}
-.capture-glyph::before, .capture-glyph::after {
-  position: absolute;
-  inset: 50% auto auto 50%;
-  width: 9px;
-  height: 1.5px;
-  background: currentColor;
-  transform: translate(-50%, -50%);
-  content: "";
-}
-.capture-glyph::after { transform: translate(-50%, -50%) rotate(90deg); }
 
 .capture-line input {
   width: 100%;
@@ -84,7 +64,7 @@ dialog.capture-dialog::backdrop { background: transparent; }
 }
 
 .capture-location, .capture-error {
-  margin: 4px 0 0 39px;
+  margin: 4px 0 0;
   color: var(--secondary);
   font-size: 12px;
   line-height: 1.4;
@@ -104,13 +84,11 @@ dialog.capture-dialog::backdrop { background: transparent; }
 @media (max-width: 400px) {
   .capture-form { padding: 6px 9px; }
   .capture-line { gap: 6px; }
-  .capture-glyph { width: 18px; height: 18px; margin-inline: 1px; }
   .capture-line input { min-height: 38px; }
   .capture-line button { padding-inline: 8px; }
-  .capture-location, .capture-error { margin-inline-start: 26px; }
 }
 
 @media (prefers-reduced-transparency: reduce) {
   .capture-surface { --capture-fill: var(--surface); }
-  .workspace[data-capture-open] > :is(.workspace-nav, .workspace-body, .workspace-tools) { filter: none; }
+  .workspace[data-capture-open] > .workspace-frame { filter: none; }
 }

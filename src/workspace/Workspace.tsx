@@ -177,7 +177,7 @@ export default function Workspace() {
   const [lifecycleBusy, setLifecycleBusy] = useState(false);
   const [lifecycleError, setLifecycleError] = useState("");
   const [title, setTitle] = useState("");
-  const [captureDraft, setCaptureDraft] = useState<{ id: string; projectId: string | null; label: string } | null>(null);
+  const [captureDraft, setCaptureDraft] = useState<{ id: string; projectId: string | null; label: string | null } | null>(null);
   const captureTrigger = useRef<HTMLElement | null>(null);
   const [saving, setSaving] = useState(false);
   const [saveError, setSaveError] = useState<"write" | "destination" | null>(null);
@@ -413,7 +413,7 @@ export default function Workspace() {
   function openCapture(trigger = document.activeElement) {
     if (!captureReady || document.querySelector("dialog[open]")) return;
     captureTrigger.current = trigger instanceof HTMLElement ? trigger : null;
-    setCaptureDraft({ id: crypto.randomUUID(), projectId, label: project?.title ?? t("Inbox") });
+    setCaptureDraft({ id: crypto.randomUUID(), projectId, label: project?.title ?? null });
   }
 
   function closeCapture() {
@@ -1425,6 +1425,7 @@ export default function Workspace() {
           dateDrag.suppressClick.current = false;
         }
       }}>
+      <div className="workspace-frame">
       {dateDrag.preview && <UpcomingDragPreview preview={dateDrag.preview} />}
       {taskDrag.preview && <TaskDragPreview preview={taskDrag.preview} options={moveOptions} />}
       <a className="sr-only skip-link" href={`#${view}`} onClick={(event) => {
@@ -1771,6 +1772,7 @@ export default function Workspace() {
         <button id="workspace-settings-title" ref={settingsButton} className="secondary workspace-settings-button" type="button"
           aria-haspopup="dialog" onClick={() => setWorkspaceSettingsOpen(true)}>{t("Workspace settings")}</button>
       </div>
+      </div>
       {captureDraft && <CaptureDialog title={title} busy={saving} blocked={captureTargetMissing}
         destination={captureDraft.label}
         error={captureTargetMissing ? t("This capture destination is unavailable.")
@@ -1794,11 +1796,11 @@ export default function Workspace() {
           onClick={(event) => openTags("assign", event.currentTarget)}>{t("Tag projects…")}</button>}
         {quickEntryAvailable && <button className="secondary" type="button" id="quick-entry-shortcut-settings"
           onClick={(event) => openShortcutSettings(event.currentTarget)}>{t("Quick Entry Shortcut…")}</button>}
-        <DataTools restoreBlocked={taskWriteBusy || projectWorking || headingWorking || restoringContainer !== null || Boolean(editDraft)}
-          onRestored={refreshRestoredWorkspace} />
         {quickEntryShortcut && !quickEntryShortcut.registered && <p className="shortcut-conflict" role="status">
           {format("“{keys}” is unavailable.", { keys: quickEntryShortcut.accelerator })}
         </p>}
+        <DataTools restoreBlocked={taskWriteBusy || projectWorking || headingWorking || restoringContainer !== null || Boolean(editDraft)}
+          onRestored={refreshRestoredWorkspace} />
       </dialog>
       {selectionMenuOpen && showSelectionDock && <dialog className="selection-menu" ref={selectionMenu}
         aria-labelledby="selection-menu-title" onCancel={(event) => { event.preventDefault(); closeSelectionMenu(); }}>

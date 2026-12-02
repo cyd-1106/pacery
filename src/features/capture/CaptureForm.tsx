@@ -4,7 +4,7 @@ import { format, t } from "../../shared/i18n/locale";
 
 export function CaptureForm({ input, destination, title, busy, blocked, error, onTitleChange, onSave, onCancel }: {
   input: RefObject<HTMLInputElement | null>;
-  destination: string;
+  destination: string | null;
   title: string;
   busy: boolean;
   blocked?: boolean;
@@ -35,7 +35,6 @@ export function CaptureForm({ input, destination, title, busy, blocked, error, o
     }} onCompositionStart={() => { composition.current.active = true; }}
       onCompositionEnd={() => { composition.current = { active: false, endedAt: performance.now() }; }}>
       <div className="capture-line">
-        <span className="capture-glyph" aria-hidden="true" />
         <label className="sr-only" htmlFor="task-title">{t("New task")}</label>
         <input id="task-title" ref={input} value={title} readOnly={busy} aria-describedby="capture-destination"
           onChange={(event) => onTitleChange(event.target.value)} placeholder={t("What needs doing?")} autoComplete="off" />
@@ -43,7 +42,9 @@ export function CaptureForm({ input, destination, title, busy, blocked, error, o
           {busy ? t("Adding…") : t("Add task")}
         </button>
       </div>
-      <p className="capture-location" id="capture-destination">{format("Save to {name}", { name: destination })}</p>
+      <p className="capture-location" id="capture-destination">{destination === null
+        ? t("New tasks are quickly saved to Inbox")
+        : format("New tasks are quickly saved to {name}", { name: destination })}</p>
       {error && <p className="capture-error error" role="alert">{error}</p>}
     </form>
   );

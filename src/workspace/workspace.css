@@ -1,6 +1,8 @@
-.workspace {
+.workspace { --sidebar-width: clamp(178px, 22vw, 248px); }
+
+.workspace-frame {
   display: grid;
-  --sidebar-width: clamp(178px, 22vw, 248px);
+  background: var(--paper);
   grid-template-columns: var(--sidebar-width) minmax(0, 1fr);
   grid-template-rows: minmax(0, 1fr) auto;
   height: 100vh;
@@ -57,7 +59,7 @@
 .projects-navigation > button, .history-navigation { color: var(--sidebar-muted); }
 .workspace-settings .shortcut-conflict { margin: 6px 10px; color: var(--secondary); font-size: 13px; overflow-wrap: anywhere; }
 .history-navigation { border-block-start: 1px solid var(--sidebar-rule); padding-block-start: 10px; }
-.workspace[data-native-titlebar] { grid-template-rows: 30px minmax(0, 1fr) auto; }
+.workspace[data-native-titlebar] > .workspace-frame { grid-template-rows: 30px minmax(0, 1fr) auto; }
 .workspace-titlebar {
   grid-column: 1 / -1;
   background: linear-gradient(to right, var(--forest) var(--sidebar-width), var(--paper) var(--sidebar-width));
@@ -575,8 +577,8 @@ dialog p.error { color: var(--danger); }
 }
 
 @media (max-width: 570px) {
-  .workspace { grid-template-columns: 1fr; grid-template-rows: auto minmax(0, 1fr) auto; }
-  .workspace[data-native-titlebar] { grid-template-rows: 30px auto minmax(0, 1fr) auto; }
+  .workspace-frame { grid-template-columns: 1fr; grid-template-rows: auto minmax(0, 1fr) auto; }
+  .workspace[data-native-titlebar] > .workspace-frame { grid-template-rows: 30px auto minmax(0, 1fr) auto; }
   .workspace-titlebar { background: var(--forest); }
   .workspace-settings-button { margin-inline-start: 0; }
   .workspace-nav { position: relative; z-index: 3; display: block; min-width: 0; }

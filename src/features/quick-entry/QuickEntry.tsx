@@ -59,7 +59,7 @@ export default function QuickEntry() {
 
   return (
     <main className="quick-entry capture-surface" aria-label={t("Quick Entry")}>
-      <CaptureForm input={input} destination={t("Inbox")} title={title} busy={busy}
+      <CaptureForm input={input} destination={null} title={title} busy={busy}
         error={error && `${error} ${t("Your draft is still here.")}`}
         onTitleChange={setTitle} onSave={() => void finish(true)} onCancel={() => void finish(false)} />
     </main>
