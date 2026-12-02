@@ -79,6 +79,8 @@ Rust 侧的 `inbox.rs` 共 3,311 行，其中 `#[cfg(test)] mod tests` 从第 1,
 
 第 2 批已完成。工作区列表投影和标签匹配已提取，9 项 Node 测试通过。macOS WKWebView 使用隔离库验证 Today 标签筛选、Upcoming 双日期节点及第二节点退出编辑后回焦。同时复现回放差异。在 Inbox 完成一条未加标签的任务，再到启用了标签筛选的 Today 选中可见任务，执行撤销后，SQLite 恢复了被筛掉的任务，界面清空了原选区，焦点回到 Today 标题。回放选区修正另行验证。
 
+第 3 批已完成。任务行和行内编辑由任务组件渲染，Today、Upcoming、项目任务分组、Logbook 和 Trash 使用独立页面组件。主题、工作区、Quick Entry 和减少动态效果规则按原层叠顺序加载，生产 CSS 产物与拆分前一致。macOS WKWebView 用隔离库验证 760×540／200%、201 条虚拟列表和行高测量、Upcoming 第二节点、键盘编辑与回焦、独立日期写入以及完成失败、重试和撤销。
+
 | 批次 | 改动 | 验证 |
 |---|---|---|
 | 1 · 目录归位 | 将已有模块按职责放入 `features/`，首批整理 `quick-entry/`、`search/`、`data-tools/` 与 `scheduling/`。本地化放入 `shared/i18n/`。只更新导入、测试路径和架构链接，保持文件内容和样式顺序。App、主样式及跨多个流程的移动和选择模块暂留原处。 | `yarn build`、6 项 Node 日期测试。macOS 主窗口与 Quick Entry 启动，快速查找、设置中的数据工具、行内日期入口可打开并取消。 |

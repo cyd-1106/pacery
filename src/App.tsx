@@ -3,11 +3,9 @@ import { useCallback, useEffect, useEffectEvent, useLayoutEffect, useRef, useSta
 import type { FormEvent, KeyboardEvent, MouseEvent, PointerEvent } from "react";
 import { invoke, isTauri } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
-import { openUrl } from "@tauri-apps/plugin-opener";
 import { ActionDisclosure, closeActionDisclosure } from "./ActionDisclosure";
 import { AreaNameDialog, NameDialog } from "./AreaNameDialog";
 import type { Area } from "./AreaNameDialog";
-import { Checklist } from "./Checklist";
 import type { ChecklistHistory, ChecklistItem } from "./Checklist";
 import { ContainerArchiveDialog, ContainerArchiveList } from "./ContainerArchive";
 import type { ArchivedContainers, ContainerTarget, ContainerWorkspace } from "./ContainerArchive";
@@ -28,19 +26,25 @@ import { dayOffset, formatDay } from "./features/scheduling/calendar";
 import { TagDialog } from "./Tags";
 import { createTagFilter } from "./features/tags/catalog";
 import type { TagCatalog, TagEdit, TagTarget } from "./features/tags/catalog";
-import { checklistProgress, noteLinks, TaskReadPreview } from "./TaskReadPreview";
+import { TaskReadPreview } from "./TaskReadPreview";
 import type { TaskContentSection } from "./TaskReadPreview";
 import { QuickFind } from "./features/search/QuickFind";
 import type { SearchHit } from "./features/search/QuickFind";
 import { QuickEntryShortcutDialog, useQuickEntryShortcut } from "./features/quick-entry/QuickEntryShortcut";
 import type { ShortcutStatus } from "./features/quick-entry/QuickEntryShortcut";
 import { byDeadline, historyByDay, isAnytime, startsTomorrow, stepSelection, upcomingNodes } from "./features/scheduling/dateViews";
-import type { TodaySection, UpcomingNode } from "./features/scheduling/dateViews";
+import type { UpcomingNode } from "./features/scheduling/dateViews";
 import { useLocalCalendar } from "./features/scheduling/useLocalCalendar";
 import { AppearanceControl } from "./appearance";
+import { TaskEditor, TaskTitleEditor } from "./features/tasks/TaskEditor";
+import { Deadline, TaskRow } from "./features/tasks/TaskRow";
 import { VirtualTaskList } from "./VirtualTaskList";
 import { groupProjectTasks, matchesActiveView, projectWorkspace, taskPaused } from "./workspace/workspaceProjection";
 import type { HistoryFilter, ProjectLog, Task, TodayRow, UpcomingRow } from "./workspace/workspaceProjection";
+import { LogbookPage, TrashPage } from "./workspace/pages/HistoryPages";
+import { TodayPage } from "./workspace/pages/TodayPage";
+import { UpcomingPage } from "./workspace/pages/UpcomingPage";
+import { ProjectTaskPage } from "./workspace/pages/ProjectTaskPage";
 import { isBuiltIn, viewChoices, viewTitle } from "./workspace/views";
 import type { View } from "./workspace/views";
 import "./App.css";
@@ -112,18 +116,6 @@ function initialView(): View {
 
 function isTextControl(target: EventTarget | null) {
   return target instanceof Element && Boolean(target.closest("input, textarea, select, [contenteditable]"));
-}
-
-const todaySectionTitles: Record<TodaySection, string> = {
-  daytime: t("Daytime"),
-  tonight: t("Tonight"),
-  pausedDue: t("Paused but due"),
-};
-
-function Deadline({ day, today }: { day: string; today: string }) {
-  return <time className="task-deadline" dateTime={day} data-overdue={day < today || undefined}>
-    {day < today ? t("Overdue") : t("Due")} {formatDay(day)}
-  </time>;
 }
 
 const deadlineDragHint = t("Use the deadline action to change this date.");
@@ -2263,142 +2255,68 @@ function App() {
     const chosenDay = task.id === editDraft?.id && node && editDay;
     const hasChosenDay = chosenDay && upcomingNodes(task, today, taskPaused(task, projects)).some(({ day }) => day === chosenDay);
     const editing = editDraft?.id === task.id && (hasChosenDay ? chosenDay === node?.day : !secondaryNode);
-    const selectionProps = selectionControl(task);
-    const suffix = secondaryNode ? `-${node.day}` : "";
-    const notes = Boolean(task.notes.trim());
-    const progress = task.checklist.length ? checklistProgress(task.checklist) : "";
-    const contentSummary = [notes && t("Notes"), progress].filter(Boolean).join(" · ");
     const showPath = !task.standalone && (view === "today" ? !groupToday :
       view === "upcoming" || view === "tomorrow" || view === "deadlines" || view === "anytime" || view === "someday");
-    return (
-      <li key={task.id} data-selected={selection.ids.has(task.id)} data-move-row={task.id}
-        onContextMenu={(event) => rowContextMenu(event, task)}
-        onKeyDown={editing ? editKeys : undefined}
-        data-move-title={task.title} data-move-target={view === "today" ? todayOrderDestination
-          : view === "inbox" || areaId || projectId ? destinationKey(taskDestination(task)) : undefined}>
-        <div className="task-row" onDoubleClick={(event) => {
-          if (editing || event.shiftKey || event.metaKey || event.ctrlKey || !(event.target instanceof Element)) return;
-          if (event.target.closest("button, a")?.matches(":not(.task-title)")) return;
-          if (node) upcomingFocusNode.current = { id: task.id, day: node.day };
-          openEditor(task);
-        }}>
-          <button className="complete-task" id={`lifecycle-${task.id}${suffix}`} type="button" aria-label={format("Complete {name}", { name: task.title })} disabled={lifecycleBusy || checklistBusy} onClick={(event) => void changeLifecycle([task], "complete", event.currentTarget)} />
-          {editing && editDraft ? (
-            <div className="task-title-editor">
-              {/* Use the same wrapping as the task button to size the field. */}
-              <span className="task-title" aria-hidden="true">{editDraft.title}{"\u200b"}</span>
-              <textarea
-                className="task-title"
-                id="edit-title"
-                ref={focusEditTitle}
-                rows={1}
-                form="task-edit-form"
-                aria-label={t("Title")}
-                value={editDraft.title}
-                readOnly={editingBusy || lifecycleBusy}
-                onFocus={() => { if (node) upcomingFocusNode.current = { id: task.id, day: node.day }; }}
-                onCompositionStart={() => { composing.current = true; }}
-                onCompositionEnd={compositionEnded}
-                onChange={(event) => {
-                  const title = event.target.value.replace(/[\r\n]/g, "");
-                  setEditDraft((current) => current && { ...current, title });
-                }}
-              />
-            </div>
-          ) : (
-            <button className="task-title" type="button" {...selectionProps} id={`edit-${task.id}${suffix}`}
-              tabIndex={secondaryNode ? 0 : selectionProps.tabIndex}
-              onFocus={() => { if (node) upcomingFocusNode.current = { id: task.id, day: node.day }; }}
-              onClick={(event) => {
-                if (node) upcomingFocusNode.current = { id: task.id, day: node.day };
-                selectionProps.onClick(event);
-              }}
-              onPointerDown={(event) => {
-                if (!node && !editDraft && canMoveTasks()) {
-                  const sources = selection.ids.has(task.id) ? selectedTasks : [task];
-                  taskDrag.start(event, sources, new Set(sources.map((source) => destinationKey(taskDestination(source)))));
-                }
-              }}>
-              {task.title}
-            </button>
-          )}
-          {showPath && <span className="task-source">{taskPath(task)}</span>}
-          {contentSummary && <button type="button" className="secondary task-summary" aria-haspopup="dialog"
-            aria-label={format("{content} for {name}", { content: contentSummary, name: task.title })}
-            onClick={(event) => readTaskContent(task, event.currentTarget)}>{contentSummary}</button>}
-          {taskPaused(task, projects) && view !== "someday" && <span className="task-status">
-            {task.paused ? t("Paused") : t("Project paused")}</span>}
-          {!node && task.deadline && <Deadline day={task.deadline} today={today} />}
-          {controls}
-        </div>
-        {editing && editDraft && <div className="task-expansion">
-          <div className="task-editor">
-            <form className="task-fields" id="task-edit-form"
-              onSubmit={(event) => { event.preventDefault(); void saveEdit(); }}>
-              <label htmlFor="edit-notes">{t("Notes")}</label>
-              <textarea
-                id="edit-notes"
-                rows={3}
-                value={editDraft.notes}
-                readOnly={editingBusy || lifecycleBusy}
-                onCompositionStart={() => { composing.current = true; }}
-                onCompositionEnd={compositionEnded}
-                onChange={(event) => {
-                  const notes = event.target.value;
-                  setEditDraft((current) => current && { ...current, notes });
-                }}
-              />
-              {noteLinks(editDraft.notes).map((link) => (
-                <button className="note-link" key={link} type="button" onClick={() => {
-                  void openUrl(link).catch(() => setEditError(t("The link couldn’t be opened.")));
-                }}>
-                  {format("Open {link}", { link })}
-                </button>
-              ))}
-              {editError && <p className="error" role="alert">{editError}</p>}
-            </form>
-            <Checklist
-              taskId={task.id}
-              items={task.checklist}
-              history={checklistHistory.current}
-              disabled={editingBusy || lifecycleBusy}
-              save={(expected, next) => saveChecklist(task.id, expected, next)}
-            />
-            <div className="task-editor-details">
-              <DateActions dates={task} paused={task.paused} disabled={taskWriteBusy} inline
-                expanded={scheduleEditor?.inline ? scheduleEditor.field : undefined}
-                onOpen={(field, trigger) => {
-                  if (scheduleEditor?.inline && scheduleEditor.field === field) closeSchedule();
-                  else openSchedule("task", task, field, trigger, { inline: true });
-                }} />
-              <button className="secondary" type="button" disabled={taskWriteBusy}
-                onClick={(event) => openTags("assign", event.currentTarget, [task])}>{t("Tags…")}</button>
-              {tagCatalog.tags.filter(({ id }) => membershipByTarget.get(`task:${task.id}`)?.has(id))
-                .map(({ id, name }) => <span className="tag-label" key={id}>{name}</span>)}
-            </div>
-            {scheduleEditor?.inline && scheduleEditor.target.id === task.id && <ScheduleDialog
-              key={scheduleEditor.field} {...scheduleEditor} today={today}
-              onSave={(expected, dates) => saveInlineSchedule(task, expected, dates)} onClose={closeSchedule} />}
-            <small className="task-editor-note">{t("Dates and checklist changes are saved separately.")}</small>
-            <div className="edit-actions task-editor-actions">
-              <button className="secondary task-editor-save" type="submit" form="task-edit-form" disabled={editingBusy || lifecycleBusy || checklistBusy}>{t("Save changes")}</button>
-              <button className="secondary" type="button" disabled={editingBusy || lifecycleBusy || checklistBusy} onClick={() => closeEditor(task.id)}>
-                {t("Discard changes")}
-              </button>
-              <ActionDisclosure label={t("More actions")}>
-                <button className="secondary" type="button" disabled={taskWriteBusy}
-                  onClick={(event) => task.paused ? void setTasksPaused([task], false, event.currentTarget)
-                    : openTaskPause([task], event.currentTarget)}>{task.paused ? t("Resume task") : t("Pause task…")}</button>
-                <button className="task-cancel" type="button" disabled={editingBusy || lifecycleBusy || checklistBusy}
-                  onClick={(event) => void changeLifecycle([task], "cancel", event.currentTarget)}>{t("Cancel task")}</button>
-                <button className="task-cancel" type="button" disabled={editingBusy || lifecycleBusy || checklistBusy}
-                  onClick={(event) => void changeLifecycle([task], "trash", event.currentTarget)}>{t("Move to Trash")}</button>
-              </ActionDisclosure>
-            </div>
-          </div>
-        </div>}
-      </li>
-    );
+    function focusOccurrence() {
+      if (node) upcomingFocusNode.current = { id: task.id, day: node.day };
+    }
+
+    const composition = {
+      onCompositionStart: () => { composing.current = true; },
+      onCompositionEnd: compositionEnded,
+    };
+    const readOnly = editingBusy || lifecycleBusy;
+    const editor = editing && editDraft ? {
+      onKeyDown: editKeys,
+      title: <TaskTitleEditor title={editDraft.title} readOnly={readOnly} inputRef={focusEditTitle} onFocus={focusOccurrence}
+        {...composition} onTitleChange={(title) => setEditDraft((current) => current && { ...current, title })} />,
+      details: <TaskEditor notes={editDraft.notes} error={editError} readOnly={readOnly}
+        actionsDisabled={readOnly || checklistBusy} pauseDisabled={taskWriteBusy} paused={task.paused}
+        {...composition} onNotesChange={(notes) => setEditDraft((current) => current && { ...current, notes })}
+        onLinkError={setEditError} onSave={() => void saveEdit()} onDiscard={() => closeEditor(task.id)}
+        onTogglePause={(event) => task.paused ? void setTasksPaused([task], false, event.currentTarget) : openTaskPause([task], event.currentTarget)}
+        onCancelTask={(event) => void changeLifecycle([task], "cancel", event.currentTarget)}
+        onTrashTask={(event) => void changeLifecycle([task], "trash", event.currentTarget)}
+        checklist={{
+          taskId: task.id,
+          items: task.checklist,
+          history: checklistHistory.current,
+          disabled: readOnly,
+          save: (expected, next) => saveChecklist(task.id, expected, next),
+        }}
+        scheduleActions={<>
+          <DateActions dates={task} paused={task.paused} disabled={taskWriteBusy} inline
+            expanded={scheduleEditor?.inline ? scheduleEditor.field : undefined}
+            onOpen={(field, trigger) => {
+              if (scheduleEditor?.inline && scheduleEditor.field === field) closeSchedule();
+              else openSchedule("task", task, field, trigger, { inline: true });
+            }} />
+          <button className="secondary" type="button" disabled={taskWriteBusy}
+            onClick={(event) => openTags("assign", event.currentTarget, [task])}>{t("Tags…")}</button>
+          {tagCatalog.tags.filter(({ id }) => membershipByTarget.get(`task:${task.id}`)?.has(id))
+            .map(({ id, name }) => <span className="tag-label" key={id}>{name}</span>)}
+        </>}
+        schedulePanel={scheduleEditor?.inline && scheduleEditor.target.id === task.id && <ScheduleDialog
+          key={scheduleEditor.field} {...scheduleEditor} today={today}
+          onSave={(expected, dates) => saveInlineSchedule(task, expected, dates)} onClose={closeSchedule} />}
+      />,
+    } : undefined;
+
+    return <TaskRow key={task.id} task={task} today={today} selected={selection.ids.has(task.id)}
+      secondaryDay={secondaryNode ? node.day : undefined} occurrence={Boolean(node)}
+      path={showPath ? taskPath(task) : undefined} showPaused={taskPaused(task, projects) && view !== "someday"}
+      moveTarget={view === "today" ? todayOrderDestination
+        : view === "inbox" || areaId || projectId ? destinationKey(taskDestination(task)) : undefined}
+      completeDisabled={lifecycleBusy || checklistBusy} selection={selectionControl(task)} controls={controls} editor={editor}
+      onFocusOccurrence={focusOccurrence} onEdit={() => openEditor(task)}
+      onComplete={(event) => void changeLifecycle([task], "complete", event.currentTarget)}
+      onRead={(event) => readTaskContent(task, event.currentTarget)}
+      onContextMenu={(event) => rowContextMenu(event, task)}
+      onDrag={node || editDraft ? undefined : (event) => {
+        if (!canMoveTasks()) return;
+        const sources = selection.ids.has(task.id) ? selectedTasks : [task];
+        taskDrag.start(event, sources, new Set(sources.map((source) => destinationKey(taskDestination(source)))));
+      }} />;
   }
 
   function taskList(records: Task[], labels: { "aria-label"?: string; "aria-labelledby"?: string }) {
@@ -2789,77 +2707,13 @@ function App() {
               <button type="button" onClick={() => void loadArchive(archiveView)}>{t("Try again")}</button>
             </div>
           )}
-          {view === "logbook" && historyStatus === "ready" && (
-            <>
-              <label className="history-filter" htmlFor="history-filter">{t("Show")}
-                <select id="history-filter" value={historyFilter} disabled={lifecycleBusy} onChange={(event) => {
-                  setSelection(emptySelection);
-                  setHistoryFilter(event.target.value as HistoryFilter);
-                }}>
-                  <option value="completed">{t("Completed")}</option>
-                  <option value="canceled">{t("Canceled")}</option>
-                  <option value="all">{t("All activity")}</option>
-                </select>
-              </label>
-              {historyDays.size === 0 && <p className="empty">{t("No matching activity.")}</p>}
-              {Array.from(historyDays, ([day, entries]) => (
-                <section className="history-day" key={day}>
-                  <h2>{formatDay(day, "full")}</h2>
-                  <ul className="task-list" aria-label={formatDay(day, "full")}>
-                    {entries.map((task) => "canReopen" in task ? (
-                      <li className="history-row project-history-row" key={`project:${task.id}`}
-                        id={`log-project-${task.id}`} tabIndex={-1}>
-                        <div>
-                          <strong>{task.title}</strong>
-                          <span className="task-status">{t("Project ·")} {task.status === "completed" ? t("Completed") : t("Canceled")}</span>
-                        </div>
-                        <button className="secondary" type="button" aria-label={format("Reopen {name}", { name: task.title })}
-                          disabled={lifecycleBusy || !task.canReopen} onClick={(event) => void reopenProject(task, event.currentTarget)}>
-                          {t("Reopen project")}
-                        </button>
-                        {!task.canReopen && <span className="task-status">{t("Restore from Archive first.")}</span>}
-                      </li>
-                    ) : (
-                      <li className="history-row" key={`task:${task.id}`} data-selected={selection.ids.has(task.id)} onContextMenu={(event) => rowContextMenu(event, task)}>
-                        <div>
-                          <button className="task-title" type="button" {...selectionControl(task)} id={`log-task-${task.id}`}>{task.title}</button>
-                          <span className="task-status">{task.status === "completed" ? t("Completed") : t("Canceled")} · {activeDestination(task)}</span>
-                        </div>
-                      </li>
-                    ))}
-                  </ul>
-                </section>
-              ))}
-            </>
-          )}
-          {view === "trash" && historyStatus === "ready" && (
-            history.length === 0 ? <p className="empty">{t("Trash is empty.")}</p> : (
-              <>
-                <ActionDisclosure label={t("Trash actions")}>
-                  <button className="task-cancel" type="button" disabled={lifecycleBusy}
-                    onClick={(event) => confirmPurge(history, closeActionDisclosure(event.currentTarget))}>{t("Empty Trash")}</button>
-                </ActionDisclosure>
-                <ul className="task-list" aria-label={t("Trashed tasks")}>
-                  {history.map((task) => {
-                    const location = trashLocation(task);
-                    return <li className="history-row" key={task.id} data-selected={selection.ids.has(task.id)} onContextMenu={(event) => rowContextMenu(event, task)}>
-                      <div>
-                        <button className="task-title" type="button" {...selectionControl(task)} id={`log-task-${task.id}`}>{task.title}</button>
-                        <div className="task-status">
-                          {task.status !== "pending" && <>{task.status === "completed" ? t("Completed") : t("Canceled")} · </>}
-                          {format("Originally in {name}", { name: location.original })}
-                        </div>
-                        <div className="task-status">
-                          {format("Restores to {name}", { name: location.destination })}
-                          {location.unavailable && <> · {t("Original location is unavailable")}</>}
-                        </div>
-                      </div>
-                    </li>;
-                  })}
-                </ul>
-              </>
-            )
-          )}
+          {view === "logbook" && historyStatus === "ready" && <LogbookPage historyFilter={historyFilter}
+            historyDays={historyDays} lifecycleBusy={lifecycleBusy} selected={selection.ids} selectionControl={selectionControl}
+            onFilter={(filter) => { setSelection(emptySelection); setHistoryFilter(filter); }}
+            reopenProject={reopenProject} rowContextMenu={rowContextMenu} activeDestination={activeDestination} />}
+          {view === "trash" && historyStatus === "ready" && <TrashPage history={history} lifecycleBusy={lifecycleBusy}
+            selected={selection.ids} selectionControl={selectionControl} confirmPurge={confirmPurge}
+            rowContextMenu={rowContextMenu} trashLocation={trashLocation} />}
           {readingTask && <TaskReadPreview {...readingTask.task} section={readingTask.section} onClose={closeTaskContent} />}
           {viewMenuOpen && <QuickFind views={viewChoices} recentViews={recentViews} today={today} viewsOnly={viewMenuOnly}
             onCancel={closeViewMenu} onOpen={openFindResult} />}
@@ -2945,86 +2799,18 @@ function App() {
                     })()}
                 </section>
               ) : view === "today" ? (
-                <>
-                  <div className="date-view-actions today-view-actions">
-                    <label><input type="checkbox" checked={groupToday} onChange={(event) => {
-                      setSelection(emptySelection);
-                      setSelectedTodayProject(null);
-                      setGroupToday(event.target.checked);
-                    }} /> {t("Group by project")}</label>
-                  </div>
-                  {todayOrderError && <p role="alert">{t("Today order couldn’t load.")} <button type="button" className="secondary"
-                    onClick={() => setOrderAttempt((attempt) => attempt + 1)}>{t("Try again")}</button></p>}
-                  {projectStatus === "loading" && <p role="status">{t("Opening projects…")}</p>}
-                  {projectStatus === "ready" && dayGroups.map(({ id, groups }) => {
-                    const title = todaySectionTitles[id];
-                    if (groups.size === 0 && id !== "daytime") return null;
-                    return <section className="date-section" key={id} aria-labelledby={`today-${id}`}>
-                      <h2 id={`today-${id}`}>{title}</h2>
-                      {groups.size === 0 && <p className="empty">{t("No tasks or projects planned for this section.")}</p>}
-                      {Array.from(groups, ([owner, rows]) => {
-                        const project = projects.find(({ id }) => id === owner);
-                        const label = project?.title ?? (groupToday ? t("Outside projects") : title);
-                        return <div key={owner ?? "outside"} className="today-group">
-                          {groupToday && <h3>{project
-                            ? <a href={`#project:${project.id}`} onClick={(event) => navigate(event, `project:${project.id}`)}>{label}</a>
-                            : label}</h3>}
-                          <ul className="task-list" aria-label={label}>
-                            {rows.map((row) => row.kind === "task"
-                              ? renderActiveTask(row.item)
-                              : <li className="dated-project today-project" key={row.key}
-                                data-selected={showSelectedProject && selectedTodayProject === row.item.id}>
-                                {rows.length > 1 && <input type="checkbox" className="today-project-selection"
-                                  aria-label={format("Select {name} for ordering", { name: row.item.title })}
-                                  disabled={taskWriteBusy || Boolean(editDraft)}
-                                  checked={showSelectedProject && selectedTodayProject === row.item.id}
-                                  onChange={(event) => {
-                                    setSelection(emptySelection);
-                                    setSelectedTodayProject(event.target.checked ? row.item.id : null);
-                                  }} />}
-                                {projectLink(row.item, "project-link")}
-                                {row.item.deadline && <Deadline day={row.item.deadline} today={today} />}
-                              </li>)}
-                          </ul>
-                        </div>;
-                      })}
-                    </section>;
-                  })}
-                  {projectStatus === "error" && <p role="alert">{t("Projects couldn’t open. Retry from the sidebar.")}</p>}
-                </>
+                <TodayPage groupToday={groupToday} todayOrderError={todayOrderError} projectStatus={projectStatus}
+                  dayGroups={dayGroups} projects={projects} today={today} taskWriteBusy={taskWriteBusy || Boolean(editDraft)}
+                  selectedProject={showSelectedProject ? selectedTodayProject : null}
+                  onGroupChange={(grouped) => { setSelection(emptySelection); setSelectedTodayProject(null); setGroupToday(grouped); }}
+                  onRetryOrder={() => setOrderAttempt((attempt) => attempt + 1)}
+                  onSelectProject={(id) => { setSelection(emptySelection); setSelectedTodayProject(id); }}
+                  navigate={navigate} renderTask={renderActiveTask} projectLink={projectLink} />
               ) : view === "upcoming" ? (
-                <>
-                  <form className="jump-date" onSubmit={(event) => {
-                    event.preventDefault();
-                    goToUpcomingDay(jumpDate || upcomingCaptureDay, false);
-                  }}>
-                    <label htmlFor="upcoming-jump">{t("Jump to date")}</label>
-                    <input id="upcoming-jump" type="date" min={tomorrow} max="9999-12-31"
-                      value={jumpDate === "" || (jumpDate && jumpDate >= tomorrow) ? jumpDate : upcomingCaptureDay} onChange={(event) => setJumpDate(event.target.value)} required />
-                    <button className="secondary" type="submit">{t("Go")}</button>
-                  </form>
-                  {projectStatus === "loading" && <p role="status">{t("Opening projects…")}</p>}
-                  {projectStatus === "error" && <p role="alert">{t("Projects couldn’t open. Retry from the sidebar.")}</p>}
-                  {projectStatus === "ready" && upcomingDates.map((day) => {
-                    const rows = upcomingGroups.get(day) ?? [];
-                    return <section className="date-section upcoming-day" key={day} aria-labelledby={`upcoming-${day}`}
-                      data-upcoming-day={day}>
-                      <div className="date-view-actions">
-                        <h2 id={`upcoming-${day}`} tabIndex={-1}>{formatDay(day, "full")}</h2>
-                        <button className="secondary" type="button" aria-label={format("New task for {date}", { date: formatDay(day, "full") })}
-                          disabled={saving} onClick={() => goToUpcomingDay(day, true)}>{t("Add task here")}</button>
-                      </div>
-                      {!rows.length ? <p className="empty">{t("No tasks or projects scheduled for this date.")}</p>
-                        : <ul className="task-list" aria-labelledby={`upcoming-${day}`}>
-                          {rows.map((row) => row.kind === "task" ? renderActiveTask(row.item, upcomingActions(row), row)
-                            : <li className="dated-project" key={row.key}>
-                              {projectLink(row.item, "project-link")}
-                              {upcomingActions(row)}
-                            </li>)}
-                        </ul>}
-                    </section>;
-                  })}
-                </>
+                <UpcomingPage jumpDate={jumpDate} upcomingCaptureDay={upcomingCaptureDay} tomorrow={tomorrow}
+                  projectStatus={projectStatus} upcomingDates={upcomingDates} upcomingGroups={upcomingGroups}
+                  saving={saving} setJumpDate={setJumpDate} goToUpcomingDay={goToUpcomingDay}
+                  renderTask={renderActiveTask} upcomingActions={upcomingActions} projectLink={projectLink} />
               ) : view === "anytime" || view === "someday" ? (
                 <>
                   {projectStatus === "loading" && <p role="status">{t("Opening projects…")}</p>}
@@ -3066,53 +2852,10 @@ function App() {
                   })()}
                 </>
               ) : project ? (
-                headingStatus === "ready" ? <>
-                  {projectHeadings.length > 0 && <label className="heading-jump" htmlFor="heading-jump">
-                    {t("Jump to heading")}
-                    <select id="heading-jump" defaultValue="" onChange={(event) => {
-                      const id = event.target.value;
-                      event.target.value = "";
-                      if (id) focusSection(id);
-                    }}>
-                      <option value="" disabled>{t("Choose a heading")}</option>
-                      <option value="project-ungrouped-title">{t("Ungrouped")}</option>
-                      {projectHeadings.map((heading) => <option key={heading.id} value={`heading-${heading.id}`}>{heading.title}</option>)}
-                    </select>
-                  </label>}
-                  {projectGroups.map(({ heading, tasks: members }, groupIndex) => {
-                  const labelId = heading ? `heading-${heading.id}` : "project-ungrouped-title";
-                  const blocked = taskWriteBusy || projectWorking || headingWorking;
-                  return <section className="project-heading" key={heading?.id ?? "ungrouped"} aria-labelledby={labelId}
-                    data-move-target={destinationKey({ kind: "project", id: project.id, headingId: heading?.id ?? null })}>
-                    <div className="project-heading-header">
-                      <h2 id={labelId} tabIndex={-1}>{heading?.title ?? t("Ungrouped")}</h2>
-                      {heading && <ActionDisclosure label={t("Actions")} name={format("{name} heading actions", { name: heading.title })}>
-                        <button className="secondary" type="button" disabled={blocked}
-                          onClick={(event) => void openHeadingDialog("edit", heading, event.currentTarget)}>{t("Rename")}</button>
-                        <button className="secondary" type="button" aria-disabled={blocked || groupIndex === 1}
-                          onClick={(event) => {
-                            if (!blocked) void moveHeading(heading, "up", event.currentTarget);
-                          }}>{t("Move up")}</button>
-                        <button className="secondary" type="button" aria-disabled={blocked || groupIndex === projectHeadings.length}
-                          onClick={(event) => {
-                            if (!blocked) void moveHeading(heading, "down", event.currentTarget);
-                          }}>{t("Move down")}</button>
-                        <button className="task-cancel" type="button" disabled={blocked}
-                          onClick={(event) => void openHeadingDialog("delete", heading, event.currentTarget)}>{t("Delete…")}</button>
-                      </ActionDisclosure>}
-                    </div>
-                    {members.length > 0
-                      ? taskList(members, { "aria-labelledby": labelId })
-                      : <p className="heading-empty">{t("No tasks")}</p>}
-                  </section>;
-                })}
-                </> : headingStatus === "loading" ? <p role="status">{t("Opening headings…")}</p> : <div role="alert">
-                  <p>{t("Headings couldn’t open.")}</p>
-                  <button type="button" onClick={() => {
-                    setHeadingStatus("loading");
-                    setHeadingLoadAttempt((attempt) => attempt + 1);
-                  }}>{t("Try again")}</button>
-                </div>
+                <ProjectTaskPage projectId={project.id} headingStatus={headingStatus} projectHeadings={projectHeadings}
+                  projectGroups={projectGroups} blocked={taskWriteBusy || projectWorking || headingWorking}
+                  focusSection={focusSection} openHeadingDialog={openHeadingDialog} moveHeading={moveHeading} taskList={taskList}
+                  onRetry={() => { setHeadingStatus("loading"); setHeadingLoadAttempt((attempt) => attempt + 1); }} />
               ) : visibleTasks.length === 0 ? (
                 <p className="empty" id={area ? "area-direct-tasks" : undefined} tabIndex={area ? -1 : undefined}>
                   {activeTagFilters.length ? t("No tasks match these tags.") : area ? t("No tasks in this area.") : t("Your inbox is clear.")}

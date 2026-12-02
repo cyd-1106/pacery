@@ -1,0 +1,4 @@
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after { scroll-behavior: auto !important; }
+  .task-expansion, .inline-schedule { animation: none; }
+}
