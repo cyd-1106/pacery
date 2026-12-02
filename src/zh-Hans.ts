@@ -454,6 +454,7 @@ export const chinese = {
   "Working…": "正在处理…",
   "Workspace": "工作区",
   "Workspace settings": "工作区设置",
+  "Workspace tools": "工作区工具栏",
   "You can restore it from Archive.": "你可以从归档中恢复。",
   "Your draft is still here.": "草稿已保留。",
   "Your inbox is clear.": "收件箱为空。",

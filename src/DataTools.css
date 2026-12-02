@@ -1,6 +1,6 @@
 .data-tools > h3 {
   margin: 8px 10px 2px;
-  color: var(--sidebar-muted);
+  color: var(--secondary);
   font-size: 12px;
   font-weight: 600;
 }

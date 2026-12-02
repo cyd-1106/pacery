@@ -110,9 +110,9 @@ export function DataTools({ restoreBlocked, onRestored }: Props) {
     setRestoreError("");
     try {
       await invoke("restore_backup", { restoreId: preview.restoreId });
-      onRestored();
       setMessage(t("Backup restored."));
       previewDialog.current?.close("restored");
+      onRestored();
     } catch (reason) {
       setRestoreError(typeof reason === "string" ? localizeMessage(reason) : t("Couldn’t restore the backup. Try again."));
     } finally {
@@ -125,7 +125,7 @@ export function DataTools({ restoreBlocked, onRestored }: Props) {
     <section className="data-tools" aria-labelledby="local-data-title">
       <h3 id="local-data-title">{t("Local data")}</h3>
       {actions.map((action) => (
-        <button key={action.command} className="nav-item" type="button" aria-disabled={Boolean(working)}
+        <button key={action.command} className="secondary" type="button" aria-disabled={Boolean(working)}
           ref={action.command === "preview_backup" ? previewTrigger : undefined} onClick={(event) => void run(action, event.currentTarget)}>
           {action.label}
         </button>

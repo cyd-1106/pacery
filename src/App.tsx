@@ -38,7 +38,6 @@ import type { TodaySection, UpcomingNode } from "./dateViews";
 import { useLocalCalendar } from "./useLocalCalendar";
 import { AppearanceControl } from "./appearance";
 import { VirtualTaskList } from "./VirtualTaskList";
-import workspaceLogo from "../docs/brand/logo-reversed.svg";
 import "./App.css";
 
 type Task = Schedule & {
@@ -88,7 +87,7 @@ type TaskWrite<T> = { value: T; history: BusinessHistory };
 type TaskWriteWithProjects<T> = TaskWrite<T> & { projects: Project[] };
 type SelectionContext = { view: View; ids: string[]; anchor: string | null; active: string | null };
 type TrashOrigin = { id: string; area: string | null; project: string | null; heading: string | null; available: boolean };
-type Outcome = { message: string; visible: boolean; undo: boolean };
+type Outcome = { message: string; visible: boolean };
 type ProjectLog = { id: string; title: string; status: "completed" | "canceled"; endedAt: string; canReopen: boolean };
 type TaskProjection = {
   inbox: Task[]; standaloneTasks: Task[]; areaTasks: Task[]; projectTasks: Task[]; archive: Task[] | null;
@@ -205,6 +204,9 @@ function App() {
   const [status, setStatus] = useState<LoadStatus>("loading");
   const [view, setView] = useState(initialView);
   const [quickEntryShortcut, setQuickEntryShortcut] = useQuickEntryShortcut(quickEntryAvailable);
+  const [workspaceSettingsOpen, setWorkspaceSettingsOpen] = useState(false);
+  const workspaceSettings = useRef<HTMLDialogElement>(null);
+  const settingsButton = useRef<HTMLButtonElement>(null);
   const [shortcutSettings, setShortcutSettings] = useState<"workspace" | "capture" | null>(null);
   const shortcutSettingsTrigger = useRef<HTMLButtonElement | null>(null);
   const [compactNavOpen, setCompactNavOpen] = useState(false);
@@ -287,12 +289,12 @@ function App() {
   const captureFocusRequested = useRef(false);
   const [saving, setSaving] = useState(false);
   const [saveError, setSaveError] = useState<"write" | "destination" | null>(null);
-  const [outcome, setOutcome] = useState<Outcome>({ message: "", visible: false, undo: false });
+  const [outcome, setOutcome] = useState<Outcome>({ message: "", visible: false });
   function setAnnouncement(message: string) {
-    setOutcome({ message, visible: false, undo: false });
+    setOutcome({ message, visible: false });
   }
-  function showOutcome(message: string, undo = true) {
-    setOutcome({ message, visible: true, undo });
+  function showOutcome(message: string) {
+    setOutcome({ message, visible: true });
   }
   const [editDraft, setEditDraft] = useState<Task | null>(null);
   const [readingTask, setReadingTask] = useState<{ task: Task; section?: TaskContentSection } | null>(null);
@@ -479,6 +481,16 @@ function App() {
       void listening.then((unlisten) => unlisten?.());
     };
   }, []);
+
+  useLayoutEffect(() => {
+    if (workspaceSettingsOpen && !workspaceSettings.current?.open) workspaceSettings.current?.showModal();
+  }, [workspaceSettingsOpen]);
+
+  function closeWorkspaceSettings() {
+    workspaceSettings.current?.close();
+    setWorkspaceSettingsOpen(false);
+    settingsButton.current?.focus({ preventScroll: true });
+  }
 
   function openShortcutSettings(trigger: HTMLButtonElement) {
     shortcutSettingsTrigger.current = trigger;
@@ -1395,7 +1407,10 @@ function App() {
   useEffect(() => { void refreshTags(); }, [loadAttempt]);
 
   function openTags(mode: "manage" | "assign", trigger: HTMLElement | null, records: Task[] = [], projectIds: string[] = []) {
-    if (taskWriteBusy || document.querySelector("dialog[open]")) return;
+    const parent = trigger?.closest("dialog");
+    if (taskWriteBusy || [...document.querySelectorAll("dialog[open]")].some(
+      (dialog) => dialog !== workspaceSettings.current || dialog !== parent,
+    )) return;
     tagTrigger.current = trigger;
     setTagDialog({ mode, tasks: records.map(({ id }) => ({ kind: "task", id })), projects: projectIds });
   }
@@ -1558,6 +1573,7 @@ function App() {
   }
 
   function refreshRestoredWorkspace() {
+    closeWorkspaceSettings();
     activeRead.current++;
     historyRead.current++;
     areaRead.current++;
@@ -1845,7 +1861,7 @@ function App() {
       setSelection(next);
       const subject = value.moved === 1 ? t("Task") : format("{count} tasks", { count: value.moved });
       showOutcome(value.moved ? format("{subject} moved to {name}.", { subject, name: option.label })
-        : placement ? t("Tasks are already in that position.") : t("Tasks are already at that destination."), Boolean(value.moved));
+        : placement ? t("Tasks are already in that position.") : t("Tasks are already at that destination."));
       requestAnimationFrame(() => {
         const control = next.active ? document.getElementById(`edit-${next.active}`) : null;
         (control ?? input.current)?.focus();
@@ -2056,7 +2072,7 @@ function App() {
       setHistory((current) => current.filter(({ id }) => !removed.has(id)));
       purgeDialog.current?.close();
       setPurgeTargets(null);
-      showOutcome(purgeTargets.length === 1 ? t("Task permanently deleted.") : format("{count} tasks permanently deleted.", { count: purgeTargets.length }), false);
+      showOutcome(purgeTargets.length === 1 ? t("Task permanently deleted.") : format("{count} tasks permanently deleted.", { count: purgeTargets.length }));
       if (selection.ids.size) focusAfterRemoval(removed);
       else requestAnimationFrame(() => document.getElementById("trash")?.focus());
     } catch {
@@ -2132,7 +2148,7 @@ function App() {
       const matchesTarget = destinationKey(taskDestination(task)) === destinationKey(destination) && task.startDate === day;
       showOutcome(task.status === "pending" && !task.trashedAt
         ? format("Task added to {name}.", { name: matchesTarget ? savedDestination : activeDestination(task) })
-        : t("Task already saved."), task.status === "pending" && !task.trashedAt);
+        : t("Task already saved."));
     } catch (reason) {
       setSaveError(reason === "This capture destination is unavailable." ? "destination" : "write");
     } finally {
@@ -2424,7 +2440,7 @@ function App() {
 
 
   return (
-    <div className="workspace" data-task-dragging={taskDrag.dragging || dateDrag.dragging || undefined} onKeyDown={workspaceKeys}
+    <div className="workspace" data-native-titlebar={quickEntryAvailable || undefined} data-task-dragging={taskDrag.dragging || dateDrag.dragging || undefined} onKeyDown={workspaceKeys}
       onClickCapture={(event) => {
         if (taskDrag.suppressClick.current || dateDrag.suppressClick.current) {
           event.preventDefault();
@@ -2439,6 +2455,7 @@ function App() {
         event.preventDefault();
         document.getElementById(view)?.focus();
       }}>{t("Skip to content")}</a>
+      {quickEntryAvailable && <div className="workspace-titlebar" data-tauri-drag-region aria-hidden="true" />}
       <div ref={compactNav} className="workspace-nav" data-open={compactNavOpen || draggingOverNavigation || undefined}
         onKeyDown={(event) => {
           if (event.key === "Escape" && compactNavOpen && compactNavToggle.current?.offsetWidth) {
@@ -2455,7 +2472,6 @@ function App() {
           </button>
         </div>
         <aside className="sidebar" id="workspace-sidebar">
-          <img className="wordmark" src={workspaceLogo} alt="Pacery" />
           <div className="sidebar-shortcuts">
             <button type="button" className="nav-item view-menu-trigger" aria-keyshortcuts={shortcut("Shift+F")}
               disabled={taskWriteBusy || projectWorking} onClick={(event) => openViewMenu(event.currentTarget)}>
@@ -2506,32 +2522,21 @@ function App() {
                 </div>}
               </div>;
             })}
-            {areaStatus === "error" ? (
+            {areaStatus === "error" && (
               <button type="button" className="nav-item" onClick={() => {
                 setAreaStatus("loading");
                 setAreaLoadAttempt((attempt) => attempt + 1);
               }}>{t("Retry loading areas")}</button>
-            ) : (
-              <button type="button" className="nav-item" disabled={areaStatus !== "ready" || areaMoving || taskWriteBusy || restoringContainer !== null}
-                onClick={(event) => void openAreaEditor("new", event.currentTarget)}>
-                <span className="add-mark" aria-hidden="true" />{t("New Area…")}
-              </button>
             )}
           </nav>
           <nav className="areas-navigation" aria-label={t("Unassigned projects")}>
             <h2>{t("Projects")}</h2>
             {projects.filter((item) => item.areaId === null).map((item) => projectLink(item, "nav-item"))}
-            {projectStatus === "error" ? (
+            {projectStatus === "error" && (
               <button type="button" className="nav-item" onClick={() => {
                 setProjectStatus("loading");
                 setProjectLoadAttempt((attempt) => attempt + 1);
               }}>{t("Retry loading projects")}</button>
-            ) : (
-              <button type="button" className="nav-item" disabled={projectStatus !== "ready" || areaStatus !== "ready"
-                || projectWorking || taskWriteBusy || restoringContainer !== null}
-                onClick={(event) => void openProjectEditor(null, null, event.currentTarget)}>
-                <span className="add-mark" aria-hidden="true" />{t("New Project…")}
-              </button>
             )}
           </nav>
           {taskDrag.dragging && projects.length > 0 && <div className="drag-destinations" aria-label={t("Project drop destinations")}>
@@ -2552,18 +2557,6 @@ function App() {
               {t("Trash")}
             </a>
           </nav>
-          <details className="workspace-settings">
-            <summary className="nav-item" id="workspace-settings-title">{t("Workspace settings")}</summary>
-            <button id="manage-tags" className="nav-item" type="button" disabled={taskWriteBusy}
-              onClick={(event) => openTags("manage", event.currentTarget)}>{t("Manage Tags…")}</button>
-            {tagCatalog.tags.length > 0 && projects.length > 0 && <button className="nav-item" type="button" disabled={taskWriteBusy}
-              onClick={(event) => openTags("assign", event.currentTarget)}>{t("Tag projects…")}</button>}
-            {quickEntryAvailable && <button className="nav-item" type="button" id="quick-entry-shortcut-settings"
-              onClick={(event) => openShortcutSettings(event.currentTarget)}>{t("Quick Entry Shortcut…")}</button>}
-            <DataTools restoreBlocked={taskWriteBusy || areaMoving || projectWorking || headingWorking || restoringContainer !== null || Boolean(editDraft)}
-              onRestored={refreshRestoredWorkspace} />
-            <AppearanceControl />
-          </details>
         </aside>
       </div>
 
@@ -2580,13 +2573,6 @@ function App() {
                 </time>
               )}
             </div>
-            {historyAvailable && (businessHistory.canUndo || businessHistory.canRedo) &&
-              <div className="history-actions" role="group" aria-label={t("Task history")}>
-                {businessHistory.canUndo && <button id="business-undo" className="secondary" type="button"
-                  aria-keyshortcuts={shortcut("Z")} disabled={taskWriteBusy} onClick={() => void replayHistory("undo")}>{t("Undo")}</button>}
-                {businessHistory.canRedo && <button id="business-redo" className="secondary" type="button"
-                  aria-keyshortcuts={shortcut("Shift+Z")} disabled={taskWriteBusy} onClick={() => void replayHistory("redo")}>{t("Redo")}</button>}
-              </div>}
           </header>
           {searchReturn && <button className="secondary search-return" type="button" aria-keyshortcuts="Alt+ArrowLeft"
             onClick={() => void returnToSearchOrigin()}>{t("Back to search origin")}</button>}
@@ -2747,7 +2733,7 @@ function App() {
                   if (event.key === "Escape" && view === "today" && !title.trim() && !savingNow.current) {
                     event.preventDefault();
                     setCaptureRequested(false);
-                    setFindFocus({ view, id: "today-new-task" });
+                    document.getElementById("workspace-new-task")?.focus();
                   }
                 }}
                 onCompositionStart={() => { composing.current = true; }}
@@ -2980,8 +2966,6 @@ function App() {
               ) : view === "today" ? (
                 <>
                   <div className="date-view-actions today-view-actions">
-                    {!captureVisible && <button id="today-new-task" className="secondary" type="button"
-                      aria-keyshortcuts={shortcut("N")} onClick={focusCaptureInput}>{t("New task")}</button>}
                     <label><input type="checkbox" checked={groupToday} onChange={(event) => {
                       setSelection(emptySelection);
                       setSelectedTodayProject(null);
@@ -3164,9 +3148,6 @@ function App() {
       <div className="workspace-footer">
       <div className={outcome.visible ? "operation-feedback" : "sr-only"}>
         <span role="status">{outcome.message}</span>
-        {outcome.visible && outcome.undo && historyAvailable && businessHistory.canUndo &&
-          <button className="secondary" type="button" disabled={taskWriteBusy}
-            onClick={() => void replayHistory("undo")}>{t("Undo")}</button>}
       </div>
       {lifecycleError && <p className="error operation-feedback" role="alert">{lifecycleError}</p>}
       {showSelectionDock && (
@@ -3182,6 +3163,38 @@ function App() {
       )}
       </div>
       </div>
+      <div className="workspace-tools" role="group" aria-label={t("Workspace tools")}>
+        <button id="workspace-new-task" className="toolbar-new-task" type="button" aria-keyshortcuts={shortcut("N")}
+          onClick={focusCaptureInput}><span aria-hidden="true">+</span>{t("New task")}</button>
+        <button id="workspace-new-area" className="secondary" type="button" aria-haspopup="dialog"
+          disabled={areaStatus !== "ready" || areaMoving || taskWriteBusy || restoringContainer !== null}
+          onClick={(event) => void openAreaEditor("new", event.currentTarget)}>{t("New Area…")}</button>
+        <button id="workspace-new-project" className="secondary" type="button" aria-haspopup="dialog"
+          disabled={projectStatus !== "ready" || areaStatus !== "ready" || projectWorking || taskWriteBusy || restoringContainer !== null}
+          onClick={(event) => void openProjectEditor(null, area?.id ?? project?.areaId ?? null, event.currentTarget)}>{t("New Project…")}</button>
+        <button id="workspace-settings-title" ref={settingsButton} className="secondary workspace-settings-button" type="button"
+          aria-haspopup="dialog" onClick={() => setWorkspaceSettingsOpen(true)}>{t("Workspace settings")}</button>
+      </div>
+      <dialog className="workspace-settings" ref={workspaceSettings} aria-labelledby="workspace-settings-heading"
+        onCancel={(event) => {
+          if (event.target !== event.currentTarget) return;
+          event.preventDefault();
+          closeWorkspaceSettings();
+        }}>
+        <header>
+          <h2 id="workspace-settings-heading">{t("Workspace settings")}</h2>
+          <button type="button" className="secondary" autoFocus onClick={closeWorkspaceSettings}>{t("Close")}</button>
+        </header>
+        <AppearanceControl />
+        <button id="manage-tags" className="secondary" type="button" disabled={taskWriteBusy}
+          onClick={(event) => openTags("manage", event.currentTarget)}>{t("Manage Tags…")}</button>
+        {tagCatalog.tags.length > 0 && projects.length > 0 && <button className="secondary" type="button" disabled={taskWriteBusy}
+          onClick={(event) => openTags("assign", event.currentTarget)}>{t("Tag projects…")}</button>}
+        {quickEntryAvailable && <button className="secondary" type="button" id="quick-entry-shortcut-settings"
+          onClick={(event) => openShortcutSettings(event.currentTarget)}>{t("Quick Entry Shortcut…")}</button>}
+        <DataTools restoreBlocked={taskWriteBusy || areaMoving || projectWorking || headingWorking || restoringContainer !== null || Boolean(editDraft)}
+          onRestored={refreshRestoredWorkspace} />
+      </dialog>
       {selectionMenuOpen && showSelectionDock && <dialog className="selection-menu" ref={selectionMenu}
         aria-labelledby="selection-menu-title" onCancel={(event) => { event.preventDefault(); closeSelectionMenu(); }}>
         <h2 id="selection-menu-title">{format("{count} selected", { count: selectedTasks.length })}</h2>
