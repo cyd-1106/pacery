@@ -38,8 +38,7 @@
   overflow-wrap: anywhere;
 }
 
-.nav-item[aria-current="page"], .nav-item:hover { background: var(--sidebar-active); }
-.nav-item[aria-current="page"] { font-weight: 600; }
+.nav-item:not([aria-current="page"]):hover { background: var(--sidebar-active); }
 .nav-item[aria-current="page"]::before {
   position: absolute;
   inset: 8px auto 8px 0;
